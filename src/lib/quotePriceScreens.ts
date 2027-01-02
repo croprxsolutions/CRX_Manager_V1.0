@@ -20,7 +20,7 @@ export interface QuoteLookupLine {
 export function lineCents(dollars: number): number | null {
   if (!Number.isFinite(dollars) || dollars < 0) return null;
   const cents = parseDollarsToCents(String(dollars));
-  // 1e-7 prints as "1e-7" and would read as 0 cents: a price that is not exactly these cents has no note (item 7).
+  // 1e-7 prints as "1e-7", which is refused: a price that is not exactly these cents has no note (item 7).
   return cents !== null && Number.isSafeInteger(cents) && cents / 100 === dollars ? cents : null;
 }
 

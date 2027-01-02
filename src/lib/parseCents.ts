@@ -16,7 +16,8 @@
  * null is the only "refused" signal. It is deliberately not 0, because most
  * callers save the returned number directly and a 0 has a real meaning at
  * many of them (no credit limit, cleared price override, $0 prepay balance).
- * Every caller checks for null before saving and shows MONEY_PRECISION_MESSAGE.
+ * Every caller checks for null before saving and shows a message. null means either too many
+ * decimals or text that is not an amount; readDollarEntry says which.
  *
  * Use `parseDollarsToCentsSigned` for the few fields that legitimately accept
  * negative input (vendor bill adjustment_cents, discount fields). Those are
@@ -163,8 +164,8 @@ export function parseDollarsToCentsSigned(input: string): number | null {
   // REFUSED, not rounded and not truncated: more than two fractional digits
   // means the operator typed a fraction of a cent ("1.999", "$12.345"). Until
   // 2026-09-03 this truncated to 199 / 1234 cents, silently changing a typed
-  // money figure. Every caller must treat null as "do not save; show
-  // MONEY_PRECISION_MESSAGE" — a 0 here would be saved as a real $0 by a
+  // money figure. Every caller must treat null as "do not save; show a
+  // message" — a 0 here would be saved as a real $0 by a
   // dozen screens (credit limit, prepay balance, price override), which is
   // why refusal is null and never 0.
   if ((parts[1] ?? '').length > 2) return null;

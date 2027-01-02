@@ -350,7 +350,7 @@ function NewVendorBill({ requestedPo, saveFlight, userId }: { requestedPo: strin
     }
   };
 
-  // Display-only preview. A refused (excess-precision) field shows as 0 in the
+  // Display-only preview. A refused (mistyped) field shows as 0 in the
   // preview; the save path above refuses it by name before anything is sent.
   const totalCents = (parseDollarsToCents(subtotalDollars || '0') ?? 0) + (parseDollarsToCentsSigned(adjustmentDollars || '0') ?? 0);
 

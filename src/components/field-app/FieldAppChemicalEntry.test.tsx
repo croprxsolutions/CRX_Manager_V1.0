@@ -174,12 +174,12 @@ describe('FieldAppChemicalEntry', () => {
     fireEvent.blur(box);
     expect(box).toHaveValue(text);
     expect(box).toBeInvalid();
-    expect(screen.getByRole('alert')).toHaveTextContent(note);
+    expect(box).toHaveAccessibleDescription(note);
 
     fireEvent.change(box, { target: { value: '' } });
     fireEvent.blur(box);
     expect(box).toHaveValue('');
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByText(note)).not.toBeInTheDocument();
   });
 
   it('Phase 1 footer banner reflects primaryCustomerTier prop (tells applicator whose tier is previewed)', async () => {

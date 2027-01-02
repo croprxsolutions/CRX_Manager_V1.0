@@ -628,7 +628,7 @@ export default function FieldAppChemicalEntry({
                       </span>
                     )}
                   </div>
-                  {priceNote && <p id={`price-problem-${line.id}`} role="alert" className="mt-0.5 text-right text-xs font-medium text-red-600">{priceNote}</p>}
+                  <p id={`price-problem-${line.id}`} aria-live="polite" className="min-h-5 text-right text-xs font-medium leading-5 text-red-600">{priceNote}</p>
                   {line.manual_override && <p className="mt-0.5 text-[11px] text-gray-600">For every farm on this invoice</p>}
                   {/* Early warning only: the database refuses this line on save (INVOICE_PRICE_MISSING) */}
                   {line.tier_prices && isTierPriceMissing(line.tier_prices, primaryCustomerTier) && !line.manual_override && !readOnly && (

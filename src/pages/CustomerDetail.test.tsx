@@ -1898,6 +1898,8 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     for (const key of text) fireEvent.change(limit, { target: { value: limit.value + key } });
     fireEvent.blur(limit);
     expect(limit).toHaveValue(text);
+    expect(limit).toBeInvalid();
+    expect(limit).toHaveAccessibleDescription(/Enter /);
     fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^Credit limit: Enter /));
     expect(mockRpc).not.toHaveBeenCalledWith('save_customer', expect.anything());

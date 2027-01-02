@@ -24,7 +24,7 @@ Every use of the reader, and whether a mistyped amount could be saved as $0 befo
 | New vendor bill, adjustment | **Yes**: `12-` counted as no adjustment | Refused by the check it already had |
 | Field invoice, Discount Earned | **Yes**: `12-` counted as no discount (printed only, not in the total) | Refused by the check it already had |
 | Rebate program, rebate amount | **Yes**: `12-` counted as no amount | Refused by the check it already had |
-| Call Lists, minimum prior spend | Not saved. `1e5` listed everyone | Refused |
+| Call Lists, minimum prior spend | Not saved. `1e5` listed everyone | Refused. Half a number (`12-`) still uses the usual threshold, as before |
 | Split invoice: unit price, flat fee, per-person price | No, $0 is refused. On the customer's own product, billed at $0 anyway, it was accepted | Refused |
 | Invoice line price, job line price and cost, field job billing price | No, checked as typed | Same |
 | Payments, write-off, prepay, refund, credit, opening balance | No, checked as typed | Same |
@@ -36,7 +36,7 @@ Every use of the reader, and whether a mistyped amount could be saved as $0 befo
 
 - **Recipes, services and customers already saved** are not changed. The app cannot tell a $0 that came from a typo from a real one.
 - **Boxes changed from number to text** (service rates and cost, chemical price, credit limit, bill adjustment, Discount Earned, rebate amount): they show exactly what was typed, so the check sees it. The phone keeps its number keyboard, except for the bill adjustment, which needs a minus key. The up and down arrows are gone. `$` is read on the service boxes, the chemical price and the credit limit, and thousands commas on the service boxes and the credit limit; the others refuse them with a message.
-- **A mistyped chemical price or credit limit** stays in the box. The line total and the limit shown elsewhere keep the last amount that could be read until the typing is corrected, and nothing can be saved meanwhile. Leaving the box tidies an amount it can read. Loading the record again drops the typed text.
+- **A mistyped chemical price or credit limit** stays in the box. The line total and the limit shown elsewhere keep the last amount that could be read until the typing is corrected. Meanwhile the invoice, or the customer's Save Changes, cannot be saved; crops, the standing discount and financing save on their own as before and never carry the limit. Leaving the box tidies an amount it can read. Loading the record again drops the typed text.
 - **Discount Earned below zero** is still saved as no discount, on purpose and as before.
 - **Timing, retry, double click:** every check runs before a new save request and its retry key. Trying an unanswered recipe save again sends the very same request, as today.
 

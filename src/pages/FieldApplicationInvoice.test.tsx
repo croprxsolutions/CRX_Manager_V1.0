@@ -1640,6 +1640,8 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     };
     const sent = (name: string) => mockRpc.mock.calls.filter((c) => c[0] === name);
 
+    vi.mocked(sendEmail).mockClear();
+    mockDownloadInvoicePdf.mockClear();
     type('-12.50');
     for (const button of [/^Save$/i, /^Preview$/i, /^Print$/i, /^Email$/i]) {
       mockToast.mockClear();
@@ -1648,6 +1650,11 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     }
     expect(sent('save_field_app_invoice')).toHaveLength(0);
     expect(sent('preview_field_app_invoice_split')).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(mockDownloadInvoicePdf).not.toHaveBeenCalled();
+    // Another tab and back: still there, still refused.
+    fireEvent.click(screen.getByRole('button', { name: /^Customers/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Chemicals/ }));
     expect(price()).toHaveValue('-12.50');
 
     type('12.50');

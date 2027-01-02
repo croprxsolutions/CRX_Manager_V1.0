@@ -31,7 +31,8 @@ test('a blend ticket page asks for the rate unit, then bills the unit picked', a
     FROM public.blend_ticket_products WHERE blend_ticket_id = '${ticket}';`);
   const rateUnit = (name: string) => page.getByRole('combobox', { name: `Rate unit per acre for ${name}` });
   const save = page.getByRole('button', { name: 'Save Changes' });
-  const asked = (name: string) => page.getByText(`Pick the rate unit (per acre) for: ${name}.`).first();
+  // The save's own full words: the invoice refusal starts the same way and may still be on screen.
+  const asked = (name: string) => page.getByText(`Pick the rate unit (per acre) for: ${name}. The invoice is worked out from the rate and its unit.`).first();
 
   await page.routeWebSocket(/\/realtime\/v1\/websocket/, () => {});
   await page.goto('/login');

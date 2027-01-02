@@ -249,9 +249,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   // Another sales rep's ticket is view-only. The database decides; this only says so before the click.
   const ticketOwner = ticket?.salesman_id ? ticket.salesman : ticket?.uploader;
   // A switched-off owner, or one known to hold another role now, cannot change it any more either.
-  const whoCanChange = ticketOwner?.is_active === false || (ticketOwner?.role && ticketOwner.role !== 'sales_rep') ? 'an admin' : 'they or an admin';
+  const onlyAdminCanChange = ticketOwner?.is_active === false || Boolean(ticketOwner?.role && ticketOwner.role !== 'sales_rep');
   const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
-    ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${whoCanChange} can change it.`
+    ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${onlyAdminCanChange ? 'an admin' : 'they or an admin'} can change it.`
     : null;
   const contentLocked = Boolean(ticket && (
     ticket.order_link_status === 'linked'
@@ -1057,7 +1057,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           const missingPrice = blendTicketMissingPriceMessage(error);
           if (missingPrice) throw new Error(missingPrice);
           const refusal = blendTicketInvoiceRefusalMessage(error, new Map(
-            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))), Boolean(viewOnlyReason));
+            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))),
+          viewOnlyReason ? (onlyAdminCanChange ? 'an admin' : 'the sales rep this ticket belongs to or an admin') : null);
           if (refusal) throw new Error(refusal);
           throw error;
         }

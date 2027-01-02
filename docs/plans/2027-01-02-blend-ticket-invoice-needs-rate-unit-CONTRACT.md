@@ -46,7 +46,7 @@ Database (`scripts/smoke/prove-blend-ticket-invoice-needs-rate-unit-real-schema.
 
 Screen (unit tests and the practice app):
 
-- S1. The page shows the message with the product named, and says who can pick the unit on another rep's ticket. Every version adds "If it is already filed, an admin presses Undo Filing first", because the ticket may have been filed after the page was opened.
+- S1. The page shows the message with the product named, and says who can pick the unit on another rep's ticket. Every version adds "If it is already filed, an admin presses Undo Filing first, and it must be filed again before it is invoiced", because the ticket may have been filed after the page was opened.
 - S2. In the practice app an older ticket is refused, the unit is picked and saved, and the invoice comes to 2.50 Gal and $100.00.
 
 ## Out of scope

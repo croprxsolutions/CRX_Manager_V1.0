@@ -106,9 +106,9 @@ describe('blendTicketInvoiceRefusalMessage', () => {
   it('names the products with a rate and no unit, and says who can pick it on another rep\'s ticket', () => {
     const error = { message: 'BLEND_TICKET_RATE_UNIT_MISSING: Open the ticket, pick the rate unit (per acre) and save it, then create the invoice. Missing for: Atrazine 4L, UAN' };
     expect(blendTicketInvoiceRefusalMessage(error))
-      .toBe('Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L, UAN. Then save the ticket and create the invoice again. If it is already filed, an admin presses Undo Filing first.');
-    expect(blendTicketInvoiceRefusalMessage(error, new Map(), true))
-      .toBe('Nothing was invoiced. The rate unit (per acre) is missing for: Atrazine 4L, UAN. Only the sales rep this ticket belongs to or an admin can pick it. If it is already filed, an admin presses Undo Filing first.');
+      .toBe('Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L, UAN. Then save the ticket and create the invoice again. If it is already filed, an admin presses Undo Filing first, and it must be filed again before it is invoiced.');
+    expect(blendTicketInvoiceRefusalMessage(error, new Map(), 'the sales rep this ticket belongs to or an admin'))
+      .toBe('Nothing was invoiced. The rate unit (per acre) is missing for: Atrazine 4L, UAN. Only the sales rep this ticket belongs to or an admin can pick it. If it is already filed, an admin presses Undo Filing first, and it must be filed again before it is invoiced.');
     expect(blendTicketInvoiceRefusalMessage({ message: 'BLEND_TICKET_RATE_UNIT_MISSING' })).toMatch(/for: a product on this ticket\. Then save/);
   });
 

@@ -92,13 +92,13 @@ export function blendQuotePriceSaveErrorMessage(error: unknown): string | null {
 /**
  * Plain-English reason create_invoice_from_blend_ticket refused for a reason added after Goal 3
  * pricing (migration 20261021070000), or `null` for any other error. `productNameById` names the
- * product a COST_BASIS_REQUIRED refusal points at (the database sends only its id). `viewOnly`
- * is true when the ticket belongs to another rep, so this person cannot change it.
+ * product a COST_BASIS_REQUIRED refusal points at (the database sends only its id). `whoCanChange`
+ * names who can change the ticket when this person cannot, because it belongs to another rep.
  */
 export function blendTicketInvoiceRefusalMessage(
   error: unknown,
   productNameById: ReadonlyMap<string, string> = new Map(),
-  viewOnly = false,
+  whoCanChange: string | null = null,
 ): string | null {
   if (rpcCodeDetail(error, RpcErrorCodes.BELOW_COST_APPROVAL_STALE) !== null) {
     return 'The $0 lines on this ticket changed while the approval was open, so nothing was invoiced. Create the invoice again to see and approve the current lines.';
@@ -110,9 +110,9 @@ export function blendTicketInvoiceRefusalMessage(
   if (missingUnit !== null) {
     const names = missingUnit.split('Missing for: ').slice(1).join('Missing for: ').trim() || 'a product on this ticket';
     // Filing locks the lines, and someone may have filed the ticket after this page loaded, so this is always said.
-    const filed = 'If it is already filed, an admin presses Undo Filing first.';
-    return viewOnly
-      ? `Nothing was invoiced. The rate unit (per acre) is missing for: ${names}. Only the sales rep this ticket belongs to or an admin can pick it. ${filed}`
+    const filed = 'If it is already filed, an admin presses Undo Filing first, and it must be filed again before it is invoiced.';
+    return whoCanChange
+      ? `Nothing was invoiced. The rate unit (per acre) is missing for: ${names}. Only ${whoCanChange} can pick it. ${filed}`
       : `Nothing was invoiced. Pick the rate unit (per acre) for: ${names}. Then save the ticket and create the invoice again. ${filed}`;
   }
   const costProductId = rpcCodeDetail(error, RpcErrorCodes.COST_BASIS_REQUIRED);

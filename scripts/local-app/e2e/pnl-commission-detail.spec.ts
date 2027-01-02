@@ -37,7 +37,8 @@ const noSidewaysScroll = async (page: Page, at: string) =>
   expect(await page.evaluate(() => (document.documentElement.scrollWidth <= document.documentElement.clientWidth ? [] : ['the page', ...Array.from(document.querySelectorAll('main *'))
     .filter((el) => el.getBoundingClientRect().right > document.documentElement.clientWidth + 1).slice(0, 4).map((el) => `${el.tagName}.${el.className}`)])), `no sideways scroll ${at}`).toEqual([]);
 const entryRows = (page: Page) => dialog(page).getByRole('table').getByRole('row').filter({ hasNot: page.getByRole('columnheader') });
-const tall = async (target: Locator, at: string) => expect((await target.boundingBox())!.height, `touch height ${at}`).toBeGreaterThanOrEqual(44);
+/** Asked again while the table is being swapped for the phone list, when the target is briefly gone. */
+const tall = (target: Locator, at: string) => expect.poll(async () => (await target.boundingBox())?.height ?? 0, `touch height ${at}`).toBeGreaterThanOrEqual(44);
 
 test('the P&L shows cents, and Commissions opens to the entries that make it up', async ({ page }) => {
   test.setTimeout(240_000);

@@ -490,7 +490,7 @@ BEGIN
     SELECT 1
       FROM jsonb_array_elements(p_lines) AS l
      WHERE l->>'line_kind' = 'chemical' AND NULLIF(l->>'product_id', '') IS NOT NULL
-     GROUP BY l->>'product_id'
+     GROUP BY (l->>'product_id')::uuid
     HAVING count(*) > 1
   ) THEN
     RAISE EXCEPTION 'SPLIT_DUPLICATE_PRODUCT: the same chemical product appears on more than one line — combine them into a single line'
@@ -934,11 +934,11 @@ BEGIN
         END IF;
         v_src_qty := round(v_priced_qty, 4);
         -- Part of this product was the customer's own: the line charges ours only, so it can't hold more than that.
-        -- The allowance is the last decimal of the typed unit, which the page rounds to.
+        -- The allowance is what rounding to four decimals can add, in the typed unit and in the sold one.
         IF v_supplied IS NOT NULL AND (v_src_qty <= (
              SELECT sum(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(p_source_job_id, jc.quantity), jc.unit, v_inv_unit, v_form))
                FROM job_chemicals jc WHERE jc.job_id = p_source_job_id AND jc.product_id = v_product_id AND NOT jc.customer_supplied)
-             + 0.0001 * (1 + field_app_priced_quantity(1, v_rate_unit, v_inv_unit, v_form))) IS NOT TRUE THEN
+             + 0.00005 * (1 + field_app_priced_quantity(1, v_rate_unit, v_inv_unit, v_form))) IS NOT TRUE THEN
           RAISE EXCEPTION 'SPLIT_CUSTOMER_SUPPLIED: The customer supplied % of the % on this job, and % was ours. Enter no more than % on this split, then save again. The customer''s own is not billed.',
             v_supplied, (SELECT p.product_name FROM products p WHERE p.id = v_product_id), v_ours, v_ours
             USING ERRCODE = 'invalid_parameter_value';
@@ -1587,7 +1587,7 @@ DO $postflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '3ef6a91eda54036d0481cedd7d45fb29')) AS pin(sig, body_md5)
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', 'b98e6f656fd33f2d7b1f0041fbc9c69d')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];

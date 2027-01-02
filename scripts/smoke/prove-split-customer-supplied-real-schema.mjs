@@ -188,6 +188,8 @@ try {
   same('2c less is taken', split(M, [chemical(A, { source_quantity: 5 })]), 'Home 3 x 3000 = 9000, North 2 x 2400 = 4800');
   like('2d a second line of it is refused, as before', split(M, [chemical(A, { source_quantity: 6 }), chemical(A, { source_quantity: 4 })]), /^SPLIT_DUPLICATE_PRODUCT/);
   like('2d also of the customer\'s own', split(J, [chemical(A), chemical(OWN), chemical(OWN)]), /^SPLIT_DUPLICATE_PRODUCT/);
+  like('2d the same id in capitals is the same product', split(M, [chemical(A, { source_quantity: 6 }), chemical(A.toUpperCase(), { source_quantity: 6 })]), /^SPLIT_DUPLICATE_PRODUCT/);
+  like('2d one unit of the fourth decimal is rounding, two are not', split(M, [chemical(A, { source_quantity: 6.0002 })]), /^SPLIT_CUSTOMER_SUPPLIED/);
   const M3 = job([{ product: A, qty: 6 }, { product: A, qty: 4, cs: true }, { product: A, qty: 2 }]);
   same('2d two lines of ours on the job count together', split(M3, [chemical(A, { source_quantity: 8 })]), 'Home 4.8 x 3000 = 14400, North 3.2 x 2400 = 7680');
   same('2e typed in quarts', split(M, [chemical(A, { source_quantity: 24, rate_unit: 'qt' })]), 'Home 3.6 x 3000 = 10800, North 2.4 x 2400 = 5760');
@@ -213,10 +215,15 @@ try {
   // Posting reads the lines again: both invoices post, and nothing of the customer's leaves our books as a sale.
   const post = (J, make) => answer(attempt(ADMIN, `${make} CREATE TEMP TABLE billed ON COMMIT DROP AS SELECT id, invoice_group_id AS g, public._invoice_post_version(id) AS ver FROM public.invoices WHERE invoice_group_id = (SELECT invoice_group_id FROM public.invoices WHERE job_id = '${J.id}' OR id::text = r->'invoice_ids'->>0 LIMIT 1);
     GRANT SELECT ON billed TO authenticated; ${asUser(`r := to_jsonb(public.post_invoice_group((SELECT g FROM billed LIMIT 1), '${ADMIN}', (SELECT jsonb_object_agg(id::text, ver) FROM billed), 'sl-p-${randomUUID()}'));`)}
-    v := (SELECT string_agg(DISTINCT i.status, ' ') FROM public.invoices i JOIN billed ON billed.id = i.id) || ': ' || ${WHOLE('i.id IN (SELECT id FROM billed)')};`));
+    v := (SELECT string_agg(DISTINCT i.status, ' ') FROM public.invoices i JOIN billed ON billed.id = i.id) || ': ' || ${WHOLE('i.id IN (SELECT id FROM billed)')}
+      || ' | restricted sales ' || (SELECT count(*) FROM public.rup_sales_records s JOIN billed ON billed.id = s.invoice_id) || ', stock moved ' || ((SELECT count(*) FROM public.inventory_transactions) - ${scalar('SELECT count(*) FROM public.inventory_transactions;')});`));
   const postedInvoice = post(J2, asUser(`r := to_jsonb(public.transfer_job_to_invoice('${J2.id}', '${ADMIN}', 'sl-b-${randomUUID()}'));`));
   like('3g Create Invoice posts', postedInvoice, /^posted: .*customer supplied/);
   same('3g the split posts the same', post(J2, asUser(splitCall(J2, [chemical(A), chemical(OWN)]))), postedInvoice);
+  const RUP = product({ name: 'Own' }); seedSql(`UPDATE public.products SET is_rup = true, epa_registration = '100-1132' WHERE id = '${RUP}';`);
+  const J5 = job([{ product: A }, { product: RUP, cs: true }]), rupInvoice = post(J5, asUser(`r := to_jsonb(public.transfer_job_to_invoice('${J5.id}', '${ADMIN}', 'sl-b-${randomUUID()}'));`));
+  like('3h a restricted product of the customer\'s is no restricted sale of ours, and no stock moves', rupInvoice, /^posted: .*restricted sales 0, stock moved 0$/);
+  same('3h the same on a split', post(J5, asUser(splitCall(J5, [chemical(A), chemical(RUP)]))), rupInvoice);
 
   // ── Undo ──
   same('undo', undo(), 'done');

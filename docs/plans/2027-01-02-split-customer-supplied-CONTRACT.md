@@ -25,7 +25,7 @@ Reproduced on that Dev before any change, each job billed both ways on a real mi
 |---|---|
 | R1 | **Who supplied it is read from the job's own lines** (`job_chemicals.customer_supplied`), as Create Invoice does, never from what the screen sends. |
 | R2 | **Only the customer supplied it:** the line is saved as Create Invoice would: "<product> (customer supplied)", no catalog link, price, amount and cost 0, its EPA number and form, in the unit typed. The amount typed is shared between the farms like any line. A price typed for every farm or for one is not used. No quote, price level, cost check, commission or restricted-use sale comes from it. |
-| R3 | **Partly ours, partly the customer's:** the line charges ours, with its usual prices. More than ours is refused (`SPLIT_CUSTOMER_SUPPLIED`), naming both amounts and what to enter. Nothing is saved. Less than ours is taken, as before. The customer's part is not listed on the split. |
+| R3 | **Partly ours, partly the customer's:** the line charges ours, with its usual prices. More than ours is refused (`SPLIT_CUSTOMER_SUPPLIED`), naming both amounts and what to enter. Nothing is saved. Less than ours is taken, as before. The customer's part is not listed on the split. A product may be on one line only, as before, however its id is written. |
 | R4 | **Left off:** unchanged. The customer's own is never asked about; ours is, with our amount. |
 | R5 | **Unchanged:** a line whose product the customer did not supply for this job, a split without a job, tank jobs (refused), posting, who may save. |
 
@@ -50,7 +50,7 @@ Numbers are those in `scripts/smoke/prove-split-customer-supplied-real-schema.mj
 - 1b to 1d: a price typed on it, for every farm, for one or both, changes nothing; one typed on ours beside it counts.
 - 1h to 1j: another unit, no amount, left off, and ours left off.
 - 2a to 2g: partly ours: more is refused in words, ours charges the same as Create Invoice, less, a second line, two lines of ours on the job, quarts, typed prices, left off.
-- 3a to 3g: an older draft saved again, a repeat, the product on another job and without a job, ours given at $0, a sales rep, the spraying charge, and both ways posted the same.
+- 3a to 3h: an older draft saved again, a repeat, the product on another job and without a job, ours given at $0, a sales rep, the spraying charge, and both ways posted the same, with no restricted-use sale and no stock movement from the customer's own.
 - Page tests: `src/pages/FieldAppSplitInvoiceEditor.customerSupplied.test.tsx`.
 
 ## Known limits
@@ -58,6 +58,28 @@ Numbers are those in `scripts/smoke/prove-split-customer-supplied-real-schema.mj
 - The customer's part of a product that is partly ours is not listed either.
 - The amount typed for the customer's own is not compared with the job's. It is $0 whatever it is.
 - The page's hint comes from the spray record. An older job without one shows no hint; the save works the same.
+
+## Challenge
+One cold read by Astra (gpt-6.3-astra, high), 2027-01-02, with the contract, the draft function, Create Invoice's function, the page and the proof: 93 findings, most of them requests for evidence. Each that names a defect was checked against the code.
+
+**Changed because of it**
+| Finding | Change |
+|---|---|
+| 10 | The refusal of one product on two lines compared the ids as text, so another spelling of the same id passed, and each line was then held to our amount on its own. It now compares the ids. |
+| 11, 81 | The allowance above our amount was twice what rounding to four decimals can add. Halved, with a proof case at the limit. |
+| 53 | The proof now counts restricted-use sales and stock movements when both ways are posted. |
+
+**Not changed**
+- 1, 2, 4, 5, 7, 88, 89, 91 (list the customer's own by itself, also on a mixed product): a new feature, no money in it, named under Known limits.
+- 3: the refusal is about charging for what was not ours, which has to hold in the database. A different amount of ours is still only warned about.
+- 6, 19, 38: the line is $0 and says what was typed, like every line of a split.
+- 14, 15: both columns are NOT NULL, and the sprayed amount falls back to the planned one.
+- 16: a job line of ours in a unit that does not convert is refused by Create Invoice too.
+- 27, 28, 82: a saved split opens to be read, posted or cancelled. Its lines are not loaded back into the page; they are typed again, from the catalog.
+- 33 to 36: the page only gives a hint; the database decides, and it reads the job as Create Invoice does.
+- 50, 58, 62, 63, 66: as for every other line of a split before this change.
+- 67 to 70: a draft from before keeps its lines until it is saved again, as named under State and failure. Posted invoices are not rewritten.
+- 71, 72: the release order and the undo order are written down.
 
 ## Open business decisions
 None.

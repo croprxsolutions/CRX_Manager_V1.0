@@ -15,8 +15,7 @@ Read at `origin/Dev` 158880396c (2027-01-01), on a local database built from eve
 | Unpost a set of split invoices | `unpost_invoice_group` | the same function, once per invoice, in one transaction: every invoice must pass or none changes |
 | Send a job's invoice back to scheduling | `transfer_invoice_to_job` | `_transfer_invoice_to_job_replay_impl_20261015`, after it locks the invoice |
 
-- **Quotes:** `season` and `created_at` decide which quote price counts. Both become read-only for the app roles, as `expires_at` and
-  `salesman_id` already are. The four functions that add a quote run with owner rights and still set them. The only direct quote writes in
+- **Quotes:** `season` and `created_at` become read-only for the app roles, as `expires_at` and `salesman_id` already are. The four functions that add a quote run with owner rights and still set them. The only direct quote writes in
   the screens are a status change and a delete; neither names these columns.
 - **Other ways to undo an invoice:** voiding and deleting are admin only. Cancelling a delivery also cancels its unpaid drafts, whoever they
   belong to, and tells the admins (`20270509150000`, Mason 2027-01-01). A tank job's set (`return_field_job_invoices`) already has the
@@ -48,7 +47,7 @@ earlier bodies and grants.
 1. When a rep is the salesperson, or created an invoice that has none, then unposting it (a posted order or field invoice) and sending it
    back (an unposted invoice of an ordinary job) work.
 2. When the same kinds of invoice are another rep's, or were handed to another rep, or are an admin's with no salesperson, then each is
-   refused; before the change each went through. The rep it was handed to can do them.
+   refused. The rep it was handed to can do them.
 3. When every invoice of a set is the rep's, then the set is unposted; when one is not, then none is.
 4. When an admin does any of these, then it works as before.
 5. When Office, a driver, an applicator or a deactivated rep tries, or the actor is someone else, then they are refused as before.

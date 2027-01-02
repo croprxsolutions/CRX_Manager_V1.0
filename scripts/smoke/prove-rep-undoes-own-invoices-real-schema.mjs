@@ -158,7 +158,7 @@ const quoteWrite = (change) => `UPDATE public.quotes SET ${change} WHERE id = '$
 const quoteAdd = (cols, vals) => `INSERT INTO public.quotes (quote_number, customer_id, created_by${cols}) VALUES ('[RU] Q-2', '${CUST}', auth.uid()${vals})`;
 const wrote = (uid, stmt) => clean(attempt(uid, `BEGIN ${asUser(`${stmt};`)} GET DIAGNOSTICS n = ROW_COUNT; v := 'written'; EXCEPTION WHEN insufficient_privilege THEN v := SQLERRM; END;`));
 
-/** Under the previous bodies and grants each call the rule now refuses goes through. */
+/** Control: the same calls under the previous bodies and grants, so each later case shows a difference. */
 function proveGaps() {
   console.log('\n[control] the same calls before the change');
   for (const k of THEIRS) {
@@ -167,9 +167,9 @@ function proveGaps() {
     check(`before: rep sends back "${k}"`, does(REP_A, sendBack(JOB_INV[k]), `${status(JOB_INV[k])} || ' | ' || ${jobState(k)}`), 'cancelled | completed,true,0,0,0');
   }
   for (const s of ['mixed', 'theirs']) check(`before: rep unposts the set "${s}"`, does(REP_A, unpostSet(SET[s]), setState(s)), 'unposted,unposted');
-  check('before: rep writes the season of their quote', wrote(REP_A, quoteWrite(`season = '2030'`)), 'written');
-  check('before: rep writes the creation date of their quote', wrote(REP_A, quoteWrite(`created_at = now() - interval '1 year'`)), 'written');
-  check('before: rep adds a quote with a season and a date', wrote(REP_A, quoteAdd(', season, created_at', `, '2030', now() - interval '1 year'`)), 'written');
+  check('before: rep writes the season of their quote', wrote(REP_A, quoteWrite(`season = season`)), 'written');
+  check('before: rep writes the creation date of their quote', wrote(REP_A, quoteWrite(`created_at = created_at`)), 'written');
+  check('before: rep adds a quote with a season and a date', wrote(REP_A, quoteAdd(', season, created_at', `, '2027', now()`)), 'written');
 }
 const setState = (s) => `(SELECT string_agg(i.status, ',' ORDER BY i.invoice_number) FROM public.invoices i WHERE i.invoice_group_id = '${SET[s]}')`;
 
@@ -217,10 +217,10 @@ function proveRule() {
 
   console.log('\n[quotes] season and creation date');
   for (const [who, uid] of [['rep', REP_A], ['admin', ADMIN]]) {
-    check(`P8 ${who} writes the season`, wrote(uid, quoteWrite(`season = '2030'`)), 'permission denied for table quotes');
-    check(`P8 ${who} writes the creation date`, wrote(uid, quoteWrite(`created_at = now() - interval '1 year'`)), 'permission denied for table quotes');
-    check(`P8 ${who} adds a quote with a season`, wrote(uid, quoteAdd(', season', `, '2030'`)), 'permission denied for table quotes');
-    check(`P8 ${who} adds a quote with a creation date`, wrote(uid, quoteAdd(', created_at', `, now() - interval '1 year'`)), 'permission denied for table quotes');
+    check(`P8 ${who} writes the season`, wrote(uid, quoteWrite(`season = season`)), 'permission denied for table quotes');
+    check(`P8 ${who} writes the creation date`, wrote(uid, quoteWrite(`created_at = created_at`)), 'permission denied for table quotes');
+    check(`P8 ${who} adds a quote with a season`, wrote(uid, quoteAdd(', season', `, '2027'`)), 'permission denied for table quotes');
+    check(`P8 ${who} adds a quote with a creation date`, wrote(uid, quoteAdd(', created_at', `, now()`)), 'permission denied for table quotes');
     check(`P8 ${who} still writes what the screens write directly`, wrote(uid, quoteWrite(`header_notes = 'proof', updated_at = now()`)), 'written');
     check(`P8 ${who} deletes a quote the way the list does`, wrote(uid, quoteWrite(`deleted_at = now(), updated_at = now()`)), 'written');
   }

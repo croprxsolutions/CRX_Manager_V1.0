@@ -175,10 +175,10 @@ try {
   same('1j left off, nothing is asked', split(J, [chemical(A)]), PAID_A);
   like('1j ours left off is still asked about', plain(split(J, [chemical(OWN)])), /^SPLIT_LEFT_OFF: Not on this split: Mix \(10 gal\)\./);
   const [ci, sb] = readBoth(J, [chemical(A), chemical(OWN)], `string_agg(concat_ws(' ', x.epa_registration, x.product_form), ', ' ORDER BY i.customer_id, x.id) FILTER (WHERE x.product_id IS NULL)`);
-  same('1k its EPA number and form as on Create Invoice', sb, ci);
+  same('1k its EPA number and form as on Create Invoice', `${ci} / ${sb}`, '— liquid, — liquid / — liquid, — liquid');
   const LABEL = product({ name: 'Own' }); seedSql(`UPDATE public.products SET epa_registration = '100-1131' WHERE id = '${LABEL}';`);
   const [ci2, sb2] = readBoth(job([{ product: LABEL, cs: true }]), [chemical(LABEL)], `string_agg(DISTINCT concat_ws(' ', x.epa_registration, x.product_form), ', ')`);
-  same('1k with a number', `${ci2} / ${sb2}`, `${sb2} / ${ci2}`);
+  same('1k with a number', `${ci2} / ${sb2}`, '100-1131 liquid / 100-1131 liquid');
 
   // ── 2. Partly ours, partly the customer's ──
   like('2a more than ours is refused, in words', plain(split(M, [chemical(A)])), /^SPLIT_CUSTOMER_SUPPLIED: The customer supplied 4 gal of the Mix on this job, and 6 gal was ours\. Enter no more than 6 gal on this split, then save again\. The customer's own is not billed\.$/);
@@ -203,6 +203,12 @@ try {
   like('2h and more is refused', split(DOT, [chemical(A, { source_quantity: 6.1 })]), /^SPLIT_CUSTOMER_SUPPLIED/);
   const DOTS = job([{ product: A, qty: 768, unit: 'fl. oz' }, { product: A, qty: 2 }, { product: A, qty: 4, cs: true }]);
   same('2h both spellings count together', split(DOTS, [chemical(A, { source_quantity: 8 })]), 'Home 4.8 x 3000 = 14400, North 3.2 x 2400 = 7680');
+  // What Create Invoice can't record, a split doesn't either.
+  for (const [what, ours] of [['per acre', { product: A, qty: 6, unit: 'gal/ac' }], ['too small for four decimals', { product: A, qty: 0.005, unit: 'oz' }]]) {
+    const odd = job([ours, { product: A, qty: 4, cs: true }]);
+    like(`2l ours ${what}: Create Invoice refuses`, wholeInvoice(odd), /JOB_LINE_(UNIT_UNCONVERTIBLE|ROUNDING)/);
+    like(`2l ours ${what}: a split refuses too`, split(odd, [chemical(A, { source_quantity: 0.0001 })]), /^FIELD_APP_UNIT_UNCONVERTIBLE: .*can't be recorded/);
+  }
   like('2i the customer\'s own in a unit that does not fit it is refused, as before', split(J, [chemical(A), chemical(OWN, { rate_unit: 'gal PAID IN FULL' })]), /^FIELD_APP_UNIT_UNCONVERTIBLE/);
 
   // ── A farm that takes none of it ──

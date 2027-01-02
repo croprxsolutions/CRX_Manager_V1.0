@@ -45,6 +45,7 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '50201bacfe7e0eab28f4e97852d92e4b'),
       ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba'),
+      ('public.unit_fold_invisible(text)', 'd6220e6aa2e2f0a172774398343b4c25'),
       ('public.normalize_rate_unit(text)', '6a13dd3c76a8537177389a9c2b7deda8'),
       ('public._job_kept_epa(uuid,uuid)', '590447a077969a94f6b4df8b34ffe4a6'),
       ('public._job_kept_no_epa(uuid,uuid)', '126b581c5f57b8c75c0cc0aaddf66fdd'),
@@ -643,8 +644,10 @@ BEGIN
       FROM job_chemicals jc
       JOIN products p ON p.id = jc.product_id
       CROSS JOIN LATERAL (SELECT public._job_line_sprayed_qty_20270418(p_source_job_id, jc.quantity) AS qty,
-        -- The spelling of the job's unit is folded as Create Invoice does ('fl. oz'); a fluid ounce stays one, so a dry product refuses it.
-        CASE WHEN public.normalize_rate_unit(jc.unit) = 'oz' AND lower(btrim(jc.unit)) ~ '^(fl|fluid)' THEN 'fl oz'
+        -- The job's unit is read as Create Invoice reads it: spellings folded ('fl. oz'), a fluid ounce stays one (a dry product refuses it),
+        -- and a per-area unit ('gal/ac') is never an amount.
+        CASE WHEN position('/' IN public.unit_fold_invisible(jc.unit)) > 0 OR lower(public.unit_fold_invisible(jc.unit)) ~ '\mper\M' THEN ''
+             WHEN public.normalize_rate_unit(jc.unit) = 'oz' AND lower(btrim(jc.unit)) ~ '^(fl|fluid)' THEN 'fl oz'
              ELSE COALESCE(public.normalize_rate_unit(jc.unit), '') END AS unit) q
       CROSS JOIN LATERAL (SELECT q.unit) u
       CROSS JOIN LATERAL (SELECT field_app_priced_quantity(q.qty, u.unit, p.inventory_unit, p.product_form) AS qty) s
@@ -955,8 +958,8 @@ BEGIN
         v_src_qty := round(v_priced_qty, 4);
         -- Part of this product was the customer's own: the line charges ours only, so it can't hold more than that.
         -- The allowance is what rounding to four decimals can add, in the typed unit and in the sold one.
-        IF v_supplied IS NOT NULL AND v_ours_qty IS NULL THEN
-          RAISE EXCEPTION 'FIELD_APP_UNIT_UNCONVERTIBLE: chemical line % — what was ours on this job (%) does not convert to the product''s sold unit "%". Fix this product''s units before invoicing.', v_idx, v_ours, v_inv_unit
+        IF v_supplied IS NOT NULL AND (v_ours_qty IS NULL OR round(v_ours_qty, 4) <= 0) THEN
+          RAISE EXCEPTION 'FIELD_APP_UNIT_UNCONVERTIBLE: chemical line % — what was ours on this job (%) can''t be recorded in the product''s sold unit "%". Fix the unit on the job or the product before invoicing.', v_idx, v_ours, v_inv_unit
             USING ERRCODE = 'invalid_parameter_value';
         ELSIF v_supplied IS NOT NULL AND (v_src_qty <= v_ours_qty + 0.00005 * (1 + field_app_priced_quantity(1, v_rate_unit, v_inv_unit, v_form))) IS NOT TRUE THEN
           RAISE EXCEPTION 'SPLIT_CUSTOMER_SUPPLIED: The customer supplied % of the % on this job, and % was ours. Enter no more than % on this split, then save again. The customer''s own is not billed.',
@@ -1611,7 +1614,7 @@ DO $postflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '5fd3bb01cf2961db029c23fd41f36438')) AS pin(sig, body_md5)
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', 'b5a88377613f39eda31a684284818c20')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];

@@ -1293,10 +1293,14 @@ export default function OrderDetail() {
     }
   };
 
+  const postReviewedDrafts = async () => {
+    if (reviewedDraftsRef.current !== draftsKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
+    await handlePostAllDrafts();
+  };
+
   const handlePostAllDrafts = async () => {
     if (!profile) { toast('error', 'You must be signed in to post invoices.'); return; }
     if (drafts.length === 0) { toast('warning', 'No draft invoices to post.'); return; }
-    if (reviewedDraftsRef.current !== draftsKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
     const targets = buildInvoicePostTargets(drafts, invoices);
     setPostingAll(true);
     let posted = 0;
@@ -1858,7 +1862,7 @@ export default function OrderDetail() {
             key={order.id}
             invoices={saleInvoices}
             canPost={canPostInvoices}
-            onPostAll={handlePostAllDrafts}
+            onPostAll={postReviewedDrafts}
             checkBeforePost={checkBeforePostAll}
             posting={postingAll}
             emptyText={splitInvoicesReady ? 'No invoices yet. This sale is split by field, so bill it with Create split invoices.'

@@ -8,6 +8,8 @@ export interface CreditLimitParams {
   newAmountCents: number;
   /** The amount is on saved invoices, which the customer's exposure already includes, so it is not added again. */
   alreadyInExposure?: boolean;
+  /** Names the payer in the warning when their customer record cannot be read. */
+  payerName?: string;
 }
 
 export type CreditLimitResult =
@@ -59,10 +61,10 @@ export function describeCreditStatus({ limitCents, exposureCents }: { limitCents
 }
 
 /** The customer's name for the warning. The warning still shows if this read fails. */
-async function customerName(customerId: string): Promise<string> {
+async function customerName(customerId: string, fallback = 'This customer'): Promise<string> {
   const { data } = await supabase.from('customers').select('farm_name').eq('id', customerId).maybeSingle()
     .then((r) => r, () => ({ data: null }));
-  return data?.farm_name || 'This customer';
+  return data?.farm_name || fallback;
 }
 
 /**
@@ -70,7 +72,7 @@ async function customerName(customerId: string): Promise<string> {
  * answers with no usable limit or exposure, is `unverified` — the old code read a failed customer
  * read as "no limit set" and passed.
  */
-export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyInExposure }: CreditLimitParams): Promise<CreditLimitResult> {
+export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyInExposure, payerName }: CreditLimitParams): Promise<CreditLimitResult> {
   // An amount that is not whole cents cannot be compared to the limit, so it is never a pass.
   if (!Number.isSafeInteger(newAmountCents)) return { status: 'unverified' };
   if (!customerId || newAmountCents <= 0) return { status: 'ok' };
@@ -81,10 +83,12 @@ export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyI
 
     const overBy = exposureCents + (alreadyInExposure ? 0 : newAmountCents) - limitCents;
     if (overBy > 0) {
-      const name = await customerName(customerId);
+      const name = await customerName(customerId, payerName || undefined);
       return {
         status: 'over',
-        message: `This will put ${name} ${formatCents(overBy)} over their ${formatCents(limitCents)} credit limit.`,
+        message: alreadyInExposure
+          ? `${name} is ${formatCents(overBy)} over their ${formatCents(limitCents)} credit limit, counting this invoice.`
+          : `This will put ${name} ${formatCents(overBy)} over their ${formatCents(limitCents)} credit limit.`,
       };
     }
     return { status: 'ok' };
@@ -95,8 +99,10 @@ export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyI
 }
 
 /** One credit check per customer for saved invoices about to post, whose balances their exposure already includes. */
-export function creditPayers(invoices: readonly { customerId: string; cents: number }[]): CreditLimitParams[] {
-  const totals = new Map<string, number>();
-  for (const { customerId, cents } of invoices) totals.set(customerId, (totals.get(customerId) ?? 0) + cents);
-  return [...totals].map(([customerId, newAmountCents]) => ({ customerId, newAmountCents, alreadyInExposure: true }));
+export function creditPayers(invoices: readonly { customerId: string; cents: number; payerName?: string }[]): CreditLimitParams[] {
+  const payers = new Map<string, CreditLimitParams>();
+  for (const { customerId, cents, payerName } of invoices) {
+    payers.set(customerId, { customerId, newAmountCents: (payers.get(customerId)?.newAmountCents ?? 0) + cents, alreadyInExposure: true, payerName });
+  }
+  return [...payers.values()];
 }

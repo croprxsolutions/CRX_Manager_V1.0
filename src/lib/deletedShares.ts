@@ -5,8 +5,8 @@ import { formatCents } from './money';
 export const DELETED_SHARES_CHECK_FAILED_MESSAGE =
   'The split could not be checked for deleted invoices, so nothing was posted. Try again.';
 
-// Small enough that the full answer stays well under the 1,000-row cap on a read.
-const GROUPS_PER_READ = 25;
+// Leaves room for about 100 invoices in each split under the 1,000-row cap on a read.
+const GROUPS_PER_READ = 10;
 const READ_CAP = 1000;
 
 interface SplitMemberRow {
@@ -25,8 +25,9 @@ interface SplitMemberRow {
  * much will not be billed. Null when nobody was left out. A warning, never a gate (Mason, 2027-01-02). Posting a split
  * bills only the invoices still in it, so without this nobody is told that a payer is skipped.
  *
- * A payer who still has an open invoice in the same split is billed, so an older deleted one is not named. A cancelled
- * invoice was taken off the split on purpose. Reads with the person's own access: an invoice they cannot open is not named.
+ * A payer who still has an open invoice in the same split is billed, so an older deleted one is not named. Deleting a draft
+ * of a sale split by field also cancels it, and the database then refuses to post that split at all, so "post anyway" would
+ * be untrue: cancelled ones are not named. Reads with the person's own access: an invoice they cannot open is not named.
  * Throws when the read fails; the caller shows DELETED_SHARES_CHECK_FAILED_MESSAGE and does not ask to post.
  */
 export async function deletedShareWarning(groupIds: readonly (string | null | undefined)[]): Promise<string | null> {

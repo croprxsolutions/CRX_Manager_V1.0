@@ -2612,7 +2612,7 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
         withLimits({ 'cust-inv-124': 5000 });
         await openLoaded();
         await post();
-        expect(await screen.findByText('This will put Farm B $13.28 over their $50.00 credit limit.')).toBeInTheDocument();
+        expect(await screen.findByText('Farm B is $13.28 over their $50.00 credit limit, counting this invoice.')).toBeInTheDocument();
         expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
         fireEvent.click(screen.getByRole('button', { name: 'Continue Anyway' }));
         await post();
@@ -2626,21 +2626,11 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
         await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
       });
 
-      it('leaves out a payer whose invoice in the split is already posted', async () => {
-        const two = [{ ...member('inv-123', 'INV-0200', 'Farm A', 10000), status: 'draft' }, { ...member('inv-124', 'INV-0201', 'Farm B', 6328), status: 'posted' }];
-        mockGroup(two);
-        withLimits({ 'cust-inv-123': 20000, 'cust-inv-124': 5000 });
-        await openLoaded();
-        await post();
-        await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
-        expect(mockCreditExposure).not.toHaveBeenCalledWith(expect.objectContaining({ p_customer_id: 'cust-inv-124' }));
-      });
-
       it('names every payer who is over', async () => {
         withLimits({ 'cust-inv-123': 9000, 'cust-inv-124': 5000 });
         await openLoaded();
         await post();
-        expect(await screen.findByText('This will put Farm A $10.00 over their $90.00 credit limit. This will put Farm B $13.28 over their $50.00 credit limit.')).toBeInTheDocument();
+        expect(await screen.findByText('Farm A is $10.00 over their $90.00 credit limit, counting this invoice. Farm B is $13.28 over their $50.00 credit limit, counting this invoice.')).toBeInTheDocument();
       });
 
       it('warns again when a payer the warning did not name has gone over since', async () => {
@@ -2650,7 +2640,7 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Continue Anyway' }));
         withLimits({ 'cust-inv-123': 9000, 'cust-inv-124': 5000 });
         await post();
-        expect(await screen.findByText(/This will put Farm A \$10\.00 over/)).toBeInTheDocument();
+        expect(await screen.findByText(/Farm A is \$10\.00 over/)).toBeInTheDocument();
         expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
       });
 

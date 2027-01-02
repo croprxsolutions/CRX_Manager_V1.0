@@ -53,7 +53,7 @@ vi.mock('../lib/db', () => {
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import { useCreditLimitCheck } from './useGuardrails';
-import { evaluateCreditLimit } from '../lib/creditLimitGuard';
+import { creditPayers, evaluateCreditLimit } from '../lib/creditLimitGuard';
 
 beforeEach(() => {
   // $1,005.00 open on the server, every rep's invoices, against a $1,002.00 limit.
@@ -185,5 +185,72 @@ describe('credit-limit check fails closed on every failed read', () => {
     expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: Number.NaN })).toEqual({ status: 'unverified' });
     expect(await evaluateCreditLimit({ customerId: 'c1', newAmountCents: 100.25 })).toEqual({ status: 'unverified' });
     expect(H.rpcCalls).toEqual([]);
+  });
+});
+
+describe('checkPayers: saved invoices about to post, already in the open balance', () => {
+  const saved = [{ customerId: 'c1', newAmountCents: 400, alreadyInExposure: true, payerName: 'Farm on the invoice' }];
+  async function checkWith(result: { current: ReturnType<typeof useCreditLimitCheck> }, payers = saved) {
+    let passed: boolean | undefined;
+    await act(async () => { passed = await result.current.checkPayers(payers); });
+    return passed;
+  }
+
+  it('does not add the amount a second time', async () => {
+    H.exposure = { customer_id: 'c1', credit_limit_cents: 100_500, exposure_cents: 100_500 };
+    const { result } = renderHook(() => useCreditLimitCheck());
+    expect(await checkWith(result)).toBe(true);
+  });
+
+  it('warns again when the amount over changed after Continue Anyway', async () => {
+    const { result } = renderHook(() => useCreditLimitCheck());
+    expect(await checkWith(result)).toBe(false);
+    expect(result.current.warning?.message).toBe('Big Farm is $3.00 over their $1,002.00 credit limit, counting this invoice.');
+    act(() => result.current.dismiss());
+    H.exposure = { customer_id: 'c1', credit_limit_cents: 100_200, exposure_cents: 100_600 };
+    expect(await checkWith(result)).toBe(false);
+    expect(result.current.warning).toMatchObject({ dismissed: false, message: expect.stringContaining('$4.00 over') });
+    act(() => result.current.dismiss());
+    expect(await checkWith(result)).toBe(true);
+  });
+
+  it('one payer whose limit cannot be read stops it with no override, even when another is over', async () => {
+    const { result } = renderHook(() => useCreditLimitCheck());
+    expect(await checkWith(result, [...saved, { ...saved[0], customerId: 'c2', newAmountCents: 1.5 }])).toBe(false);
+    expect(result.current.warning).toMatchObject({ id: 'credit-limit-error', dismissible: false });
+  });
+
+  it('reset: a warning and its Continue Anyway do not carry over to the next record', async () => {
+    const { result } = renderHook(() => useCreditLimitCheck());
+    await checkWith(result);
+    act(() => result.current.dismiss());
+    act(() => result.current.reset());
+    expect(result.current.warning).toBeNull();
+    expect(await checkWith(result)).toBe(false);
+    expect(result.current.warning?.dismissed).toBe(false);
+  });
+
+  it('reset while a check runs: its late answer shows nothing, and does not let an over-limit post through', async () => {
+    const { result } = renderHook(() => useCreditLimitCheck());
+    let passed: boolean | undefined;
+    await act(async () => {
+      const running = result.current.checkPayers(saved);
+      result.current.reset();
+      passed = await running;
+    });
+    expect(passed).toBe(false);
+    expect(result.current.warning).toBeNull();
+  });
+
+  it('names the payer from the invoice when the customer record cannot be read', async () => {
+    H.nameFail = 'error';
+    const { result } = renderHook(() => useCreditLimitCheck());
+    await checkWith(result);
+    expect(result.current.warning?.message).toContain('Farm on the invoice is $3.00 over');
+  });
+
+  it('adds up several invoices for one payer and checks them once', () => {
+    expect(creditPayers([{ customerId: 'a', cents: 100 }, { customerId: 'b', cents: 5 }, { customerId: 'a', cents: -30 }]))
+      .toEqual([expect.objectContaining({ customerId: 'a', newAmountCents: 70 }), expect.objectContaining({ customerId: 'b', newAmountCents: 5 })]);
   });
 });

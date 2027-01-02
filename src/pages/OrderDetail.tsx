@@ -332,6 +332,8 @@ export default function OrderDetail() {
           .select(`${INVOICE_COLUMNS}, ${INVOICE_POST_VERSION_COLUMNS}`)
           .eq('order_id', id!)
           .not('status', 'in', '("voided","cancelled")')
+          // A deleted draft can keep its draft status. It cannot post, so it is not offered as one.
+          .is('deleted_at', null)
           .order('invoice_number');
         if (readFailed(invoiceRes, 'invoices')) return false;
         if (isStale()) return false;
@@ -1282,13 +1284,16 @@ export default function OrderDetail() {
   // The drafts the confirm was opened for; Post refuses when they changed since.
   const reviewedDraftsRef = useRef('');
   const checkBeforePostAll = async (): Promise<string | null | false> => {
+    const forOrderId = activeOrderIdRef.current;
     try {
       const warning = await deletedShareWarning(splitGroupIds(drafts));
+      // The page moved to another sale: this answer is not about that one.
+      if (activeOrderIdRef.current !== forOrderId) return false;
       reviewedDraftsRef.current = draftsKey;
       return warning;
     } catch (err) {
       Sentry.captureException(err, { tags: { source: 'read', action: 'deleted_share_post_check' } });
-      toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
+      if (activeOrderIdRef.current === forOrderId) toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
       return false;
     }
   };

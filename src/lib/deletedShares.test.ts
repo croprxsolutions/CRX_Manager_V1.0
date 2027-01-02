@@ -27,7 +27,7 @@ describe('deletedShareWarning', () => {
       'Invoices in the split were deleted, so these will not be billed: Farm 2 $600.00 (INV-2); Farm 3 $12.50 (INV-3).');
   });
 
-  it('says nothing when the split is whole, the payer is still billed in it, or the invoice was cancelled off it', async () => {
+  it('says nothing when the split is whole, the payer is still billed in it, or the database refuses the split (a cancelled one)', async () => {
     given([row(1), row(2)]);
     expect(await deletedShareWarning(['g1'])).toBeNull();
     given([row(1), row(2, gone), row(5, { customer_id: 'c2' })]);

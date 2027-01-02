@@ -303,7 +303,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // all-or-nothing) under a `grp:<groupId>` key. A ref map (not the useIdempotencyKey
   // hook) so it's render-stable AND inherently per-group — no cross-group replay.
   const unpostKeysRef = useRef<Record<string, string>>({});
-  const { warning: creditWarning, checkPayers: checkCreditLimits, dismiss: dismissCreditWarning } = useCreditLimitCheck();
+  const { warning: creditWarning, checkPayers: checkCreditLimits, dismiss: dismissCreditWarning, reset: resetCreditWarning } = useCreditLimitCheck();
+  // A credit warning, and "Continue Anyway" on it, belong to one invoice.
+  useEffect(() => resetCreditWarning(), [id, resetCreditWarning]);
   const isNew = id === 'new';
   // A new invoice made on this page has no order behind it, and save_invoice refuses an orderless
   // chemical sale, so every new chemical-route invoice is a misc charge (Goal 3; before this a
@@ -637,7 +639,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     const checkedFor = activeInvoiceIdRef.current;
     let postsWith: GroupPostInvoice[] = [];
     // Who Post bills and how much: the saved invoice, or every invoice in its split.
-    let billed = [{ customerId: saved.customerId!, cents: saved.totalCents }];
+    let billed: { customerId: string; cents: number; payerName?: string }[] = [{ customerId: saved.customerId!, cents: saved.totalCents }];
     postIdem.resetKey();
     let warning: string | null = null;
     let others = '';
@@ -681,10 +683,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           fetchInvoice(id!);
           return;
         }
-        billed = (grp as Array<{ id: string; customer_id: string; total_amount_cents: number | null }>)
-          // One already posted is not posted again. An unknown status is checked, not skipped.
-          .filter((m) => ['draft', 'unposted', undefined].includes(groupStatuses[m.id]))
-          .map((m) => ({ customerId: m.customer_id, cents: Number(m.total_amount_cents ?? 0) }));
+        billed = (grp as unknown as Array<{ customer_id: string; total_amount_cents: number | null; customer: { farm_name: string | null } | null }>)
+          .map((m) => ({ customerId: m.customer_id, cents: Number(m.total_amount_cents ?? 0), payerName: m.customer?.farm_name ?? undefined }));
         others = alsoPostsText((grp as Array<{ id: string; invoice_number: string | null; customer_id: string | null }>)
           .filter((m) => m.id !== id && ['draft', 'unposted'].includes(groupStatuses[m.id]))
           .map((m) => ({ number: m.invoice_number, farm: customers.find((c) => c.id === m.customer_id)?.farm_name })));

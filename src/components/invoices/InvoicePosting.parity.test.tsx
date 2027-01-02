@@ -121,6 +121,20 @@ describe('chemical invoices: the same rows post with the same RPC arguments', ()
     expect(H.rpc.mock.calls[0][1]).toMatchObject({ p_expected_versions: { 'CS-SPLIT-1': 'v1:CS-SPLIT-1', 'CS-SPLIT-2': 'v1:CS-SPLIT-2' } });
   });
 
+  it('posts nothing when the picked invoices changed after the confirm opened', async () => {
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-A').length).toBeGreaterThan(0));
+    const [a, b] = ['CS-A', 'CS-B'].map((n) => within(rowOf(n)).getByRole('checkbox'));
+    fireEvent.click(a);
+    fireEvent.click(b);
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 invoices…' }));
+    const confirm = await screen.findByRole('alertdialog');
+    fireEvent.click(b);
+    fireEvent.click(within(confirm).getByRole('button', { name: /^Post 1 invoice$/ }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', expect.stringContaining('The invoices changed since you opened Post')));
+    expect(H.rpc).not.toHaveBeenCalled();
+  });
+
   it('does not ask to post a split when the deleted-invoice check fails', async () => {
     render(<MemoryRouter><Invoices /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));

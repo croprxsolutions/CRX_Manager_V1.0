@@ -22,7 +22,8 @@ export interface GuardrailWarning {
  * could not run cannot be overridden (Mason, 2026-10-26: a hard stop, "try again").
  *
  * `checkPayers` is the same check for everyone a post bills: one warning names each payer over their
- * limit, and "Continue Anyway" covers only the warnings it showed.
+ * limit, and "Continue Anyway" covers only the warnings it showed. `reset` forgets both, for a page
+ * that moves to another record: a check still running then shows nothing on the new one.
  */
 export function useCreditLimitCheck() {
   const [warning, setWarning] = useState<GuardrailWarning | null>(null);
@@ -30,9 +31,12 @@ export function useCreditLimitCheck() {
   const shownRef = useRef<string[]>([]);
   // Set by "Continue Anyway" to the warnings it was pressed on; spent by the next check.
   const overrideRef = useRef<string[] | null>(null);
+  const recordRef = useRef(0);
 
   const run = useCallback(async (payers: CreditLimitParams[], onlyWhatWasShown: boolean): Promise<boolean> => {
+    const record = recordRef.current;
     const results = await Promise.all(payers.map(evaluateCreditLimit));
+    if (recordRef.current !== record) return results.every((r) => r.status === 'ok');
     const overridden = overrideRef.current;
     overrideRef.current = null;
     // One payer's unknown limit stops the post, whoever else is over.
@@ -63,7 +67,14 @@ export function useCreditLimitCheck() {
     });
   }, []);
 
-  return { warning, check, checkPayers, dismiss };
+  const reset = useCallback(() => {
+    recordRef.current += 1;
+    shownRef.current = [];
+    overrideRef.current = null;
+    setWarning(null);
+  }, []);
+
+  return { warning, check, checkPayers, dismiss, reset };
 }
 
 // ── Stale Quote Check ──────────────────────────────────────────────

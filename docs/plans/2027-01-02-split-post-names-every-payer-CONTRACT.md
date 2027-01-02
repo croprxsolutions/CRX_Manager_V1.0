@@ -26,6 +26,7 @@ Screens only. Who may post, what posts and every amount stay as they are; no mig
 | `OrderDetail.tsx`, post the drafts | added to the post question |
 | `FieldAppSplitInvoiceEditor.tsx` | already refuses; not touched |
 | `FieldInvoicesUnpostedPanel.tsx`, `OfficeCockpit.tsx` | leave splits out |
+| A sale split by field, one draft deleted | none: the database already refuses to post the rest |
 | `post_invoice_group` called directly | unchanged: still posts, by the decision above |
 
 **What counts as a deleted share:** an invoice still in the group, deleted, not `cancelled`, whose customer has no live invoice in that
@@ -60,7 +61,8 @@ One screen PR into `Dev`. Nothing in the database changes, so any order of relea
 7. When the read fails, then no post question opens.
 8. When no invoice is in a split, then nothing extra is read and the question is as before.
 9. On a migrated database, the exact read returns the deleted member to an admin and to office, and another rep gets nothing.
-10. When the payers are within their limits with this split counted once, then there is no warning.
+10. When the page moves to another invoice, then the last one's credit warning and Continue Anyway do not carry over.
+11. When the payers are within their limits with this split counted once, then there is no warning.
 
 ## Challenge
 
@@ -73,7 +75,9 @@ Astra (`gpt-6.3-astra`, high), cold, 2027-01-02: 49 findings. How they were sett
 - **Narrowed:** the deleted-share promise covers what the signed-in person may read (6).
 - **Declined:** the remaining points asked for behavior that is unchanged here, or for a server refusal, which Mason's answer rules out.
 
-Found while proving it: a split member that is already posted is not credit-checked, because this post does not bill it.
+An independent review of the code then asked about a **sale split by field**. Deleting one of its drafts also cancels it, so the warning stays
+silent. Proven on the local database (2027-01-02): the database refuses to post that split at all
+(`SPLIT_INVOICE_GROUP_PROVENANCE_REQUIRED`), so nobody is skipped, and "post anyway" would be untrue. That older refusal is unchanged.
 
 ## Business decisions
 

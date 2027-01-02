@@ -74,6 +74,7 @@ async function openSplit(page: Page, tag: string, smith: string, jones: string) 
 }
 const save = (page: Page) => page.getByRole('button', { name: /(Re-save|Save) Draft/ });
 const warning = (page: Page) => page.getByRole('status').filter({ hasText: 'what was sprayed.' });
+const leftOff = (page: Page) => page.getByRole('alertdialog').filter({ hasText: 'Save without billing all of this job?' });
 const saved = (page: Page) => page.getByText('Draft split invoice saved.');
 const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`), fullPage: true });
 
@@ -99,7 +100,15 @@ test('a rep sees what was sprayed, is told of a different number, and saves eith
   await shot(page, 'split-warned');
   await page.getByRole('button', { name: 'Remove line' }).nth(1).click();
 
+  // Without that line the job's product is on no line: the save asks first, and Go back saves nothing.
   await save(page).click();
+  await expect(leftOff(page)).toContainText(new RegExp(`Invented Max ${tag} \\(5 gal\\)`, 'i'));
+  await shot(page, 'split-left-off');
+  await leftOff(page).getByRole('button', { name: 'Go back' }).click();
+  await expect(leftOff(page)).toHaveCount(0);
+  expect(billed(tag)).toBe('');
+  await save(page).click();
+  await leftOff(page).getByRole('button', { name: 'Save anyway' }).click();
   await expect(saved(page).first()).toBeVisible();
   expect(billed(tag)).toBe('Smith 8000, Jones 2000');
 
@@ -143,6 +152,7 @@ test('a rep leaves off the field recorded at 0 acres', async ({ page }) => {
   await expect(page.getByText('100.0000%')).toBeVisible();
   await page.getByRole('button', { name: 'Remove line' }).nth(1).click();
   await save(page).click();
+  await leftOff(page).getByRole('button', { name: 'Save anyway' }).click();
   await expect(saved(page).first()).toBeVisible();
   expect(billed(tag)).toBe('Smith 10000');
 });

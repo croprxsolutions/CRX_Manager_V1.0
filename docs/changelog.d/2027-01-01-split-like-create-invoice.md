@@ -1,0 +1,9 @@
+## 2027-01-01 - A split made from a job bills what Create Invoice would
+
+Saving a split on Split Billing closes its job. Until now a product of the job, or its spraying charge, that was on no line of the split was not billed and nothing said so. The save now stops once, names what is missing with the amount, and asks: Go back, or Save anyway. Saving anyway keeps the person's name and what was left off in the activity entry. The customer's own product, a product given at $0, a line with 0 sprayed and a service without a charge are not asked about.
+
+A list price on a split made from a job is now the one of the day the job was sprayed, at each farm's own price level, as Create Invoice already did. It used to be today's. A product marked as given at $0 bills $0 instead of being refused. A price typed on a line still bills every farm on the split: the box and the saved result now say so, and saving again lists every price that changed.
+
+Two parts of the same gap were already in Dev and only checked here: quotes are read for the sprayed day, and a person whose Split Billing page is off can't save a split.
+
+Database (local candidate, not applied): migration `20270510120000_split_billing_like_create_invoice`. Record: `docs/reference/migrations.d/20270510120000_split_billing_like_create_invoice.md`. Proof: `scripts/smoke/prove-split-billing-like-create-invoice-real-schema.mjs`. Page tests: `src/pages/FieldAppSplitInvoiceEditor.leftOff.test.tsx`. Contract: `docs/plans/2027-01-01-split-billing-like-create-invoice-CONTRACT.md`.

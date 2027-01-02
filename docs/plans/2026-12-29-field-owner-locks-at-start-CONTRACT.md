@@ -29,7 +29,7 @@ A job sticks with the field's owner when it was started. When a job starts it al
    - on an ordinary job writes the same on a planned field with nothing saved, because Create Invoice needs a saved split.
 4. **Joining:** a trigger on `job_fields` and on crew-added rows of `job_applied_record_fields` locks a field that joins a started job.
 5. **Eight readers** take the locked owner where they took the owner of now, or as the last fallback of the proof the job's customer: `resolve_line_split_vector` (Split Billing), `_field_job_setup_payers`, `_job_post_notice_farms`, `_job_pre_notice_farms`, `preview_job_pre_notice`, `_field_work_extra_eligible`, `_field_work_extra_payer`, `get_job_proof_data`. On a planned job the notice before spraying passes over one farm, so it names whom the start will take.
-6. **`get_job_page_payers(job)`**, read only, for the job page: the locked owner of each field of a started job.
+6. **`get_job_page_payers(job)`**, read only, for the job page: the locked owner of each field of a started job. On a tank job also every farm that pays for what was sprayed, for the office's worker protection notice.
 7. **Jobs that are there when it is applied:** started and completed jobs with no live invoice get a lock for each field, also one sprayed and since taken off the plan, with the owner of that day; planned and invoiced jobs get nothing. No job, split or bill changes. Two answers can: the proof of a started job with no split saved and no bill (from the job's customer to the owner, who is billed), and the notice before spraying of a planned job with one farm saved that is not Field Setup's or the owner (it names whom the start will take, and a tank job no longer lists the saved farm as not told).
 
 ## Job page
@@ -178,3 +178,15 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 - **LOW, fixed:** the new private table could keep the read right that new tables give a reporting login by default. Every row was closed to it already. The migration now takes that right back and refuses to finish if any login but the owner has one. Proof case A2.
 - **LOW, as settled:** an owner set wrong at the moment of the start stays locked; the office then puts a split on the job or in Field Setup. A farm that a start replaced is not kept. The crew can see who a started job bills.
 - **LOW, put off:** the earlier owner's proof shows the field's boundary and harvest date of now; a field on a pass that was removed before the start gets a lock, which matters only when it is put back after a sale.
+
+**Sol, round 8 (approved by Mason), read at `cd2d610a6c`, on `Dev` with each farm's own price and spray rate: 0 BLOCKER, 1 HIGH, 5 MED, 3 LOW, 4 older.**
+
+- **HIGH, fixed:** the office's worker protection notice of a tank job that was sprayed, sold and closed had no copy for the farm that pays. The page went by today's Field Setup. Now the office's page asks the database which farms pay for what was sprayed (`sprayed` in `get_job_page_payers`) and adds them; without an answer it prints nothing and says so. Proof case N1, the page tests, and the walk, which now reads the farm from the printed file.
+- **MED, fixed:** a field whose main payer has only 0.01% of a split of 100.01% stopped the start. The largest payer gives up the 0.01% then. Proof case N2.
+- **MED, fixed (second time raised):** after a Start Job with no answer the page reads the job again, and the office's notice is not printed when the page and the database disagree on whether the job has started.
+- **MED, fixed:** the crew can print the notice of a job that was cancelled before its start, as before.
+- **MED, put off:** the payer programs panel is drawn anew at the start; a link still being saved at that moment can show its old value until the page is read again. What is saved is right.
+- **MED, put off:** a tank loaded on one day and sprayed on a later one, with the Field Setup split changed in between: the bill goes by the day sprayed, the chemical report by the split saved at the start.
+- **LOW, fixed:** the walk checks which farm the printed notice is for; the functions are described in the migration's own record.
+- **LOW, known:** the pinned entry for `get_job_proof_data`, see round 3.
+- The 4 older ones and the two put off are on Mason's private findings list.

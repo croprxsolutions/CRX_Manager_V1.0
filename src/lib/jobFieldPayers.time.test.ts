@@ -4,12 +4,12 @@ const read = vi.hoisted(() => ({ fields: vi.fn(), owners: vi.fn() }));
 vi.mock('./pagedRead', () => ({ fetchAllRowsForIds: read.fields, pageWithList: vi.fn() }));
 vi.mock('./db', async (orig) => ({ ...(await (orig() as Promise<object>)), supabase: { rpc: read.owners } }));
 
-import { readFieldPayers } from './jobFieldPayers';
+import { readFieldPayers, readNoticeFarms } from './jobFieldPayers';
 import { READ_LIMIT_MS } from './jobPostNotice';
 
 const never = new Promise<never>(() => {});
 const field = { data: [{ id: 'north', customer_id: 'smith', owner: { farm_name: 'Smith Farm' }, billing_defaults: [] }], error: null };
-const owners = { data: { started: true, fields: [] }, error: null };
+const owners = { data: { started: true, fields: [], sprayed: [] }, error: null };
 
 afterEach(() => { vi.useRealTimers(); });
 
@@ -24,6 +24,14 @@ describe('who pays for a job\'s fields, when the server does not answer', () => 
     const { payers, error } = await answer;
     expect(payers.size).toBe(0);
     expect(error).toBeInstanceOf(Error);
+  });
+
+  it('the farms of a WPS notice: no answer in time is an error, never "nobody else"', async () => {
+    vi.useFakeTimers();
+    read.owners.mockReturnValue(never);
+    const answer = expect(readNoticeFarms('job-a')).rejects.toBeInstanceOf(Error);
+    await vi.advanceTimersByTimeAsync(READ_LIMIT_MS + 1);
+    await answer;
   });
 
   it('an answer in time is used', async () => {

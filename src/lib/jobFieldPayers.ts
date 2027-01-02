@@ -77,12 +77,31 @@ function parseFieldPayers(row: unknown, order: number): FieldPayers | null {
 }
 
 type Farm = { ownerId: string; ownerName: string | null };
+type FarmOfField = { field_id: string; customer_id: string; customer: unknown };
+
+async function readJobPagePayers(jobId: string) {
+  const { data, error } = await supabase.rpc('get_job_page_payers', { p_job_id: jobId });
+  if (error) throw error;
+  return assertRpcResult<{ started: boolean; fields: FarmOfField[]; sprayed: FarmOfField[] }>(data, 'get_job_page_payers');
+}
+
+/**
+ * For the office's WPS notice: whether the job is started, and the farms of a field that the page's own rows can miss. Those are the
+ * ones that pay for what was sprayed there, also when the field was sold or its split changed since; and, for a field the page has no
+ * payer for, the owner locked at the start.
+ */
+export async function readNoticeFarms(jobId: string): Promise<{ started: boolean; farmsOf: (fieldId: string, hasPayer: boolean) => { id: string; name: string | undefined }[] }> {
+  const { started, fields, sprayed } = await within(READ_LIMIT_MS, readJobPagePayers(jobId));
+  return {
+    started,
+    farmsOf: (fieldId, hasPayer) => [...sprayed, ...(hasPayer ? [] : fields)].filter((farm) => farm.field_id === fieldId)
+      .map((farm) => ({ id: farm.customer_id, name: farmName(farm.customer) })),
+  };
+}
 
 /** The owners locked for the fields of a started job. */
 async function readLockedOwners(jobId: string): Promise<Map<string, Farm>> {
-  const { data, error } = await supabase.rpc('get_job_page_payers', { p_job_id: jobId });
-  if (error) throw error;
-  const answer = assertRpcResult<{ started: boolean; fields: { field_id: string; customer_id: string; customer: unknown }[] }>(data, 'get_job_page_payers');
+  const answer = await readJobPagePayers(jobId);
   if (!answer.started) throw new Error('The job is no longer started');
   return new Map(answer.fields.map((field) => [field.field_id, { ownerId: field.customer_id, ownerName: savedPayerName(field.customer) ?? null }]));
 }

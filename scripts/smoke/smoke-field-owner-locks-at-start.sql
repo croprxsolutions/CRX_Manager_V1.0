@@ -40,7 +40,7 @@ BEGIN
   SET LOCAL ROLE authenticated;
   v_got := public.get_job_page_payers(v_saved)::text;
   RESET ROLE;
-  IF v_got IS DISTINCT FROM '{"fields": [], "started": false}' THEN RAISE EXCEPTION 'SMOKE_FAIL: before the start the job page is told %', v_got; END IF;
+  IF v_got IS DISTINCT FROM '{"fields": [], "sprayed": [], "started": false}' THEN RAISE EXCEPTION 'SMOKE_FAIL: before the start the job page is told %', v_got; END IF;
   PERFORM public.start_job(v_plain, v_admin, 'smoke-ol-1-' || v_tag);
   PERFORM public.start_job(v_saved, v_admin, 'smoke-ol-2-' || v_tag);
   PERFORM public.set_field_job_done(v_tank, true, 'smoke-ol-3-' || v_tag);

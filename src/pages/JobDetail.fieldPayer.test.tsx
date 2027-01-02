@@ -175,7 +175,7 @@ beforeEach(() => {
   mockRpc.mockImplementation(async (name: string) => {
     if (name === 'job_edit_version') return { data: { core: 'c1', dispatches: [], rev: 'r1' }, error: null };
     if (name === 'save_job') return saveReply;
-    if (name === 'get_job_page_payers') return { data: { started: job.status !== 'scheduled', fields: [] }, error: null };
+    if (name === 'get_job_page_payers') return { data: { started: job.status !== 'scheduled', fields: [], sprayed: [] }, error: null };
     return { data: name === 'start_job' ? { success: true } : [], error: null };
   });
 });
@@ -408,11 +408,71 @@ describe('a job field with no saved split', () => {
   it('the office prints for the farm that owned the field at the start and pays, and for the farm that owns it now', async () => {
     const other = mockRpc.getMockImplementation()!;
     mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_job_page_payers'
-      ? { data: { started: true, fields: [{ field_id: 'north', customer_id: 'smith', customer: { farm_name: 'Smith Farm', is_active: true } }] }, error: null } : other(name, args)));
+      ? { data: { started: true, fields: [{ field_id: 'north', customer_id: 'smith', customer: { farm_name: 'Smith Farm', is_active: true } }], sprayed: [] }, error: null } : other(name, args)));
     await openJob({ status: 'in_progress', job_chemicals: [WEEDOUT_LINE] });
     fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
     await settled();
     expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name).sort()).toEqual(['Jones Farm', 'Smith Farm']);
+  });
+
+  const pagePayers = (answerOf: () => unknown) => {
+    const other = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_job_page_payers' ? answerOf() : other(name, args)));
+  };
+  const printed = () => wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name).sort();
+  const oak = { field_id: 'north', customer_id: 'oak', customer: { farm_name: 'Oak Farm', is_active: false } };
+  it.each([
+    ['a closed job with no split: the farm that pays for what was sprayed, though the field was sold', 'completed', { fields: [oak], sprayed: [oak] }, () => north(), ['Jones Farm', 'Oak Farm']],
+    ['the same with nothing on the spray record: the owner locked at the start', 'completed', { fields: [oak], sprayed: [] }, () => north(), ['Jones Farm', 'Oak Farm']],
+    ['an open job whose field got a split after the spraying: the farm that pays for what was sprayed too', 'in_progress', { fields: [oak], sprayed: [oak] }, () => north([pays('smith', 100)]), ['Jones Farm', 'Oak Farm', 'Smith Farm']],
+    ['an open job with a split and nothing sprayed: nobody more', 'in_progress', { fields: [oak], sprayed: [] }, () => north([pays('smith', 100)]), ['Jones Farm', 'Smith Farm']],
+  ])('the WPS notice the office prints, for %s', async (_name, status, said, setup, farms) => {
+    answer = setup;
+    pagePayers(() => ({ data: { started: true, ...said }, error: null }));
+    await openJob({ status, job_chemicals: [WEEDOUT_LINE] });
+    await press('WPS Notice');
+    expect(printed()).toEqual(farms);
+  });
+
+  it('the office prints no WPS notice when the server does not say who pays, or says the job has started meanwhile', async () => {
+    answer = () => north();
+    let said: unknown = { data: null, error: { message: 'connection lost' } };
+    pagePayers(() => said);
+    await openJob({ job_chemicals: [WEEDOUT_LINE] });
+    await press('WPS Notice');
+    expect(errors().at(-1)).toBe('The WPS notice was not printed: we could not check who pays for this job. Try again.');
+    said = { data: { started: true, fields: [], sprayed: [] }, error: null };
+    await press('WPS Notice');
+    expect(errors().at(-1)).toBe('The WPS notice was not printed: this job was started or cancelled since this page read it. Reload the page, then print it.');
+    expect(wpsNotice).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'WPS Notice' })).toBeEnabled();
+  });
+
+  it('a Start Job with no answer reads the job again; a refused one does not', async () => {
+    answer = () => north();
+    let failure: unknown = { code: 'P0001', message: 'JOB_NOT_STARTABLE' };
+    const other = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'start_job' ? { data: null, error: failure } : other(name, args)));
+    await openJob();
+    const jobReads = () => mockFrom.mock.calls.filter(([table]) => table === 'jobs').length;
+    const before = jobReads();
+    await press('Start Job');
+    expect(jobReads()).toBe(before);
+    failure = { message: 'TypeError: Failed to fetch' };
+    job = { ...job, status: 'in_progress' };
+    await press('Start Job');
+    expect(jobReads()).toBeGreaterThan(before);
+    expect(screen.queryByRole('button', { name: 'Start Job' })).toBeNull();
+  });
+
+  it('on a job cancelled before its start the crew can still print the WPS notice', async () => {
+    auth.role = 'applicator';
+    auth.profile = { ...auth.profile, role: 'applicator' };
+    const serve = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? rows([]) : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
+    await openJob({ status: 'cancelled' });
+    await press('WPS Notice');
+    expect(printed()).toEqual(['Jones Farm']);
   });
 
   it('while a WPS notice is being made, the job can be neither started nor completed', async () => {
@@ -463,7 +523,7 @@ describe('a job field with no saved split', () => {
 
 /** Each reply to "whom does the job take for a field?", in order; the last one repeats. */
 const farm = (id: string, name: string, field_id = 'north') => ({ field_id, customer_id: id, customer: { farm_name: name, is_active: true } });
-const reply = (started: boolean, ...fields: ReturnType<typeof farm>[]) => ({ data: { started, fields }, error: null });
+const reply = (started: boolean, ...fields: ReturnType<typeof farm>[]) => ({ data: { started, fields, sprayed: [] }, error: null });
 const LOST = { data: null, error: { message: 'connection lost' } };
 let farmReads = 0;
 function farms(...replies: unknown[]) {

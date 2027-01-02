@@ -176,12 +176,18 @@ BEGIN
       SELECT jsonb_agg(jsonb_build_object('field_id', o.field_id, 'customer_id', c.id,
                'customer', jsonb_build_object('farm_name', c.farm_name, 'is_active', c.is_active)) ORDER BY o.field_id)
         FROM public.job_field_owners o JOIN public.customers c ON c.id = o.owner_id
-       WHERE o.job_id = j.id AND j.status NOT IN ('scheduled', 'cancelled')), '[]'::jsonb))
+       WHERE o.job_id = j.id AND j.status NOT IN ('scheduled', 'cancelled')), '[]'::jsonb),
+      'sprayed', COALESCE((
+      SELECT jsonb_agg(jsonb_build_object('field_id', p.field_id, 'customer_id', c.id,
+               'customer', jsonb_build_object('farm_name', c.farm_name, 'is_active', c.is_active)) ORDER BY p.field_id, c.id)
+        FROM (SELECT DISTINCT x.field_id, x.customer_id FROM public._field_job_pass_payers(j.id) x WHERE x.field_id IS NOT NULL) p
+        JOIN public.customers c ON c.id = p.customer_id
+       WHERE j.stock_path = 'batch' AND j.status NOT IN ('scheduled', 'cancelled')), '[]'::jsonb))
       FROM public.jobs j WHERE j.id = p_job_id AND j.deleted_at IS NULL);
 END;
 $function$;
 COMMENT ON FUNCTION public.get_job_page_payers(uuid) IS
-  'The locked owner of each field of a started job, also one off the plan now; no field before the start or once cancelled. NULL for a deleted job. Read only. Active admin or sales rep.';
+  'The locked owner of each field of a started job, also one off the plan now, and on a tank job every farm that pays for what was sprayed there; nothing before the start or once cancelled. NULL for a deleted job. Read only. Active admin or sales rep.';
 REVOKE ALL ON FUNCTION public.get_job_page_payers(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_job_page_payers(uuid) TO authenticated;
 
@@ -268,9 +274,12 @@ BEGIN
      WHERE auth.uid() IS NOT NULL;
 
     DELETE FROM public.job_field_shares s WHERE s.job_id = NEW.id AND s.field_id = ANY (v_write);
-    -- Field Setup takes a split up to 0.01% off (3 x 33.33); a job's must be 100%, so the main payer takes the rest.
+    -- Field Setup takes a split up to 0.01% off (3 x 33.33); a job's must be 100%, so the main payer takes the rest. One with no more
+    -- than 0.01% itself could end at nothing, which no share may be: then the largest payer takes it.
     INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)
-    SELECT NEW.id, (e->>'field_id')::uuid, (p->>'c')::uuid, (p->>'pct')::numeric + CASE WHEN (p->>'pri')::boolean
+    SELECT NEW.id, (e->>'field_id')::uuid, (p->>'c')::uuid, (p->>'pct')::numeric + CASE WHEN p->>'c' = (
+               SELECT a->>'c' FROM jsonb_array_elements(e->'payers') a
+                ORDER BY ((a->>'pri')::boolean AND (a->>'pct')::numeric > 0.01) DESC, (a->>'pct')::numeric DESC, a->>'c' LIMIT 1)
              THEN 100 - (SELECT sum((a->>'pct')::numeric) FROM jsonb_array_elements(e->'payers') a) ELSE 0 END, (p->>'pri')::boolean
       FROM jsonb_array_elements(v_fields) e, jsonb_array_elements(e->'payers') p
      WHERE (e->>'field_id')::uuid = ANY (v_write);
@@ -907,12 +916,12 @@ BEGIN
       ('_job_field_owner', 'public._job_field_owner(uuid,uuid)', '1239619ddd60811659e08b0d5a289c3e', 's', 'public', 'postgres=X/postgres'),
       ('_job_locked_owner', 'public._job_locked_owner(uuid,uuid)', 'd493d83c00228cce199d1ca4640cd233', 's', 'public', 'postgres=X/postgres'),
       ('_job_one_farm_fields', 'public._job_one_farm_fields(uuid)', 'f9731dfc92716a34d872b35079ee6328', 's', 'public', 'postgres=X/postgres'),
-      ('get_job_page_payers', 'public.get_job_page_payers(uuid)', '0372f8e3466ebb9ec67f1a603a15f2c5', 's', 'public', 'authenticated=X/postgres postgres=X/postgres'),
+      ('get_job_page_payers', 'public.get_job_page_payers(uuid)', '074ec6456495fc840d0139e19cb80a4b', 's', 'public', 'authenticated=X/postgres postgres=X/postgres'),
       ('_field_work_extra_eligible', 'public._field_work_extra_eligible(uuid,uuid,date)', '3dcea6a4231ed527aa90f010902fca88', 's', 'public', 'postgres=X/postgres'),
       ('_job_post_notice_farms', 'public._job_post_notice_farms(uuid)', 'b252484dfb317c2c7883aedf451b6c0f', 's', 'public', 'postgres=X/postgres'),
       ('preview_job_pre_notice', 'public.preview_job_pre_notice(uuid)', '7264607bfdcb772117a0beb2cb891a7d', 's', 'public', 'authenticated=X/postgres postgres=X/postgres'),
       ('_lock_joining_field_owner', 'public._lock_joining_field_owner()', '7bdd647eca2e50a15dd432ea4c9a776b', 'v', 'public', 'postgres=X/postgres'),
-      ('_lock_job_field_owners', 'public._lock_job_field_owners()', '2b3fd61da170644d7a32fc93d4ab0b79', 'v', 'public', 'postgres=X/postgres'),
+      ('_lock_job_field_owners', 'public._lock_job_field_owners()', 'd992406f711a83b8c380461fed6c0cf1', 'v', 'public', 'postgres=X/postgres'),
       ('_field_job_setup_payers', 'public._field_job_setup_payers(uuid)', '7d787742fecfd5a1f6a2a3dc128d4cd2', 's', 'public', 'postgres=X/postgres'),
       ('_field_work_extra_payer', 'public._field_work_extra_payer(uuid,uuid,date)', 'e76a2e16d00aaeecede2a8972f82856b', 's', 'public', 'postgres=X/postgres'),
       ('_job_pre_notice_farms', 'public._job_pre_notice_farms(uuid)', '60e533d396d5277c58f6c77aa7ff497e', 's', 'public', 'postgres=X/postgres'),

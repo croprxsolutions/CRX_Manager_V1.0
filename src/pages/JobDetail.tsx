@@ -90,7 +90,7 @@ import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import {
   baselineWithFilledIn, boxOptions, differsFromFieldSetup, filledInShares, jobSplitCanChange, namedFields, payersNotReadMessage,
-  keepSavedRow, paidByOne, readFieldPayers, savedPayerName, sharesToSend, splitProblem, splitProblemMessage, withFieldShares, withoutPayerNames, type FieldPayers, type ShareRow,
+  keepSavedRow, paidByOne, readFieldPayers, readNoticeFarms, savedPayerName, sharesToSend, splitProblem, splitProblemMessage, withFieldShares, withoutPayerNames, type FieldPayers, type ShareRow,
 } from '../lib/jobFieldPayers';
 import { useFieldPayerReads } from '../components/jobs/useFieldPayerReads';
 import { useFieldSetupSplits } from '../components/jobs/useFieldSetupSplits';
@@ -1612,13 +1612,28 @@ export default function JobDetail() {
       return;
     }
     // Started, and only the office's page can read who was locked as its payer: the crew's page would be guessing (Mason, 2027-01-01).
-    const notKnown = isCrew && status !== 'scheduled' ? namedFields(fieldRows, (fieldId) => shareRows.some((s) => s.field_id === fieldId && s.not_known_to_pay)) : [];
+    const notKnown = isCrew && status !== 'scheduled' && status !== 'cancelled' ? namedFields(fieldRows, (fieldId) => shareRows.some((s) => s.field_id === fieldId && s.not_known_to_pay)) : [];
     if (notKnown.length > 0) {
       toast('error', `The WPS notice was not printed: this page cannot tell who pays for ${notKnown.join(', ')}. Ask the office to print it.`);
       return;
     }
     setPrintingWps(true);
     try {
+      // The office asks the server too: a farm that pays for what was sprayed can be one this page has no row for.
+      let notice: Awaited<ReturnType<typeof readNoticeFarms>> | null = null;
+      if (!isCrew && !isNew && id && deletedAt === null && status !== 'cancelled') {
+        try {
+          notice = await readNoticeFarms(id);
+        } catch (err) {
+          Sentry.captureException(toSentryError(err), { extra: { context: 'wps_notice_farms' } });
+          toast('error', 'The WPS notice was not printed: we could not check who pays for this job. Try again.');
+          return;
+        }
+        if (notice.started !== (status !== 'scheduled')) {
+          toast('error', 'The WPS notice was not printed: this job was started or cancelled since this page read it. Reload the page, then print it.');
+          return;
+        }
+      }
       // Pull label fields for EVERY product on the job, INCLUDING any since-
       // deactivated ones — allProducts is is_active=true only, so a historical or
       // scheduled job with a retired product would otherwise print a notice missing
@@ -1650,13 +1665,17 @@ export default function JobDetail() {
         if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
       }
       // A crew member's customer list can lack a payer whose name came with the job.
-      const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
+      const serverNames = new Map<string, string | undefined>();
+      const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? serverNames.get(farmId) ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
       const farms = wpsNoticeCopies(fieldRows.filter((f) => f.field_id).map((f) => {
         const fld = allFields.find((af) => af.id === f.field_id);
+        const payerIds = shareRows.filter((s) => s.field_id === f.field_id && !s.not_known_to_pay).map((s) => s.customer_id);
+        const more = notice?.farmsOf(f.field_id, payerIds.length > 0) ?? [];
+        more.forEach((farm) => serverNames.set(farm.id, farm.name));
         return {
           id: f.field_id,
           ownerId: fld?.customer_id ?? null,
-          payerIds: shareRows.filter((s) => s.field_id === f.field_id && !s.not_known_to_pay).map((s) => s.customer_id),
+          payerIds: [...payerIds, ...more.map((farm) => farm.id)],
           line: { field_name: fld?.field_name || 'Field', county: fld?.county || null, state: fld?.state || null, acres: parseFloat(f.acres_to_treat) || 0 },
         };
       }), customerId, farmName);
@@ -4334,6 +4353,8 @@ export default function JobDetail() {
       Sentry.captureException(toSentryError(err), { extra: { context: 'start_job' } });
       // A refusal that lands after the user opened another job names the job it belongs to (jobNumber is the clicked job's).
       toast('error', stillOnThisJob() ? sanitizeError(err) : `Job ${jobNumber}: ${sanitizeError(err)}`);
+      // No answer: the job may have been started, which can change who pays. Only a refusal leaves the page as it was.
+      if (stillOnThisJob() && !isDefinitiveRpcRejection(err)) await fetchJob();
     }
     setStarting(false);
   };

@@ -9,7 +9,8 @@
  * Last, Complete Job on a job nobody started: it starts, Jones is written as the payer, and the acres typed are the ones filed.
  */
 import { randomUUID } from 'node:crypto';
-import { expect, test, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import { expect, test, type Download, type Page } from '@playwright/test';
 import { localSql } from './local-db';
 
 const login = process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''");
@@ -126,6 +127,9 @@ async function told(page: Page, c: Case, button: string, says: string) {
   await ask.getByRole('button', { name: 'Cancel' }).click();
 }
 
+/** Who a printed worker protection notice is made out to, read from the file itself. */
+const madeOutTo = async (file: Download) => /operator: ([^)]*)\)/.exec((await readFile(await file.path())).toString('latin1'))?.[1] ?? 'nobody';
+
 test.beforeAll(() => {
   [actor, startRole] = localSql(`SELECT id || '|' || role FROM public.profiles WHERE email = '${login}';`).split('|');
   expect(actor).toMatch(/^[0-9a-f-]{36}$/);
@@ -149,6 +153,13 @@ for (const kind of ['ordinary', 'tank'] as const) {
     await told(page, c, 'Send Pre-Notification', 'with acres still to spray on');
     finish(c);
     await told(page, c, 'Send Post-Notification', 'sprayed on');
+    // The office's worker protection notice of the finished job: one for the farm that pays, one for the farm that owns the field now.
+    const notices: Download[] = [];
+    page.on('download', (file) => notices.push(file));
+    await page.getByRole('button', { name: 'WPS Notice' }).click();
+    await expect.poll(() => notices.length, { timeout: 20_000 }).toBe(2);
+    expect((await Promise.all(notices.map(madeOutTo))).sort()).toEqual([c.jones.name, c.west.name]);
+    await page.getByRole('alertdialog', { name: 'Did every WPS file arrive?' }).getByRole('button', { name: 'Not all' }).click();
     if (kind === 'ordinary') {
       await page.getByRole('button', { name: 'Transfer to Invoice' }).click();
       await page.getByRole('alertdialog').getByRole('button', { name: 'Transfer to Invoice' }).click();
@@ -179,8 +190,8 @@ test('a farm picked by hand for the whole field gives way to the owner when the 
   // The worker protection notice the crew member prints now goes to the owner, not to the farm picked. A crew member sees the names of
   // the job's customer and of its payers only, so the job is Jones's for this step.
   const jobOf = (farm: string) => owner(`UPDATE public.jobs SET customer_id = '${farm}' WHERE id = '${c.job}';`);
-  const files: string[] = [];
-  page.on('download', (file) => files.push(file.suggestedFilename()));
+  const files: Download[] = [];
+  page.on('download', (file) => files.push(file));
   jobOf(c.jones.id);
   setRole('applicator');
   try {
@@ -188,7 +199,7 @@ test('a farm picked by hand for the whole field gives way to the owner when the 
     await page.getByRole('button', { name: 'WPS Notice' }).click();
     await expect.poll(() => localSql(`SELECT printed_at IS NOT NULL FROM public.jobs WHERE id = '${c.job}';`), { timeout: 20_000 }).toBe('t');
     await expect(page.getByRole('alertdialog', { name: 'Did every WPS file arrive?' })).toHaveCount(0);
-    expect(files).toHaveLength(1);
+    expect(await Promise.all(files.map(madeOutTo))).toEqual([c.jones.name]);
     await page.screenshot({ path: test.info().outputPath('crew-wps.png') });
   } finally { setRole('admin'); }
   jobOf(c.smith.id);

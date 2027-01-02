@@ -586,8 +586,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
     // the warning and the invoice agree about the line.
     //
     // Resolve that row from `allProducts` by the line's CURRENT product_id, never from
-    // the `p.product` joined at load time. The picker writes `product_id` and
-    // `product_name` only (see the SearchableSelect below), so `p.product` still
+    // the `p.product` joined at load time. The picker does not write `product`
+    // (see the SearchableSelect below), so `p.product` still
     // describes the PREVIOUS product after a switch — and is `undefined` outright on a
     // newly added line, which silently disabled billing's own rate-unit fallback.
     // `ManualTicketCreate` already resolves it this way; this matches it.
@@ -599,7 +599,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         product_name: p.product_name,
         quantity: p.quantity,
         unit: p.unit,
-        rate_per_acre: p.rate_per_acre,
+        // A line being edited waits for its unit, as on the new-ticket form; only a line still as it was saved bills the usual unit.
+        rate_per_acre: rateNeedsUnit(p) && !hydratedStateRef.current.products?.includes(p) ? null : p.rate_per_acre,
         rate_per_acre_unit: p.rate_per_acre_unit,
         product_form: catalog ? (catalog.product_form ?? null) : (p.product?.product_form ?? null),
         product_rate_unit: catalog ? (catalog.rate_unit ?? null) : (p.product?.rate_unit ?? null),
@@ -934,8 +935,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       toast('error', 'Ticket details are locked after billing or application record creation.');
       return;
     }
-    // Functional updater: the product-select onChange fires updateProduct twice back-to-back
-    // (product_id then product_name). Reading `products` from the closure made the second call
+    // Functional updater: the product-select onChange fires updateProduct back-to-back
+    // (product_id, rate unit, product_name). Reading `products` from the closure made the second call
     // overwrite the first (product_id was lost -> $0 pricing / FK crash on create-order). Using
     // the previous-state form composes both updates correctly.
     setProducts(prev => {
@@ -1753,6 +1754,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                   options={allProducts.map((p) => ({ value: p.id, label: productOptionLabel(p) }))}
                   value={product.product_id || ''}
                   onChange={(value) => {
+                    // A switched-off product is not in the list, so leaving its box reads as a clear nobody made.
+                    if (!value && !catalog) return;
                     updateProduct(index, 'product_id', value || null);
                     // The rate unit was picked for another product, or for none; ask again.
                     if ((product.product_id || '') !== value) updateProduct(index, 'rate_per_acre_unit', null);

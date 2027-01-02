@@ -549,6 +549,51 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
       fireEvent.change(picker, { target: { value: '' } });
       fireEvent.blur(picker);
       expect(await rateUnitOf('Invented Chem A')).toHaveValue('');
+      save();
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Pick the rate unit'));
+      expect(savedLines()).toBeUndefined();
+    });
+
+    it('keeps a switched-off product and its unit when someone only passes through the product box', async () => {
+      withLines([{ ...line, product_id: 'old', product_name: 'Invented Old Chem', product: { id: 'old', product_form: 'liquid', inventory_unit: 'Gal', is_active: false } }]);
+      renderTicket();
+      expect(await rateUnitOf('Invented Old Chem')).toHaveValue('Gal');
+      const picker = screen.getByPlaceholderText('Select Product');
+      fireEvent.focus(picker);
+      fireEvent.blur(picker);
+      save();
+      await waitFor(() => expect(savedLines()).toEqual([expect.objectContaining({ product_id: 'old', rate_per_acre: 2, rate_per_acre_unit: 'Gal' })]));
+    });
+
+    it('does not compare a line being edited with a guessed unit', async () => {
+      withLines([{ ...line, quantity: 100 }]);
+      renderTicket();
+      await rateUnitOf('Invented Chem A');
+      await pickProduct('Invented Chem A', 'Chem B');
+      expect(await rateUnitOf('Invented Chem B')).toHaveValue('');
+      expect(screen.queryByText(/Invented Chem B.*oz/)).not.toBeInTheDocument();
+    });
+
+    it('a failed unit list stops a rate with no unit, and not a line with no rate', async () => {
+      const failUnits = (lines: unknown[]) => {
+        withLines(lines);
+        const answer = mockFrom.getMockImplementation()!;
+        mockFrom.mockImplementation((table: string) => (table === 'unit_conversions'
+          ? buildChain({ data: null, error: { message: 'connection lost' } }) : answer(table)));
+      };
+      failUnits([{ ...line, rate_per_acre_unit: null }]);
+      const { unmount } = renderTicket();
+      await rateUnitOf('Invented Chem A');
+      save();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/a unit is still blank/i)));
+      expect(savedLines()).toBeUndefined();
+      unmount();
+
+      failUnits([{ ...line, rate_per_acre: null, rate_per_acre_unit: null }]);
+      renderTicket();
+      await rateUnitOf('Invented Chem A');
+      save();
+      await waitFor(() => expect(savedLines()).toHaveLength(1));
     });
 
     it('offers a rate unit for a counted product that has no stock unit, as the invoice reads it', async () => {

@@ -92,7 +92,7 @@ interface ProductData {
    * leaves its rate unit blank (`COALESCE(NULLIF(btrim(btp.rate_per_acre_unit), ''),
    * p.rate_unit)` inside `create_invoice_from_blend_ticket`), so this check must use
    * the same fallback — otherwise it goes quiet on exactly the rows that still bill.
-   * Neither ticket screen saves a rate without its unit, so this applies to lines saved before that.
+   * Neither ticket screen saves a rate without its unit, and both withhold such a rate here, so this applies to older saved lines.
    */
   product_rate_unit: string | null;
   /**

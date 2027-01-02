@@ -6,6 +6,7 @@ Read at `origin/Dev` 05f78cbd51 (2027-01-02). Follow-up of `2027-01-02-blend-tic
 
 - On the ticket's own page, **Save Changes** is refused while any product line has a rate above zero and no rate unit. The message is the new-ticket form's: "Pick the rate unit (per acre) for: <products>. The invoice is worked out from the rate and its unit."
 - Picking or clearing the product on a line clears its rate unit, so it is asked again. Picking the same product again keeps it.
+- A line whose product was switched off keeps its product and unit when someone only passes through the product box. Before, leaving the box cleared the product.
 - A line with no rate, or a zero rate, saves without a rate unit, as on the form.
 - A seed or each product with no stock unit offers its unit size as the rate unit, as on the form and as the invoice reads it. Without this the page would ask for a unit it does not offer.
 - **Who may act:** unchanged. **Server:** unchanged, as in PR 4888. `save_blend_ticket` still accepts a blank rate unit.
@@ -36,10 +37,12 @@ Unit tests in `src/pages/BlendTicketDetail.test.tsx`; S1, S2, S4 and S5 fail on 
 - S3. No rate, or zero: saves without a rate unit.
 - S4. Changing or clearing the product clears the rate unit; picking the same one keeps it.
 - S5. An each product with no stock unit offers its unit size.
+- S6. Passing through the box of a switched-off product changes nothing.
+- S7. A line being edited is not compared with a guessed unit. A failed unit list stops a rate with no unit, and not a line with no rate.
 
 Running app and its database (`scripts/local-app/e2e/blend-ticket-page-rate-unit.spec.ts`):
 
-- B1. An older ticket with a blank unit opens, and its stored line is unchanged after opening and after the refused save.
+- B1. An older ticket with a blank unit opens without a message, and its stored line is unchanged after the refused save.
 - B2. With Pt picked and saved, Create Invoice bills 2.5 Gal and $100.00.
 - B3. Changing the product and saving is refused until a unit is picked.
 
@@ -59,7 +62,7 @@ None. The rule was asked for by Mason on 2027-01-02 ("this page should follow th
 - Findings 1 and 16 (older lines with a wrong or missing unit still bill): right, and as settled in PR 4888. Now stated above with the office check.
 - Findings 15, 25, 37 (an old tab or another caller can still send a blank unit): accepted, as in PR 4888. Ways in are listed under Facts.
 - Findings 17, 18, 32 (nobody knows the unit, or the ticket was filed first): the ticket can be left unsaved, and approving or filing does not ask. Undo Filing, void and unpost are unchanged.
-- Finding 10 (the quantity warning compares in the product's usual unit): kept on this page, because an older saved line really bills that way and the warning then agrees with the invoice.
+- Finding 10 (the quantity warning compares in the product's usual unit): right for a line being edited, which now waits for its unit as on the form. Kept for a line still as it was saved, because it really bills that way and the warning then agrees with the invoice.
 - Findings 2, 6, 24, 29: a unit the invoice cannot convert is refused by the invoice (`BLEND_TICKET_UNIT_UNCONVERTIBLE`), so it cannot bill a wrong amount. A counted product with neither a stock unit nor a unit size is refused there too.
 - Findings 3, 4, 5, 8, 20, 22, 31: the name, quantity, lot number and "Verified" mark behave as before. Only the rate unit decides the billed quantity. Going A, B, A asks again on purpose.
 - Findings 7, 9: the fallback is the form's. Hiding MG for a product sized in grams is the existing rule for gram-stocked products.

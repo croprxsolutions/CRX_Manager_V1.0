@@ -34,6 +34,7 @@ import { billableAcres, acreDivergence, appliedMatchesSystem } from '../lib/fiel
 import Breadcrumbs from '../components/ui/Breadcrumbs';
 import ConfirmModal from '../components/ui/ConfirmModal';
 import WatchdogFlagBanner from '../components/watchdog/WatchdogFlagBanner';
+import { LikelyJobsNote } from '../components/field-invoices/LikelyJobsNote';
 import Modal from '../components/ui/Modal';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import SelectLocationsModal from '../components/field-app/SelectLocationsModal';
@@ -3561,6 +3562,8 @@ export default function FieldApplicationInvoice() {
           autoRefresh
         />
       )}
+      {/* No blend ticket bill opens here: it has no locations, so loadInvoice sends it to the other editor. */}
+      <LikelyJobsNote on={canEdit && jobId === null} fieldIds={locations.map((l) => l.field_id)} productIds={chemicals.map((c) => c.product_id)} invoiceDate={transactionDate} />
 
       {/* #24: posted-lock banner — a committed invoice is read-only (the posted
           records warning from #23). Editing inputs are also disabled via canEdit.

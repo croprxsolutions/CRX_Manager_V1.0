@@ -168,6 +168,7 @@ import { loaderPanelProducts } from '../components/jobs/loaderPanelWeights';
 import type { LoaderWorksheetDisplayMode } from '../lib/loaderWorksheets';
 import QuickTaskModal from '../components/team/QuickTaskModal';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import { BillJobConfirmModal, HandMadeBillNote } from '../components/field-invoices/HandMadeBillNotes';
 import OtherRepNotice from '../components/jobs/OtherRepNotice';
 import { OtherRepWarningContext, useOtherRepWarning } from '../hooks/useOtherRepWarning';
 import type { JobRead, JobWritten } from '../components/jobs/useFieldWork';
@@ -2520,7 +2521,7 @@ export default function JobDetail() {
   // §5 (Codex P2): fetch the label max for THIS job's chemical products by id (no is_active
   // filter) so an inactive product still has its max for the rate-vs-max guardrail. Re-runs
   // when the set of product ids on the lines changes. A failed fetch => empty map (the row
-  // falls back to allProducts, then degrades to "no label max" — never blocks/errors).
+  // falls back to the product's own details, see labelMaxFor).
   const chemProductIdKey = Array.from(new Set(chemRows.map((c) => c.product_id).filter(Boolean))).sort().join(',');
   // Loaded only for the CURRENT id set. A boolean flag stayed true from the empty set
   // for the render in which the job's lines arrived, before this effect could clear it,
@@ -2551,23 +2552,25 @@ export default function JobDetail() {
     return () => { cancelled = true; };
   }, [chemProductIdKey]);
 
-  // §5: resolve a line's label max — the by-id fetch (inactive-safe) wins, then allProducts.
-  const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {
-    const fromJob = jobProductLabels.get(productId);
-    if (fromJob) return fromJob;
-    const lp = allProducts.find((p) => p.id === productId);
-    return { max_label_rate: lp?.max_label_rate ?? null, max_label_rate_unit: lp?.max_label_rate_unit ?? null };
-  }, [jobProductLabels, allProducts]);
-
-  // Resolve a line's product form the same inactive-safe way: the by-id fetch wins, then
-  // allProducts. Every caller that feeds a UNIT CONVERSION must come through here — reading
-  // allProducts directly is what mis-classified discontinued products (Codex P2, 2026-08-23).
   // allProducts holds active products only, so a line's discontinued product is fetched by id and kept here.
   const [discontinuedProducts, setDiscontinuedProducts] = useState<ReadonlyMap<string, Product>>(new Map());
   const keepDiscontinuedProducts = useCallback((found: Product[]) =>
     setDiscontinuedProducts((prev) => new Map([...prev, ...found.map((p) => [p.id, p] as const)])), []);
   const productFor = useCallback((productId: string): Product | undefined =>
     allProducts.find((p) => p.id === productId) ?? discontinuedProducts.get(productId), [allProducts, discontinuedProducts]);
+
+  // §5: resolve a line's label max: the by-id fetch wins, then the product itself. When that fetch failed, a
+  // discontinued product still has its own details here, and nothing is saved until those are read (issue 4784).
+  const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {
+    const fromJob = jobProductLabels.get(productId);
+    if (fromJob) return fromJob;
+    const lp = productFor(productId);
+    return { max_label_rate: lp?.max_label_rate ?? null, max_label_rate_unit: lp?.max_label_rate_unit ?? null };
+  }, [jobProductLabels, productFor]);
+
+  // Resolve a line's product form the same inactive-safe way: the by-id fetch wins, then
+  // allProducts. Every caller that feeds a UNIT CONVERSION must come through here — reading
+  // allProducts directly is what mis-classified discontinued products (Codex P2, 2026-08-23).
   const [missingProductAttempt, setMissingProductAttempt] = useState(0);
   const missingProductKey = lookupsLoading || isCrew ? '' : chemProductIdKey.split(',').filter((pid) => pid && !productFor(pid)).join(',');
   useEffect(() => {
@@ -2955,6 +2958,7 @@ export default function JobDetail() {
     setShowRecipeModal(false); setShowSaveRecipeModal(false);
   }, [deletedAt, changedElsewhere, closePostNotice]);
 
+  const [timesLoaded, setTimesLoaded] = useState(0);
   const fetchJob = useCallback(async () => {
     // Ticket for THIS run (see loadGenerationRef). A post-save / post-start refetch
     // issued while still on its own job shares the mounted run's ticket and proceeds
@@ -3124,6 +3128,7 @@ export default function JobDetail() {
     // ---- Phase 2: install. NOTHING below this line may await. ----
     // Adding an await here re-opens the partial-install window described above; put any
     // new round trip in phase 1, above the last isCurrentLoad() check.
+    setTimesLoaded((n) => n + 1);
     setJobNumber(j.job_number);
     setChemicalSourceRead({ jobKey: id!, available: detailReads.chemicalSourcesRead });
     setSavedSourceVendors(vendorDisplay.sourceVendors);
@@ -5495,6 +5500,7 @@ export default function JobDetail() {
       {/* §2 Watchdog — inline advisory flags for this job (auto-refreshes on open) */}
       {/* A deleted job has no work left to flag, so its watchdog flags are neither shown nor dismissable (Sol MED). */}
       {!isNew && !isDeleted && id && <WatchdogFlagBanner jobId={id} autoRefresh />}
+      {!isNew && !isDeleted && id && <HandMadeBillNote jobId={id} status={status} loads={timesLoaded} />}
 
       <SectionJumpBar
         sections={[
@@ -6928,7 +6934,8 @@ export default function JobDetail() {
       />
 
       {/* Transfer to Invoice Confirm */}
-      <ConfirmModal
+      <BillJobConfirmModal
+        jobId={id ?? null}
         open={showTransferConfirm}
         onClose={() => setShowTransferConfirm(false)}
         onConfirm={() => { setShowTransferConfirm(false); handleTransferToInvoice(); }}

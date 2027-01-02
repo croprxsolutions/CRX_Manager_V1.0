@@ -1348,6 +1348,39 @@ describe('JobDetail — billing-hazard guard is wired, not just implemented', ()
     expect(screen.queryByText(/This line cannot be saved/i)).toBeNull();
   });
 
+  it.each([
+    ['above', 2, true],
+    ['under', 0.5, false],
+  ])('checks a discontinued product %s its label limit when the label read failed (issue 4784)', async (_case, rate, refused) => {
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'jobs') {
+        return buildChain({ data: makeJob({ ...HAZARD_CHEM, quantity: rate * 100, unit: 'Lb', rate_per_acre: rate, rate_unit: 'Lb/ac' }), error: null });
+      }
+      if (table === 'products_crew') return buildChain({ data: null, error: { message: 'label read failed' } });
+      if (table === 'products') {
+        return buildProductsChain([{ ...DRY_PRODUCT, is_active: false, max_label_rate: 1, max_label_rate_unit: 'Lb/ac' }]);
+      }
+      if (table === 'app_settings') return buildChain({ data: { setting_value: 'block' }, error: null });
+      if (table === 'unit_conversions') return buildChain({ data: UNIT_CONVERSIONS, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    render(
+      <MemoryRouter initialEntries={['/jobs/job-1?tab=chemicals']}>
+        <Routes><Route path="/jobs/:id" element={<JobDetail />} /></Routes>
+      </MemoryRouter>,
+    );
+    const save = (await screen.findAllByRole('button', { name: /save/i }, { timeout: 15000 }))[0];
+    await clickSave(save);
+    // Let every mocked read finish. That click saved only if the product's details were read by then.
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    const saves = () => mockRpc.mock.calls.filter(([name]) => name === 'save_job').length;
+    if (saves() === 0) fireEvent.click(save);
+    if (refused) expect(await screen.findByText(/Over label rate — override required/)).toBeInTheDocument();
+    else expect(screen.queryByText(/Over label rate/)).toBeNull();
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(saves()).toBe(refused ? 0 : 1);
+  }, 30000);
+
   it('does NOT block a job whose product has since been DISCONTINUED', async () => {
     // THE FALSE POSITIVE THIS PINS (Codex P2, 2026-08-23). loadLookups fills allProducts
     // with is_active = true only. A saved job carrying a now-inactive product therefore had

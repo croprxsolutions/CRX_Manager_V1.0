@@ -6,6 +6,7 @@ import { Sentry } from '../../lib/sentry';
 const {
   mockFrom,
   mockRpc,
+  mockBills,
   mockNavigate,
   mockToast,
   mockSanitizeError,
@@ -14,6 +15,7 @@ const {
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn(),
+  mockBills: vi.fn(),
   mockNavigate: vi.fn(),
   mockToast: vi.fn(),
   mockSanitizeError: vi.fn(),
@@ -25,7 +27,7 @@ vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
   return {
     ...actual,
-    supabase: { from: mockFrom, rpc: mockRpc },
+    supabase: { from: mockFrom, rpc: (name: string, args: unknown) => (name === 'get_hand_made_bills_for_job' ? mockBills(name, args) : mockRpc(name, args)) },
     supabaseUntyped: { from: mockFrom, rpc: mockRpc },
     sanitizeError: mockSanitizeError,
   };
@@ -102,8 +104,18 @@ describe('UnbilledApplicationsPanel transfer intent recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     transferIdemState.generation = 0;
+    mockBills.mockResolvedValue({ data: [], error: null });
     mockSanitizeError.mockReturnValue('sanitized fallback');
     mockFrom.mockImplementation((table: string) => queryResult(table === 'jobs' ? [completedJob] : []));
+  });
+
+  it('names a hand-made invoice for the same work in the question, for that job', async () => {
+    mockBills.mockResolvedValue({ data: [{ invoice_id: 'hand-1', invoice_number: 'INV-HAND', invoice_date: '2027-01-02', status: 'draft' }], error: null });
+    render(<UnbilledApplicationsPanel />);
+    await screen.findByText('J-TRANSFER-4004');
+    fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
+    await waitFor(() => expect(screen.getByRole('alertdialog', { name: 'Create Invoice' })).toHaveTextContent('INV-HAND'));
+    expect(mockBills.mock.calls).toEqual([['get_hand_made_bills_for_job', { p_job_id: completedJob.id }]]);
   });
 
   it('allows the cutover refusal to retry immediately with the same request key', async () => {

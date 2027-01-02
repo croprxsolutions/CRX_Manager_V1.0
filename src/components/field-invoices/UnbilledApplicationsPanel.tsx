@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { RefreshCw, Tractor, ClipboardCheck, ArrowRight, CheckCircle2 } from 'lucide-react';
 import Card from '../ui/Card';
 import Button from '../ui/Button';
-import ConfirmModal from '../ui/ConfirmModal';
+import { BillJobConfirmModal } from './HandMadeBillNotes';
 import { useToast } from '../ui/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import {
@@ -555,7 +555,8 @@ export default function UnbilledApplicationsPanel() {
       </>
       )}
 
-      <ConfirmModal
+      <BillJobConfirmModal
+        jobId={pendingJobInvoice?.row.id ?? null}
         open={pendingJobInvoice !== null}
         onClose={() => {
           if (!creatingInvoice) setPendingJobInvoice(null);

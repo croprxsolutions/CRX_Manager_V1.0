@@ -771,6 +771,24 @@ describe('a completed ordinary job with no payer for a field', () => {
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 
+  it('a hand-made invoice for the same work is named on the page and in the question, and asked for again after a save', async () => {
+    server(['north']);
+    const other = mockRpc.getMockImplementation()!;
+    const made = { invoice_id: 'hand-1', invoice_number: 'INV-HAND', invoice_date: '2027-01-02', status: 'draft' };
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_hand_made_bills_for_job' ? { data: [made], error: null } : other(name, args)));
+    const asked = () => mockRpc.mock.calls.filter(([name]) => name === 'get_hand_made_bills_for_job').map(([, args]) => args);
+    await openJob({ status: 'completed', job_field_shares: [{ field_id: 'north', ...pays('jones', 100), payer: { farm_name: 'Jones Farm' } }] });
+    expect(screen.getByText(/INV-HAND/)).toBeInTheDocument();
+    expect(asked()).toEqual([{ p_job_id: 'job-a' }]);
+    await press('Transfer to Invoice');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('INV-HAND');
+    expect(asked()).toHaveLength(2);
+    await press('Cancel');
+    await pickLastPayer('Smith Farm');
+    await press('Save payer');
+    expect(asked()).toHaveLength(3);
+  });
+
   it('says when it could not read whether the farm was picked there, and Try again brings the box', async () => {
     server(['north']);
     const good = mockRpc.getMockImplementation()!;

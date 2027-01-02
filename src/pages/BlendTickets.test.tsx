@@ -124,7 +124,9 @@ vi.mock('../components/ui/BulkDeleteConfirmModal', () => ({
     : null,
 }));
 vi.mock('../components/blendtickets/ManualTicketCreate', () => ({
-  ManualTicketCreate: ({ customers }: { customers: unknown[] }) => <div>manual create: {customers.length} customers</div>,
+  ManualTicketCreate: ({ customers, onLateSave }: { customers: unknown[]; onLateSave: () => void }) => (
+    <div>manual create: {customers.length} customers<button onClick={onLateSave}>late save</button></div>
+  ),
 }));
 vi.mock('../lib/reportPdf', () => ({ downloadReportPdf: mockDownloadReportPdf }));
 vi.mock('../lib/activityLogger', () => ({ logActivity: vi.fn() }));
@@ -451,6 +453,25 @@ describe('BlendTickets office list', () => {
     expect(profiles.in).toHaveBeenCalledWith('id', ['reviewer-1', 'salesperson-1']);
     expect(screen.getByLabelText('Uploader for BT-DELETE-1')).toHaveTextContent(/^-$/);
     expect(screen.getByRole('searchbox', { name: 'Search tickets' })).toBeEnabled();
+  });
+
+  it('refreshes the list after a late save, and a failed refresh leaves the open form and the list alone', async () => {
+    loadTickets([selectedTicket]);
+    renderPage();
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Create Manual' }))[0]);
+
+    loadTickets([selectedTicket, { ...selectedTicket, id: 'b', ticket_number: 'LATE' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'late save' }));
+    expect(await screen.findByText('ticket table: 2 rows')).toBeInTheDocument();
+
+    const broken = buildChain({ data: null, error: new Error('read failed') });
+    mockFrom.mockClear();
+    mockFrom.mockImplementation(() => broken);
+    fireEvent.click(screen.getByRole('button', { name: 'late save' }));
+    await waitFor(() => expect(mockFrom).toHaveBeenCalled());
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+    expect(screen.getByText(/manual create/)).toBeInTheDocument();
+    expect(screen.getByText('ticket table: 2 rows')).toBeInTheDocument();
   });
 
   it('filters as the user types and only announces the final count after a pause', async () => {

@@ -99,6 +99,8 @@ describe('a billed job', () => {
     show({ set: billedSet() });
     fireEvent.click(screen.getByRole('button', { name: 'Send back' }));
     const dialog = await screen.findByRole('dialog');
+    // The dialog takes the focus one frame after it opens, which would otherwise pull it off Try again.
+    await waitFor(() => expect(dialog).toContainElement(document.activeElement as HTMLElement));
     fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'Wrong acres' } });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Send back' }));
     expect(await within(dialog).findByText(/No answer came back/)).toBeInTheDocument();

@@ -48,13 +48,14 @@ test('a blend ticket page asks for the rate unit, then bills the unit picked', a
 
   // Invoicing it without saving first is refused too, and nothing is made.
   const invoice = page.getByRole('button', { name: 'Create Invoice' });
-  const createInvoice = async () => {
+  const createInvoice = async (remindsToFile: boolean) => {
     await expect(invoice).toBeEnabled();
     await invoice.click();
-    await expect(page.getByRole('alertdialog')).toContainText('This ticket has no application record.');
+    await expect(page.getByRole('alertdialog')).toContainText('This will create a draft invoice');
+    await expect(page.getByRole('alertdialog').getByText(/This ticket has no application record\./)).toHaveCount(remindsToFile ? 1 : 0);
     await page.getByRole('alertdialog').getByRole('button', { name: 'Create Invoice' }).click();
   };
-  await createInvoice();
+  await createInvoice(false);
   await expect(page.getByText(`Nothing was invoiced. Pick the rate unit (per acre) for: ${chemA}.`).first()).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('ticket-invoice-refused.png') });
   expect(localSql(`SELECT count(*) FROM public.invoices WHERE blend_ticket_id = '${ticket}';`)).toBe('0');
@@ -81,7 +82,7 @@ test('a blend ticket page asks for the rate unit, then bills the unit picked', a
   await save.click();
   await expect.poll(storedLine).toBe(`${chemB} | 2 | Pt`);
 
-  await createInvoice();
+  await createInvoice(true);
   await expect.poll(() => localSql(`SELECT string_agg(x.quantity::numeric(12,2) || ' ' || x.extended_cents, ', ') || ' = ' || i.total_amount_cents
     FROM public.invoices i JOIN public.invoice_items x ON x.invoice_id = i.id WHERE i.blend_ticket_id = '${ticket}' GROUP BY i.id;`))
     .toBe('2.50 10000 = 10000');

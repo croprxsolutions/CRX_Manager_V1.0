@@ -253,6 +253,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
     ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${whoCanChange} can change it.`
     : null;
+  // A reminder in the Create Invoice question, never a block. Not while a rate has no unit: that record would be incomplete.
+  const filingReminder = hasApplicationRecord || products.some(rateNeedsUnit) ? ''
+    : ` This ticket has no application record. If it has been sprayed and is not on a record yet, ${viewOnlyReason ? 'ask an admin to file it first' : 'file it first with Create App Record'}.`;
   const contentLocked = Boolean(ticket && (
     ticket.order_link_status === 'linked'
     || ticket.payment_status !== 'unbilled'
@@ -2047,7 +2050,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         onClose={() => setCreateInvoiceConfirmOpen(false)}
         onConfirm={handleCreateInvoice}
         title="Create Invoice from Blend Ticket"
-        message={`This will create a draft invoice for ${ticket.customer?.farm_name || 'this customer'} with ${products.length} product(s). The blend ticket will be marked as "billed".${hasApplicationRecord ? '' : ' This ticket has no application record. If it has been sprayed and is not on a record yet, file it first with Create App Record.'}`}
+        message={`This will create a draft invoice for ${ticket.customer?.farm_name || 'this customer'} with ${products.length} product(s). The blend ticket will be marked as "billed".${filingReminder}`}
         confirmLabel="Create Invoice"
         variant="info"
       />

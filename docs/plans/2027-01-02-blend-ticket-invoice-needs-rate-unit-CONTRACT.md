@@ -25,7 +25,7 @@ Read at `origin/Dev` 51d28ff81b (2027-01-02).
 - **Order of checks:** this one runs right after the missing-rate check. Every check before it (who may act, retry, approved, billed already, job already invoiced) and after it (unit cannot convert, no product, price, below cost) keeps its place. It runs before any invoice number is drawn.
 - **Retry:** the retry rules do not change. A repeat of a call that already made an invoice still returns that invoice, also for a ticket that had no unit then. A refusal stores nothing, so the same key works once the unit is saved.
 - **A ticket with an application record** is locked, so its unit cannot be picked until an admin presses Undo Filing. The ticket is then corrected, filed again and invoiced. The message gives the steps in that order. This is the existing way to correct a filed ticket, and its record was made from the same line without a unit. Nothing is undone by this change itself: an admin decides.
-- **Billing before filing again is not blocked.** Filing and billing are separate steps in this app, and a ticket with no application record has always been billable, also after Undo Filing. A ticket can rightly have none of its own, when its job's record already covers the spraying, so a block would stop valid bills. Filing still works after the invoice, and stock is counted once (D10). So nothing is lost for good if the order is mixed up; the risk is that nobody files. The Create Invoice question therefore says when the ticket has no application record, and to file it first if it has been sprayed.
+- **Billing before filing again is not blocked.** Filing and billing are separate steps in this app, and a ticket with no application record has always been billable, also after Undo Filing. A ticket can rightly have none of its own, when its job's record already covers the spraying, so a block would stop valid bills. Filing still works after the invoice, and stock is counted once (D10). So nothing is lost for good if the order is mixed up; the risk is that nobody files. The Create Invoice question therefore says when the ticket has no application record, and to file it first if it has been sprayed. It stays quiet while a rate has no unit, because the record would be filed incomplete; the refusal gives the steps then.
 - **Filing again** copies each product's EPA number and restricted-use setting as they are that day, as filing always has. The Undo Filing question now says so.
 - **A ticket this rep may bill but not change** (no salesperson named, entered by another rep): the message says to ask an admin to pick the unit, who always can.
 - **Some lines with a unit and one without:** the whole invoice is refused, as with a missing rate or price.
@@ -50,7 +50,7 @@ Database (`scripts/smoke/prove-blend-ticket-invoice-needs-rate-unit-real-schema.
 Screen (unit tests and the practice app):
 
 - S1. The page shows the message with the product named, and on another rep's ticket says to ask an admin. Every version adds the steps for a ticket already filed, in order, because the ticket may have been filed after the page was opened.
-- S3. The Create Invoice question reminds about the application record only when the ticket has none, and never blocks.
+- S3. The Create Invoice question reminds about the application record only when the ticket has none and every rate has its unit, and never blocks.
 - S2. In the practice app an older ticket is refused, the unit is picked and saved, and the invoice comes to 2.50 Gal and $100.00.
 
 ## Out of scope

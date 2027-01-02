@@ -1861,13 +1861,14 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
   });
 
   it.each([
-    ['is not filed', [], true],
-    ['is filed', [{ id: 'app-record-1' }], false],
-  ])('the Create Invoice question reminds about the application record only when the ticket %s', async (_name, records, reminded) => {
+    ['is not filed', [], {}, true],
+    ['is filed', [{ id: 'app-record-1' }], {}, false],
+    ['is not filed but has a rate with no unit', [], { rate_per_acre_unit: null }, false],
+  ])('the Create Invoice question and the application record reminder when the ticket %s', async (_name, records, line, reminded) => {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {
       if (table === 'blend_tickets') return buildChain({ data: { ...baseTicket, review_status: 'approved' }, error: null });
-      if (table === 'blend_ticket_products') return buildChain({ data: [baseProduct], error: null });
+      if (table === 'blend_ticket_products') return buildChain({ data: [{ ...baseProduct, rate_per_acre: 2, rate_per_acre_unit: 'pt', ...line }], error: null });
       if (table === 'application_records') return buildChain({ data: records, error: null });
       return buildChain({ data: [], error: null });
     });
@@ -1975,7 +1976,8 @@ describe("BlendTicketDetail — another rep's ticket (#3419)", () => {
       ] }) } }
       : { data: null, error: null }));
     fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
-    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /create invoice/i }));
+    expect(await screen.findByRole('alertdialog')).toHaveTextContent('is not on a record yet, ask an admin to file it first.');
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: /create invoice/i }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^Nothing was invoiced\. A quoted price must be picked first/)));
     expect(screen.queryByRole('dialog', { name: 'Pick the quoted price' })).not.toBeInTheDocument();
     expect(mockRpc).not.toHaveBeenCalledWith('set_blend_ticket_product_quote_price', expect.anything());

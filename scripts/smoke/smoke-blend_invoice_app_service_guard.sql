@@ -169,9 +169,9 @@ BEGIN
   VALUES (v_ticket_a, v_field_id, v_customer_id, 10);
 
   INSERT INTO blend_ticket_products (
-    blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, sequence_order
+    blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order
   ) VALUES (
-    v_ticket_a, v_product_id, '[SMOKE] BTP-A ' || v_suffix, 20, 'oz', 2, 1
+    v_ticket_a, v_product_id, '[SMOKE] BTP-A ' || v_suffix, 20, 'oz', 2, 'oz', 1
   );
 
   v_idem_a := '[SMOKE]-idem-a-' || v_suffix;
@@ -237,9 +237,9 @@ BEGIN
   VALUES (v_ticket_b, v_field_id, v_customer_id, 10);
 
   INSERT INTO blend_ticket_products (
-    blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, sequence_order
+    blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order
   ) VALUES (
-    v_ticket_b, v_product_id, '[SMOKE] BTP-B ' || v_suffix, 20, 'oz', 2, 1
+    v_ticket_b, v_product_id, '[SMOKE] BTP-B ' || v_suffix, 20, 'oz', 2, 'oz', 1
   );
 
   v_idem_b := '[SMOKE]-idem-b-' || v_suffix;
@@ -326,9 +326,9 @@ BEGIN
   VALUES (v_ticket_c, v_field_id, v_customer_id, 10);
 
   INSERT INTO blend_ticket_products (
-    blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, sequence_order
+    blend_ticket_id, product_id, product_name, quantity, unit, rate_per_acre, rate_per_acre_unit, sequence_order
   ) VALUES (
-    v_ticket_c, v_product_id, '[SMOKE] BTP-C ' || v_suffix, 20, 'oz', 2, 1
+    v_ticket_c, v_product_id, '[SMOKE] BTP-C ' || v_suffix, 20, 'oz', 2, 'oz', 1
   );
 
   v_idem_c := '[SMOKE]-idem-c-' || v_suffix;

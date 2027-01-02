@@ -1642,12 +1642,13 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
   const LINE_ID = '22222222-2222-4222-8222-222222222222';
   const QI_700 = '33333333-3333-4333-8333-333333333333';
   const QI_750 = '44444444-4444-4444-8444-444444444444';
-  async function createInvoiceWith(invoiceError: { message: string; details?: string }) {
+  async function createInvoiceWith(invoiceError: { message: string; details?: string }, { filed = false } = {}) {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {
       if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
       if (table === 'blend_ticket_products') return buildChain({ data: [baseProduct], error: null });
       if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
+      if (table === 'application_records' && filed) return buildChain({ data: [{ id: 'app-record-1' }], error: null });
       return buildChain({ data: [], error: null });
     });
     mockRpc.mockImplementation((name: string) => {
@@ -1858,6 +1859,15 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
   ])('shows a plain-English reason for %s (20261021070000)', async (message, expected) => {
     await createInvoiceWith({ message });
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expected));
+  });
+
+  it.each([
+    [false, 'Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L. Then save the ticket and create the invoice again.'],
+    [true, 'Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L. This ticket is filed, so an admin presses Undo Filing first. Then pick the unit, save the ticket, file it again and create the invoice.'],
+  ])('says which product needs its rate unit when the invoice is refused (filed: %s)', async (filed, expected) => {
+    await createInvoiceWith({ message: 'BLEND_TICKET_RATE_UNIT_MISSING: Open the ticket, pick the rate unit (per acre) and save it, then create the invoice. Missing for: Atrazine 4L' }, { filed });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expected));
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it('locks header, product, and application-field editing for a billed ticket when invoice SELECT is RLS-empty', async () => {

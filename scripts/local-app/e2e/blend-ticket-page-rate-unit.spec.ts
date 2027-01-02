@@ -44,6 +44,19 @@ test('a blend ticket page asks for the rate unit, then bills the unit picked', a
   // An older line opens as it was saved, and is asked for only at save.
   await expect(rateUnit(chemA)).toHaveValue('');
   await expect(asked(chemA)).toHaveCount(0);
+
+  // Invoicing it without saving first is refused too, and nothing is made.
+  const invoice = page.getByRole('button', { name: 'Create Invoice' });
+  const createInvoice = async () => {
+    await expect(invoice).toBeEnabled();
+    await invoice.click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Create Invoice' }).click();
+  };
+  await createInvoice();
+  await expect(page.getByText(`Nothing was invoiced. Pick the rate unit (per acre) for: ${chemA}.`).first()).toBeVisible();
+  await page.screenshot({ path: test.info().outputPath('ticket-invoice-refused.png') });
+  expect(localSql(`SELECT count(*) FROM public.invoices WHERE blend_ticket_id = '${ticket}';`)).toBe('0');
+
   await save.click();
   await expect(asked(chemA)).toBeVisible();
   await page.screenshot({ path: test.info().outputPath('ticket-page-asks-rate-unit.png'), fullPage: true });
@@ -66,10 +79,7 @@ test('a blend ticket page asks for the rate unit, then bills the unit picked', a
   await save.click();
   await expect.poll(storedLine).toBe(`${chemB} | 2 | Pt`);
 
-  const invoice = page.getByRole('button', { name: 'Create Invoice' });
-  await expect(invoice).toBeEnabled();
-  await invoice.click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Create Invoice' }).click();
+  await createInvoice();
   await expect.poll(() => localSql(`SELECT string_agg(x.quantity::numeric(12,2) || ' ' || x.extended_cents, ', ') || ' = ' || i.total_amount_cents
     FROM public.invoices i JOIN public.invoice_items x ON x.invoice_id = i.id WHERE i.blend_ticket_id = '${ticket}' GROUP BY i.id;`))
     .toBe('2.50 10000 = 10000');

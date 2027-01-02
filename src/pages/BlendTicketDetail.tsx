@@ -1058,7 +1058,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           const missingPrice = blendTicketMissingPriceMessage(error);
           if (missingPrice) throw new Error(missingPrice);
           const refusal = blendTicketInvoiceRefusalMessage(error, new Map(
-            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))));
+            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))), hasApplicationRecord);
           if (refusal) throw new Error(refusal);
           throw error;
         }

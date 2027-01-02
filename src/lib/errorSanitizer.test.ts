@@ -178,6 +178,11 @@ describe('sanitizeError', () => {
       .toBe("Nothing was saved. Not on this split: Mix (10 gal). Saving closes the job, so it can't be billed later.");
   });
 
+  it('a split that charges more than ours of a product says how much was ours', () => {
+    expect(sanitizeError({ message: "SPLIT_CUSTOMER_SUPPLIED: The customer supplied 4 gal of the Mix on this job, and 6 gal was ours." }))
+      .toBe('Nothing was saved. The customer supplied 4 gal of the Mix on this job, and 6 gal was ours.');
+  });
+
   it.each(['QUOTE_RESEND_REQUIRED', 'SPLIT_CHEMICAL_PRICE_UNRESOLVED', 'SPLIT_CHEMICAL_BELOW_COST', 'FIELD_APP_QUOTE_PRICE_CONFLICT', 'FIELD_APP_QUOTE_PRICE_CHANGED'])('shows what %s says about the quote, without the code', (code) => {
     expect(sanitizeError({ message: `${code}: the quote price of Mix for North Farm is below cost. Correct the quote.` }))
       .toBe('Nothing was saved. The quote price of Mix for North Farm is below cost. Correct the quote.');

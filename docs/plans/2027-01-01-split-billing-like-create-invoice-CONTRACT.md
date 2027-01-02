@@ -57,7 +57,7 @@ Numbers are those in `scripts/smoke/prove-split-billing-like-create-invoice-real
 - **Less than was sprayed.** A product on the split with a smaller amount than was sprayed is warned about on the page, as before, and not asked about here.
 - **A flat fee is not a spraying charge.** When the charge is typed as a flat fee, the save asks about it.
 - **A switched-off service** can't be picked on a split, so the charge of a job that still has one is asked about and can only be billed as a flat fee there. On Mason's private findings list.
-- **The customer's own product** typed on a split is still billed like one of ours. Older than this change, on the private findings list.
+- **The customer's own product** typed on a split was still billed like one of ours. Fixed by `docs/plans/2027-01-02-split-customer-supplied-CONTRACT.md`.
 - **Under a cent.** A spray rate so small that it comes to $0 on every farm's acres is still asked about. Saving anyway is right then.
 - **An old page.** A page opened before this change is out shows the refusal without the question, and for a product with quotes in its name only a general error. Nothing is saved; a reload brings the question.
 - **A cent.** When farms pay different prices, Create Invoice rounds the whole line and shares it, and a split rounds each farm's amount. A farm's line can differ by a cent or so. The prices are the same.

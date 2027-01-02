@@ -227,7 +227,7 @@ export function splitBackendError(err: unknown): string {
     return 'The growers on a line no longer match the fields on this split. Press Resolve default split, check the lines, then save again. Nothing was saved.';
   }
   // A named refusal can quote user text (a blend ticket number, a field name), so it never reads as a missing backend.
-  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|SPLIT_LEFT_OFF|QUOTE_RESEND_REQUIRED|FIELD_APP_QUOTE_PRICE|SPLIT_CHEMICAL_PRICE_UNRESOLVED|SPLIT_CHEMICAL_BELOW_COST|BELOW_COST_CONTEXT_REQUIRED/.test(msg)
+  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|SPLIT_LEFT_OFF|SPLIT_CUSTOMER_SUPPLIED|QUOTE_RESEND_REQUIRED|FIELD_APP_QUOTE_PRICE|SPLIT_CHEMICAL_PRICE_UNRESOLVED|SPLIT_CHEMICAL_BELOW_COST|BELOW_COST_CONTEXT_REQUIRED/.test(msg)
     && /does not exist|schema cache|could not find|PGRST202|42883|find the function/i.test(msg)) {
     return 'Split billing backend not enabled yet.';
   }
@@ -837,7 +837,8 @@ function FieldAppSplitInvoiceEditor() {
         description: item?.description ?? '',
         unit_price_cents: Number(s.unit_price_cents ?? 0),
         amount_cents: Number(s.amount_cents ?? 0),
-        typed: s.price_mode === 'override' ? 'this' : s.base_price_source === 'manual' ? 'every' : undefined,
+        // The customer's own product is saved as 'manual' at $0, and nobody typed that.
+        typed: s.price_mode === 'override' ? 'this' : s.base_price_source === 'manual' && Number(s.unit_price_cents) !== 0 ? 'every' : undefined,
       };
     });
     if (stale()) return false;
@@ -1366,6 +1367,7 @@ function FieldAppSplitInvoiceEditor() {
               const sum = shareSumPct(l);
               const sumOk = Math.abs(sum - 100) <= 0.01;
               const sprayedHere = l.line_kind === 'chemical' ? sprayedAmount(sprayed, l.product_id, (l.product?.product_form ?? null) as ProductForm | null, l.rateUnit) : null;
+              const growersOwn = l.line_kind === 'chemical' ? sprayedAmount(sprayed, l.product_id, (l.product?.product_form ?? null) as ProductForm | null, l.rateUnit, true) : null;
               return (
                 <div key={l.uid} className="border border-gray-200 rounded-lg p-4">
                   <div className="flex items-center justify-between mb-3">
@@ -1426,6 +1428,11 @@ function FieldAppSplitInvoiceEditor() {
                           />
                         </div>
                         {sprayedHere && <p className="text-xs text-secondary sm:col-span-2">Sprayed: {sprayedHere.amount} {sprayedHere.unit}</p>}
+                        {growersOwn && (
+                          <p className="text-xs text-secondary sm:col-span-2">
+                            The customer supplied {growersOwn.amount} {growersOwn.unit} of this product for this job. {sprayedHere ? 'Enter only what was ours; theirs is not billed.' : 'It is listed at $0, whatever price is typed.'}
+                          </p>
+                        )}
                         <div className="block sm:col-span-2">
                           <label className="inline-flex items-center gap-2 text-xs font-medium text-secondary">
                             <input
@@ -1442,7 +1449,7 @@ function FieldAppSplitInvoiceEditor() {
                               <input type="number" min="0" step="0.01" value={l.unitPriceDollars} onChange={(e) => patchLine(l.uid, { unitPriceDollars: e.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
                               <span className="mt-1 block text-xs text-secondary">For every farm on this split without its own price below, instead of its Firm quote or price level. To change one farm only, use its price override below.</span>
                             </label>
-                          ) : (
+                          ) : (!growersOwn || sprayedHere) && (
                             <p className="mt-1 text-xs text-secondary">Set on save, for each farm: its own Firm quote, else its price level{sourceJobId ? ', at the prices of the day the job was sprayed' : ''}.</p>
                           )}
                         </div>

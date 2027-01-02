@@ -36,17 +36,24 @@ const FINANCIAL_TABLES = [
 // Every table in the schema registry is live business data too, so a new table is
 // covered as soon as the registry is regenerated (2026-12-25). The registry can only
 // ADD tables: BUSINESS_TABLES holds without it. When it cannot be read, the answer is
-// null and every table but a pg_temp one counts as real.
+// null and every table but a pg_temp one counts as real. CRX Dev's own tables are added
+// the same way (2027-01-02), whatever the checkout: its snapshot ships with this file, so
+// one that is missing, damaged or not labelled as Dev's also answers null.
+const DEV_SOURCE = "Supabase project duqbejgonfvkqdkyzupk (DEV)";
 let registryTables;
 function liveTables() {
   if (registryTables !== undefined) return registryTables;
   registryTables = null;
   try {
-    const { columns } = JSON.parse(readFileSync(new URL("../schema-registry.json", import.meta.url), "utf8"));
-    const names = Object.keys(columns).map((name) => name.toLowerCase());
-    // A registry missing any core table is damaged, so it counts as unreadable.
-    if (BUSINESS_TABLES.every((name) => names.includes(name))) {
-      registryTables = new Set([...BUSINESS_TABLES, ...names]);
+    const read = (file) => JSON.parse(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+    const dev = read("schema-registry.dev.json");
+    const lists = [read("schema-registry.json"), dev].map(({ columns }) => Object.keys(columns).map((name) => name.toLowerCase()));
+    // A registry missing any core table is damaged, so it counts as unreadable. So is a Dev one
+    // whose NOT NULL section lists other tables: the generator writes both for every table.
+    if (String(dev._meta?.generated_from).startsWith(DEV_SOURCE) &&
+        Object.keys(dev.not_null_columns).sort().join() === Object.keys(dev.columns).sort().join() &&
+        lists.every((names) => BUSINESS_TABLES.every((name) => names.includes(name)))) {
+      registryTables = new Set([...BUSINESS_TABLES, ...lists.flat()]);
     }
   } catch { /* unreadable registry: null */ }
   return registryTables;

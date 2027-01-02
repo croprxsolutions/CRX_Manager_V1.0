@@ -51,7 +51,7 @@ const GIT_LOCAL_ENV_NAMES = [
 ];
 const INDEXED_GIT_CONFIG_ENV_RE = /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/;
 
-function gitCleanEnv(inheritedEnv = process.env) {
+export function gitCleanEnv(inheritedEnv = process.env) {
   const env = { ...inheritedEnv };
   for (const name of GIT_LOCAL_ENV_NAMES) delete env[name];
   for (const name of Object.keys(env)) {

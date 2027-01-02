@@ -3710,6 +3710,7 @@ try {
     "husky hook": nativePatch("*** Update File: .husky/pre-push", "@@", "-a", "+b"),
     "ci workflow": nativePatch("*** Update File: .github/workflows/ci.yml", "@@", "-a", "+b"),
     "coderabbit config": nativePatch("*** Update File: .coderabbit.yaml", "@@", "-a", "+b"),
+    "Dev schema reference": nativePatch("*** Delete File: .claude/schema-registry.dev.json"),
     "validator script": nativePatch("*** Update File: scripts/check-doc-drift.mjs", "@@", "-a", "+b"),
     "proof minter script": nativePatch("*** Update File: scripts/write-codex-push-proof.mjs", "@@", "-a", "+b"),
     "codex config": nativePatch("*** Update File: .codex/config.toml", "@@", "-a", "+b"),

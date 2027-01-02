@@ -15,6 +15,7 @@ import { supabase, assertRpcResult } from '../../lib/db';
 import { useToast } from '../ui/Toast';
 import { exportToCSV, fmtDateCSV } from '../../lib/csvExport';
 import { filedProductText } from '../../lib/filedProductText';
+import { formatRatePerAcre } from '../../lib/chemicalApplicationReportData';
 import { correctionStatusColumn, markedRecordNumber } from '../../lib/beingCorrected';
 import { fetchAllRows } from '../../lib/pagedRead';
 import { Sentry } from '../../lib/sentry';
@@ -47,9 +48,44 @@ function plainAmount(value: unknown): string {
   return Number.isFinite(n) ? String(Number(n.toFixed(4)) || n) : String(value);
 }
 
+/** An older record can hold words where a number belongs: they print as filed, said not to be a measured number. */
+function filedNumberText(label: string, value: unknown, unit: string | null, print: (n: number) => string): string {
+  const text = String(value ?? '').trim();
+  if (!text) return '';
+  const n = Number(text);
+  return Number.isFinite(n) ? print(n) : `${[label, 'filed as', `"${text}"`, unit].filter(Boolean).join(' ')}, not a measured number`;
+}
+
+/** A product as the files print it: amount, rate per acre, EPA number and restricted-use mark, all as filed. */
+function fileProductText(p: ApplicationProduct): string {
+  const amount = filedNumberText('amount', p.quantity, p.unit, (n) => [plainAmount(n), p.unit].filter(Boolean).join(' ')) || 'amount not known';
+  const rate = filedNumberText('rate', p.rate_per_acre, p.rate_unit, (n) => `rate ${formatRatePerAcre(n, p.rate_unit)}`);
+  return `${filedProductText(p, [amount, rate].filter(Boolean).join(', '))}${p.is_rup ? ' [Restricted use]' : ''}`;
+}
+
 function formatProducts(products: ApplicationProduct[]): string {
   if (!products || !Array.isArray(products)) return '';
-  return products.map((p) => filedProductText(p, p.quantity == null ? 'amount not known' : `${plainAmount(p.quantity)} ${p.unit}`)).join(', ');
+  return products.map(fileProductText).join(', ');
+}
+
+/** '' when nothing is known. On a record with several fields the county list already carries each state, and field_state is empty. */
+function countyAndState(row: Record<string, unknown>): string {
+  return [row.field_county, row.field_state].filter(Boolean).join(', ');
+}
+
+function volumeWithUnit(row: LogbookRow): string {
+  return row.total_volume == null ? '' : `${plainAmount(row.total_volume)} ${row.total_volume_unit || ''}`.trim();
+}
+
+/** A row as the PDF prints it. The legal description goes under the field name, because the page has no room for one more column. */
+function pdfRow(row: LogbookRow) {
+  return {
+    ...row,
+    record_number: markedRecordNumber(row),
+    field_name: [row.field_name, row.field_legal_description && `Legal: ${row.field_legal_description}`].filter(Boolean).join('\n'),
+    field_county: countyAndState(row),
+    total_volume: volumeWithUnit(row),
+  };
 }
 
 function formatWeather(w: LogbookRow['weather_conditions']): string {
@@ -251,7 +287,8 @@ export default function LogbookReport() {
         { key: 'applicator_name', header: 'Pilot' },
         { key: 'faa_certificate', header: 'FAA Certificate' },
         { key: 'field_name', header: 'Field' },
-        { key: 'field_county', header: 'County' },
+        { key: 'field_legal_description', header: 'Legal description' },
+        { key: 'field_county', header: 'County / State', format: (_v, row) => countyAndState(row) },
         { key: 'total_acres', header: 'Acres', format: plainAmount },
         { key: 'vehicle_name', header: 'Aircraft' },
         { key: 'vehicle_registration', header: 'N-Number' },
@@ -265,8 +302,11 @@ export default function LogbookReport() {
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Applicator' },
         { key: 'field_name', header: 'Field' },
+        { key: 'field_legal_description', header: 'Legal description' },
         { key: 'total_acres', header: `Acres${fileScope.acres}`, format: plainAmount },
         { key: 'total_volume', header: `Volume${fileScope.amounts}`, format: plainAmount },
+        // Its own column, so the volumes stay numbers a spreadsheet can add.
+        { key: 'total_volume_unit', header: 'Volume unit', format: (v, row) => (row.total_volume == null ? '' : String(v ?? '')) },
         { key: 'vehicle_name', header: 'Vehicle' },
         { key: 'product_data', header: `Products${fileScope.amounts}`, format: (v) => formatProducts(v as ApplicationProduct[]) },
         { key: 'weather_conditions', header: 'Weather', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
@@ -287,7 +327,8 @@ export default function LogbookReport() {
           { header: 'Customer', key: 'customer_name' },
           { header: 'Pilot', key: 'applicator_name' },
           { header: 'FAA Cert', key: 'faa_certificate' },
-          { header: 'Field', key: 'field_name' },
+          { header: 'Field and legal description', key: 'field_name' },
+          { header: 'County / State', key: 'field_county' },
           { header: 'Acres', key: 'total_acres', align: 'right', format: plainAmount },
           { header: 'Aircraft', key: 'vehicle_name' },
           { header: 'N-Number', key: 'vehicle_registration' },
@@ -298,9 +339,9 @@ export default function LogbookReport() {
           { header: 'Record #', key: 'record_number' },
           { header: 'Customer', key: 'customer_name' },
           { header: 'Applicator', key: 'applicator_name' },
-          { header: 'Field', key: 'field_name' },
+          { header: 'Field and legal description', key: 'field_name' },
           { header: `Acres${fileScope.acres}`, key: 'total_acres', align: 'right', format: plainAmount },
-          { header: `Volume${fileScope.amounts}`, key: 'total_volume', align: 'right', format: plainAmount },
+          { header: `Volume${fileScope.amounts}`, key: 'total_volume', align: 'right' },
           { header: 'Vehicle', key: 'vehicle_name' },
           { header: `Products${fileScope.amounts}`, key: 'product_data', format: (v) => formatProducts(v as ApplicationProduct[]) },
           { header: 'Weather', key: 'weather_conditions', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
@@ -308,15 +349,21 @@ export default function LogbookReport() {
 
     const title = tab === 'faa' ? 'FAA Aerial Application Logbook' : `Application Logbook — By ${tab.charAt(0).toUpperCase() + tab.slice(1)}`;
 
-    await downloadReportPdf({
-      title,
-      subtitle: entityId ? entities.find((e) => e.id === entityId)?.label : undefined,
-      dateRange: { start: startDate, end: endDate },
-      columns: pdfCols,
-      data: fresh.map((row) => ({ ...row, record_number: markedRecordNumber(row) })),
-      orientation: 'landscape',
-      footerNote: `${fresh.length} application records${isFarmTab ? `. ${FARM_PART_NOTE}` : ''}`,
-    });
+    try {
+      await downloadReportPdf({
+        title,
+        subtitle: entityId ? entities.find((e) => e.id === entityId)?.label : undefined,
+        dateRange: { start: startDate, end: endDate },
+        columns: pdfCols,
+        data: fresh.map(pdfRow),
+        orientation: 'landscape',
+        footerNote: `${fresh.length} application records${isFarmTab ? `. ${FARM_PART_NOTE}` : ''}`,
+      });
+    } catch (err) {
+      Sentry.captureException(err);
+      toast('error', 'Could not create or download the PDF. Try again; if it keeps failing, export CSV instead.');
+      return;
+    }
     toast('success', 'Logbook PDF generated');
   };
 
@@ -335,7 +382,7 @@ export default function LogbookReport() {
     { key: 'applicator_name', header: 'Applicator', sortable: true, render: (r) => r.applicator_name || '-' },
     { key: 'field_name', header: 'Field', sortable: true, render: (r) => r.field_name || '-' },
     { key: 'total_acres', header: 'Acres', sortable: true, render: (r) => r.total_acres?.toLocaleString() || '-' },
-    { key: 'total_volume', header: `Volume${wholeRecord}`, render: (r) => r.total_volume != null ? `${plainAmount(r.total_volume)} ${r.total_volume_unit || ''}` : '-' },
+    { key: 'total_volume', header: `Volume${wholeRecord}`, render: (r) => volumeWithUnit(r) || '-' },
     { key: 'vehicle_name', header: 'Vehicle', render: (r) => r.vehicle_name || '-' },
     { key: 'product_data', header: 'Products', render: (r) => {
       const prods = r.product_data as ApplicationProduct[];
@@ -363,11 +410,7 @@ export default function LogbookReport() {
     { key: 'applicator_name', header: 'Pilot', sortable: true },
     { key: 'faa_certificate', header: 'FAA Cert', render: (r) => r.faa_certificate || '-' },
     { key: 'field_name', header: 'Field', sortable: true },
-    { key: 'field_county', header: 'County', render: (r) => {
-      if (!r.field_county) return '-';
-      // No separate state: a record on several fields already lists it beside each county.
-      return r.field_state ? `${r.field_county}, ${r.field_state}` : r.field_county;
-    } },
+    { key: 'field_county', header: 'County / State', render: (r) => countyAndState(r) || '-' },
     { key: 'total_acres', header: 'Acres', sortable: true, render: (r) => r.total_acres?.toLocaleString() || '-' },
     { key: 'vehicle_name', header: 'Aircraft', render: (r) => r.vehicle_name || '-' },
     { key: 'vehicle_registration', header: 'N-Number', render: (r) => r.vehicle_registration || '-' },

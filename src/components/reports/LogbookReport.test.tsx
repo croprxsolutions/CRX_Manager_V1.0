@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery, pagedRpcReply } from '../../test-utils/inMemoryQuery';
 import LogbookReport from './LogbookReport';
+import { Sentry } from '../../lib/sentry';
 
 const { rpc, toast, downloadReportPdf } = vi.hoisted(() => ({
   rpc: vi.fn(), toast: vi.fn(), downloadReportPdf: vi.fn(),
@@ -206,7 +207,7 @@ it('exports amounts to four decimals, not as the long ones some spray records ho
   expect(csv).toMatch(/,"?40\.1"?,"?0"?,/);
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
   const pdf = (key: string) => downloadReportPdf.mock.lastCall?.[0].columns.find((c: { key: string }) => c.key === key).format;
-  expect([pdf('total_acres')(40.10000000000001), pdf('total_volume')(0)]).toEqual(['40.1', '0']);
+  expect([pdf('total_acres')(40.10000000000001), downloadReportPdf.mock.lastCall?.[0].data[0].total_volume]).toEqual(['40.1', '0']);
 });
 
 it('says on By Customer, and in both its files, that a shared spray shows only this farm\'s part', async () => {
@@ -248,7 +249,7 @@ it('says on By Customer, and in both its files, that a shared spray shows only t
   expect(footerNote).toMatch(note);
   expect(columns.map((c: { header: string }) => c.header)).toEqual(expect.arrayContaining(part));
   const pdf = (key: string) => columns.find((c: { key: string }) => c.key === key).format(data[1][key]);
-  expect([pdf('total_acres'), pdf('total_volume'), pdf('product_data')]).toEqual(['', '', 'Invented Herbicide (amount not known) [EPA 987-654]']);
+  expect([pdf('total_acres'), data[1].total_volume, pdf('product_data')]).toEqual(['', '', 'Invented Herbicide (amount not known) [EPA 987-654]']);
 
   // The other tabs are not one farmer's list: no note, and their headings as before.
   fireEvent.click(screen.getByRole('button', { name: 'By Field' }));
@@ -303,4 +304,92 @@ it.each(['customer', 'faa'] as const)('puts the EPA number filed with each produ
   const { columns, data } = downloadReportPdf.mock.lastCall![0];
   const column = columns.find((c: { key: string }) => c.key === 'product_data');
   expect(column.format(data[0].product_data)).toBe(products);
+});
+
+/** Opens a logbook on these rows and reads both its files: the CSV's rows by heading, and the PDF's as it is asked to print them. */
+async function exportBoth(tab: 'customer' | 'faa', rows: Record<string, unknown>[]) {
+  rpc.mockImplementation(() => pagedRpcReply({ data: rows, error: null }));
+  render(<LogbookReport />);
+  if (tab === 'faa') {
+    fireEvent.click(screen.getByRole('button', { name: 'FAA Aerial' }));
+  } else {
+    await screen.findByRole('option', { name: 'Farm A' });
+    changeCustomer('farm-a');
+  }
+  changeDate('start', '2026-11-01');
+  changeDate('end', '2026-11-30');
+  await screen.findByText(String(rows[0].record_number));
+  const createUrl = vi.spyOn(URL, 'createObjectURL');
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'CSV' })); });
+  const [header, ...lines] = (await fileText(createUrl.mock.lastCall?.[0])).split('\n')
+    .map((line) => [...line.matchAll(/"((?:[^"]|"")*)"/g)].map((m) => m[1].replace(/""/g, '"')));
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
+  const { columns, data } = downloadReportPdf.mock.lastCall![0] as {
+    columns: { header: string; key: string; format?: (v: unknown) => string }[]; data: Record<string, unknown>[];
+  };
+  return {
+    csv: lines.map((line) => Object.fromEntries(header.map((h, i) => [h, line[i]]))),
+    pdf: data.map((d) => Object.fromEntries(columns.map((c) => [c.header, c.format ? c.format(d[c.key]) : d[c.key]]))),
+  };
+}
+
+it('shows the state of an aerial field that has no county, on the screen and in both files', async () => {
+  const { csv, pdf } = await exportBoth('faa', [
+    { ...row('State only'), field_county: null, field_state: 'IN' },
+    { ...row('Both'), field_county: 'Adams', field_state: 'IN' },
+    { ...row('Several'), field_county: 'Adams IN, Paulding OH', field_state: null },
+    { ...row('Neither'), field_county: null, field_state: null },
+  ]);
+  const headings = screen.getAllByRole('columnheader').map((h) => h.textContent?.trim());
+  const shown = ['State only', 'Both', 'Several', 'Neither'].map((name) =>
+    screen.getByText(name).closest('tr')?.querySelectorAll('td')[headings.indexOf('County / State')]?.textContent);
+  expect(shown).toEqual(['IN', 'Adams, IN', 'Adams IN, Paulding OH', '-']);
+  for (const file of [csv, pdf]) expect(file.map((r) => r['County / State'])).toEqual(['IN', 'Adams, IN', 'Adams IN, Paulding OH', '']);
+});
+
+it.each(['customer', 'faa'] as const)('puts the legal description, the rate and the restricted-use mark in both %s files', async (tab) => {
+  const { csv, pdf } = await exportBoth(tab, [
+    { ...row('Full'), field_name: 'South', field_legal_description: 'NW 1/4 Sec 12, T27N R14E', product_data: [
+      { product_name: 'Invented Herbicide', quantity: 20, unit: 'Gal', rate_per_acre: 2, rate_unit: 'qt', epa_registration: '987-654', is_rup: true },
+      { product_name: 'Invented Adjuvant', quantity: null, unit: 'Gal', rate_per_acre: 0.25, rate_unit: 'pt/ac', epa_registration: null, is_rup: false },
+      { product_name: 'Invented Dye', quantity: 1, unit: 'Gal', rate_per_acre: null, rate_unit: null, epa_registration: null },
+    ] },
+    { ...row('Bare'), field_name: 'North', field_legal_description: null, product_data: [] },
+  ]);
+  const part = tab === 'customer' ? ' (part, if shared)' : '';
+  const products = 'Invented Herbicide (20 Gal, rate 2 qt/ac) [EPA 987-654] [Restricted use], Invented Adjuvant (amount not known, rate 0.25 pt/ac), Invented Dye (1 Gal)';
+  for (const file of [csv, pdf]) expect(file.map((r) => r[`Products${part}`])).toEqual([products, '']);
+  expect(csv.map((r) => [r.Field, r['Legal description']])).toEqual([['South', 'NW 1/4 Sec 12, T27N R14E'], ['North', '']]);
+  expect(pdf.map((r) => r['Field and legal description'])).toEqual(['South\nLegal: NW 1/4 Sec 12, T27N R14E', 'North']);
+});
+
+it('says an amount or a rate filed in words is not a measured number, and never reads a blank one as 0', async () => {
+  const { csv, pdf } = await exportBoth('faa', [{ ...row('Old record'), product_data: [
+    { product_name: 'Words', quantity: 'about 5', unit: 'gal', rate_per_acre: '1 to 2', rate_unit: 'pt' },
+    { product_name: 'Number as text', quantity: '7.5', unit: 'gal' },
+    { product_name: 'Blank', quantity: ' ', unit: 'gal', rate_per_acre: '' },
+  ] }]);
+  const products = 'Words (amount filed as "about 5" gal, not a measured number, rate filed as "1 to 2" pt, not a measured number), Number as text (7.5 gal), Blank (amount not known)';
+  for (const file of [csv, pdf]) expect(file[0].Products).toBe(products);
+});
+
+it('prints the volume\'s unit in both files', async () => {
+  const { csv, pdf } = await exportBoth('customer', [
+    { ...row('Liters'), total_volume: 50.00000000001, total_volume_unit: 'L' },
+    { ...row('No unit'), total_volume: 50, total_volume_unit: null },
+    { ...row('No volume'), total_volume: null, total_volume_unit: 'gal' },
+  ]);
+  const heading = 'Volume (part, if shared)';
+  expect(csv.map((r) => [r[heading], r['Volume unit']])).toEqual([['50', 'L'], ['50', ''], ['', '']]);
+  expect(pdf.map((r) => r[heading])).toEqual(['50 L', '50', '']);
+});
+
+it('says so when the PDF cannot be made, and does not claim success', async () => {
+  const failure = new Error('Failed to fetch dynamically imported module');
+  downloadReportPdf.mockRejectedValueOnce(failure);
+  await exportBoth('customer', [row('Record A')]);
+  expect(toast).toHaveBeenCalledWith('error', 'Could not create or download the PDF. Try again; if it keeps failing, export CSV instead.');
+  expect(Sentry.captureException).toHaveBeenCalledWith(failure);
+  expect(toast).not.toHaveBeenCalledWith('success', 'Logbook PDF generated');
 });

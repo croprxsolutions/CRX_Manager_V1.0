@@ -11,7 +11,7 @@ export interface CurrentInvoice {
 const POSTED = ['posted', 'overdue', 'paid'];
 
 /**
- * The invoice, or every invoice still in its split, as saved now. Read after a post was refused or its reply was lost, and
+ * The invoice, or every invoice of its split, deleted ones too, as saved now. Read after a post was refused or its reply was lost, and
  * before the sale page posts. Advice only: the server's version check and retry key still decide. Throws when the read fails.
  */
 export async function currentInvoices(target: { invoiceGroupId?: string | null; invoiceId?: string }): Promise<CurrentInvoice[]> {
@@ -21,10 +21,7 @@ export async function currentInvoices(target: { invoiceGroupId?: string | null; 
     : await read.eq('id', target.invoiceId!);
   if (error) throw error;
   if (!Array.isArray(data)) throw new Error('The invoice status read returned no list');
-  const rows = data as CurrentInvoice[];
-  const live = rows.filter((r) => !r.deleted_at);
-  // A deleted invoice only matters when nothing of it is left: the rest of a split still posts or is refused as a whole.
-  return live.length > 0 ? live : rows;
+  return data as CurrentInvoice[];
 }
 
 /**

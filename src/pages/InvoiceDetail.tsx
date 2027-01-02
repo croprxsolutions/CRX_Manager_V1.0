@@ -536,6 +536,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
 
   // Post loading
   const [posting, setPosting] = useState(false);
+  // The post itself is over and only its outcome is being read: another invoice opened meanwhile need not wait for it.
+  const readingOutcomeRef = useRef(false);
   // True while Post's pre-checks run, before the confirm opens. With `posting` it locks the form, so
   // nothing typed during the post flow can be lost to the reload that follows it.
   const [postChecking, setPostChecking] = useState(false);
@@ -1250,6 +1252,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     activeInvoiceIdRef.current = id;
     // A confirm left open by Back must not come back with its old words on the way forward.
     setShowPostConfirm(false);
+    if (readingOutcomeRef.current) {
+      readingOutcomeRef.current = false;
+      setPosting(false);
+    }
     if (!isNew && id) fetchInvoice(id);
   }, [id, isNew, fetchInvoice]);
 
@@ -1782,6 +1788,32 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     }
   };
 
+  /** Says why a post failed, or what became of the invoice. True when the page already unlocked because it moved on. */
+  const explainFailedPost = async (err: unknown): Promise<boolean> => {
+    // This is the single-invoice posting flow, so it must speak the same
+    // language as the batch screens: a deliberate billing gate explains what
+    // to do next, anything else falls through to sanitizeError.
+    const blocked = describePostInvoiceBlock(err);
+    // The post may have gone through with its reply lost, now or on an earlier press: say what is true now.
+    // Once the page moves to another invoice, that one is unlocked and this post no longer owns the lock.
+    const movedDuringPost = activeInvoiceIdRef.current !== id;
+    if (movedDuringPost) setPosting(false);
+    else readingOutcomeRef.current = true;
+    const settled = await settledNow();
+    const unlocked = movedDuringPost || !readingOutcomeRef.current;
+    const stillHere = activeInvoiceIdRef.current === id;
+    // Shown over another invoice, a reason has to say which one it is about.
+    const about = stillHere ? '' : `${invoice.invoice_number}: `;
+    if (settled) toast('info', settled);
+    // A reason that says what to do next stays until it is closed.
+    else if (blocked) toast('error', about + blocked, { sticky: true });
+    else toast('error', about + sanitizeError(err));
+    // Saved somewhere else since this screen loaded: show the current invoice, so the next
+    // Post is of what the person has actually seen.
+    if (stillHere && (settled || hasRpcCode(err, RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED))) fetchInvoice(id!);
+    return unlocked;
+  };
+
   // Post invoice
   const handlePost = async (payers: CreditLimitParams[]) => {
     if (hasUnsavedChanges) {
@@ -1810,6 +1842,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       setPosting(false);
       return;
     }
+    let unlocked = false;
     try {
       const idemKey = postIdem.getKey();
       // Phase 1 (2026-04-29): when the invoice belongs to a split group, route
@@ -1840,21 +1873,12 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       Sentry.captureException(toSentryError(err), {
         extra: { context: invoice.invoice_group_id ? 'post_invoice_group' : 'post_invoice' },
       });
-      // This is the single-invoice posting flow, so it must speak the same
-      // language as the batch screens: a deliberate billing gate explains what
-      // to do next, anything else falls through to sanitizeError.
-      const blocked = describePostInvoiceBlock(err);
-      // The post may have gone through with its reply lost, now or on an earlier press: say what is true now.
-      const settled = await settledNow();
-      if (settled) toast('info', settled);
-      // A reason that says what to do next stays until it is closed.
-      else if (blocked) toast('error', blocked, { sticky: true });
-      else toast('error', sanitizeError(err));
-      // Saved somewhere else since this screen loaded: show the current invoice, so the next
-      // Post is of what the person has actually seen.
-      if (activeInvoiceIdRef.current === id && (settled || hasRpcCode(err, RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED))) fetchInvoice(id!);
+      unlocked = await explainFailedPost(err);
     } finally {
-      setPosting(false);
+      if (!unlocked) {
+        readingOutcomeRef.current = false;
+        setPosting(false);
+      }
     }
   };
 

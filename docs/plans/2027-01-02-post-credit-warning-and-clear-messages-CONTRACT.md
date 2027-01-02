@@ -16,7 +16,7 @@ post, what posts, every amount and every database rule stay as they are. No migr
 3. **A sale split by field that cannot post says why.** `SPLIT_INVOICE_GROUP_PROVENANCE_REQUIRED` gets plain words in `describePostInvoiceBlock`.
    The refusal stays. The database raises it when an invoice of the split was deleted or changed. The message stays until it is closed. The way out they give was tried on the Dev site first (see Proof).
 4. **Lost reply on the invoice page.** When a post fails or its reply is lost, and when a split turns out to have changed, the page reads what the
-   invoice (or every live member of its split) is now. If nothing can still post, it says so (already posted, voided, cancelled or deleted) and
+   invoice (or every member of its split) is now. If nothing can still post, it says so (already posted, voided, cancelled or deleted) and
    reloads. A normal post reads nothing extra.
 5. **Cancelled draft on the sale page.** Only posted, overdue and paid count as already posted. A voided, cancelled or deleted draft is named as
    not posted. Other sales' drafts still post. A split with a live draft left goes to the server, which posts all of it or none.
@@ -73,6 +73,10 @@ Astra (`gpt-6.3-astra`, high), cold, 2027-01-02: 74 findings. Mason asked for it
 - A long list of customers over their limits is one paragraph. The question scrolls and its buttons stay in reach.
 - A credit message can show after the user left the list. It names the customer and says nothing was posted.
 - A split with one invoice voided (not deleted) and others still draft is refused with "reload it". Older; not seen on a real screen.
+
+- An amount above about 70 trillion dollars could show one cent off. No customer or limit comes near it.
+- The same failure can leave more than one notice when Post is pressed again without doing what it says. Each can be closed. Merging them
+  belongs in the shared notice code, not here.
 
 ## Business decisions
 

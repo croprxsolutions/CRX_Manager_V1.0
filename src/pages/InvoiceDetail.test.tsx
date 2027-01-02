@@ -2565,6 +2565,38 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
     });
 
+    it.each(['while the post runs', 'while its outcome is read'])('moving to another invoice %s never leaves it locked, and the reason names the first', async (when) => {
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      let failPost = () => {};
+      let answerStatus = () => {};
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice_group'
+        ? new Promise((_ok, bad) => { failPost = () => bad(new TypeError('Failed to fetch')); }) : Promise.resolve({ data: null, error: null })));
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => new Promise((ok) => { answerStatus = () => ok({ data: null, error: { message: 'connection reset' } }); }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+      const router = createMemoryRouter([{ path: '/invoices/:id', element: <InvoiceDetail /> }], { initialEntries: ['/invoices/inv-999', '/invoices/inv-123'], initialIndex: 1 });
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+      if (when === 'while its outcome is read') await act(async () => failPost());
+      await act(async () => { await router.navigate(-1); });
+      if (when === 'while the post runs') await act(async () => failPost());
+      // The first invoice's outcome is still unread, and this one can already post.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      expect(mockToast).not.toHaveBeenCalled();
+      await act(async () => answerStatus());
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^INV-0200: /)));
+    });
+
     it('a group of one keeps the one-invoice words', async () => {
       mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000)]);
       await openLoaded();

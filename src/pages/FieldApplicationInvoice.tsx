@@ -3459,7 +3459,7 @@ export default function FieldApplicationInvoice() {
               icon={<CornerUpLeft className="w-4 h-4" />}
               onClick={() => setShowTransferToSchedulingConfirm(true)}
               loading={transferringToScheduling}
-              disabled={transferringToScheduling}
+              disabled={transferringToScheduling || posting || postChecking}
             >
               Transfer to Scheduling
             </Button>
@@ -3471,7 +3471,7 @@ export default function FieldApplicationInvoice() {
               icon={<Send className="w-4 h-4" />}
               onClick={() => void openPostConfirm()}
               loading={posting || postChecking}
-              disabled={posting || postChecking || saving || fetchingWeather !== null}
+              disabled={posting || postChecking || saving || transferringToScheduling || fetchingWeather !== null}
             >
               {invoiceGroupId ? `Post Group (${siblings.length || 1})` : 'Post'}
             </Button>

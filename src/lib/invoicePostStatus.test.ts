@@ -14,8 +14,12 @@ describe('what became of an invoice that did not post', () => {
     H.reply.data = [row(1, 'cancelled', true), row(2, 'draft')];
     const rows = await currentInvoices({ invoiceGroupId: 'g1', invoiceId: 'i2' });
     expect(H.eq).toHaveBeenCalledWith('invoice_group_id', 'g1');
-    expect(rows.map((r) => r.id)).toEqual(['i2']);
     expect(settledText(rows)).toBeNull();
+  });
+
+  it('names the deleted invoice of a split beside the one cancelled later', async () => {
+    H.reply.data = [row(1, 'draft', true), row(2, 'cancelled')];
+    expect(settledText(await currentInvoices({ invoiceGroupId: 'g1' }))).toBe('INV-1 was deleted. It is not posted. INV-2 was cancelled. It is not posted.');
   });
 
   it('names a wholly deleted split', async () => {

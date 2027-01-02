@@ -153,7 +153,7 @@ export async function creditPostWarning(
       if (r.status === 'over') over.push(r.message);
       if (r.status === 'unverified') unread.push(batch[n].payerName || await customerName(batch[n].customerId, 'a customer'));
     }
-    if (unread.length > 0) return { ok: false, message: `The credit limit could not be checked for ${unread.join(', ')}, so nothing was posted. Try again.` };
   }
+  if (unread.length > 0) return { ok: false, message: `The credit limit could not be checked for ${unread.join(', ')}, so nothing was posted. Try again.` };
   return { ok: true, warning: over.length > 0 ? over.join(' ') : null };
 }

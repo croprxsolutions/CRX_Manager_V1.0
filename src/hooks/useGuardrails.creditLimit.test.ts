@@ -289,6 +289,13 @@ describe('creditPostWarning: what the post question says', () => {
     expect(result.ok && result.warning).toContain('counting these invoices');
   });
 
+  it('names every customer whose limit cannot be read, past the first ten too', async () => {
+    H.exposureFail = 'error';
+    const result = await creditPostWarning(Array.from({ length: 12 }, (_, n) => invoice(`c${n}`)));
+    expect(!result.ok && result.message).toContain('Farm c0, ');
+    expect(!result.ok && result.message).toContain('Farm c11, so nothing was posted');
+  });
+
   it('never passes an invoice that came without its customer', async () => {
     expect(await creditPostWarning([{ customerId: undefined as unknown as string, cents: 500 }])).toEqual(expect.objectContaining({ ok: false }));
   });

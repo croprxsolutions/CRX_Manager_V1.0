@@ -414,7 +414,8 @@ export default function Invoices() {
       const credit = await creditPostWarning(draftsToPost(selectedPostable, invoices)
         .map((i) => ({ customerId: i.customer_id, cents: i.total_amount_cents, payerName: i.customer_name })));
       if (!credit.ok) {
-        toast('error', credit.message);
+        if (postKeyRef.current === postKey) toast('error', credit.message);
+        else toast('info', POST_LIST_CHANGED_MESSAGE);
         return;
       }
       warnings.push(credit.warning);

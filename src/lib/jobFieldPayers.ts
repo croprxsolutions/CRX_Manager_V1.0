@@ -233,7 +233,8 @@ export const sharesToSend = (shares: ShareRow[]) => shares.filter((share) => sha
  */
 export function sharesForSave(shares: ShareRow[]) {
   const sent = sharesToSend(shares);
-  const touched = new Set(sent.filter((share) => !share.filled_in || share.picked).map((share) => share.field_id));
+  // Also by a line that is emptied, and so not sent.
+  const touched = new Set([...shares.filter((share) => share.picked), ...sent.filter((share) => !share.filled_in)].map((share) => share.field_id));
   return sent.map((share) => ({
     field_id: share.field_id, customer_id: share.customer_id, split_pct: parseFloat(share.split_pct), is_primary: share.is_primary,
     filled_in: !touched.has(share.field_id),

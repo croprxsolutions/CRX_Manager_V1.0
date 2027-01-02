@@ -76,7 +76,7 @@ test('a completed job with no payer anywhere: the office picks the farm, changes
   // As a job started before the owner lock: nobody was saved, and the field was sold before anybody looked.
   owner(`DELETE FROM public.job_field_shares WHERE job_id = '${c.job}'; UPDATE public.job_field_owners SET owner_id = '${c.west.id}' WHERE job_id = '${c.job}'; UPDATE public.fields SET customer_id = '${c.west.id}' WHERE id = '${c.field}';`);
   await openJob(page, c);
-  await expect(page.getByText(`No one is set up to pay for ${c.fieldName}, and the app has no sure record of who owned it when this job started.`)).toBeVisible();
+  await expect(page.getByText(`No payer is saved for ${c.fieldName}, on this job or in Field Setup, so the app does not know who pays.`)).toBeVisible();
   const payer = page.getByPlaceholder('Select customer...').last();
   const press = page.getByRole('button', { name: 'Save payer' });
   const pick = async (name: string) => { await payer.fill(name); await page.getByRole('listbox').getByText(name).click(); await press.click(); };

@@ -17,25 +17,26 @@ Status: local. Nothing is applied to staging or production. It adds to `2026-12-
 1. **What the page only filled in, the save looks up again.** The page says for each payer row whether it filled it in (`filled_in`). On a planned or started job the save stores Field Setup's split of today for such a field, or the owner: on a started job the locked one. What a person picked or typed is stored as sent, as before.
    The whole field counts as touched once one of its customers, percents or main-payer ticks is changed, a payer is added with a percent, or one is taken off. "Use the field's split" is filled in: it asks for Field Setup.
 2. **A page from before this change does not say that.** On a started job, for a field with nothing saved, it can store one farm only if that farm alone pays now; any other single farm is refused with "This job changed after you opened it", which that page already knows: it locks itself and offers a reload. Everything else it sends is stored as before.
-3. **A job's split is a whole 100%.** One that is at most 0.01% off is made whole when it is saved and when the job starts: the main payer takes the rest, or the largest when the main one has no more than 0.01%. That is the rule the start already had for Field Setup's splits. A split that is further off stays as it is, and is refused as today.
-4. **A tank job billed before the owner lock** gets its lock from the record kept with its bills (`field_job_billings.basis`, which never changes): for each field, the farm that the first bill with that field under its owner took as the owner. That is the only record there is. A field that every bill took from Field Setup or a split gets no lock; nothing is made up for it. A lock that is there already stays.
-5. **An ordinary job that is completed with no payer for a field anywhere:** the app does not know who owned the field and does not guess. It says so on the job page, and the office picks one farm, which is stored at 100%. While the job is completed and not invoiced the pick can be changed there, also after its invoice was sent back to the job, and also when Field Setup got a split since. That holds only as long as the farm saved is the one picked. Who picked, which farm and when goes to the activity feed.
+3. **An ordinary job's split is a whole 100%.** One that is at most 0.01% off is made whole when it is saved and when the job starts: the main payer takes the rest, or the largest when the main one has no more than 0.01%. That is the rule the start already had for Field Setup's splits. A split that is further off stays as it is, and is refused as today. A tank job's own split is not touched: its bill goes by each farm's part of the split's total, so no cents move, and the office's choice to bill that split counts only while its percents are the ones chosen.
+4. **A tank job billed before the owner lock** gets its lock from the record kept with its bills (`field_job_billings.basis`, which never changes): for each field, the owner that the first bill with one names. That is the earliest record there is. It counts also where that bill went by the job's own split: the record names the owner beside it. A field whose bills all went by Field Setup names no owner and gets no lock; nothing is made up for it. A lock written before that bill stays. One written after it is not from the start, but from the day the owner lock went in, and now names the farm of that bill.
+5. **An ordinary job that is completed with no payer for a field anywhere:** the app does not know who pays and does not guess. It says so on the job page, and the office picks one active farm, which is stored at 100%. While the job is completed and not invoiced the pick can be changed there, also after its invoice was sent back to the job, and also when Field Setup got a split since. That holds only as long as the farm saved is the one picked. Who picked, which farm and when goes to the activity feed, in a line that only this function can write. A start takes an older pick away: who pays is then settled by the start. A changed pick that is not saved yet holds Transfer to Invoice on the page.
 
 ## Changed
 
-- Nothing about the locks: an owner and its time are still written once. Rule 5's picks are in a private table of their own, `job_payer_picks`: a pick says who pays, not who owned the field.
-- `20270508180000` changed no split when it was applied. This one makes splits that are at most 0.01% off whole, on jobs that are not invoiced, cancelled or deleted.
+- The locks: an owner and its time are still written once. The one exception is rule 4, once, at the apply. Rule 5's picks are in a private table of their own, `job_payer_picks`: a pick says who pays, not who owned the field.
+- `20270508180000` changed no split when it was applied. This one makes splits that are at most 0.01% off whole, on ordinary jobs without a live invoice that are not cancelled or deleted.
+- The activity feed's insert rule reserves one more kind of line, the payer picked.
 
 ## Who may do it, and every other way in
 
 - Rule 5 is a new function, `pick_completed_job_payer(job, field, farm, key)`: an active admin, or a sales rep with the Jobs page. Any rep may change any job, with the page's question first, as everywhere on that page (Mason, 2026-12-25). Crew, the office role and nobody signed in may not. It takes the job's lock first, then checks the role, the page and the job again.
-- It refuses a job that is not completed, a tank job, an invoiced or deleted job, a field that is not on the job, a field that Field Setup has a split for today, and a field with a split somebody saved otherwise. It holds the field like Create Invoice does, so a split being saved in Field Setup is waited for and seen. The farm is the only thing the page decides.
+- It refuses a job that is not completed, a tank job, an invoiced or deleted job, a field that is not on the job, a field that Field Setup has a split for today, a field with a split somebody saved otherwise, a farm that is not active, and another farm while a program of the farm that pays now is linked to the field (that link comes off first). It holds the field like Create Invoice does, so a split being saved in Field Setup is waited for and seen. The farm is the only thing the page decides.
 - `job_field_shares` is written by `save_job`, by the start and now by this function. No API role has a grant to write the table. `save_job` already takes a completed ordinary job from the office; no screen offers that, and this does not change it.
 - Two people at once: Create Invoice and the pick both take the job's lock, so the pick is either in the invoice or refused. Two picks: the later one stays, and both are in the feed. A repeated press with the same key gives the first answer and writes nothing.
 
 ## Rollout and undo
 
-Page and database go in together. In the minutes between, either one without the other behaves as before this change: the cases of the table can still happen, nothing new can. Undo: the page, then `scripts/smoke/owner-lock-gaps-reverse.sql`. It puts the functions back and drops `job_payer_picks`. What was stored stays: splits made whole, locks taken from a bill, farms that were picked and their lines in the activity feed.
+Page and database go in together. In the minutes between, either one without the other behaves as before this change: the cases of the table can still happen, nothing new can. Undo: the page, then `scripts/smoke/owner-lock-gaps-reverse.sql`. It puts the functions and the feed's rule back and drops `job_payer_picks`. What was stored stays: splits made whole, locks taken from a bill, farms that were picked and their lines in the activity feed.
 
 ## Left as they are
 
@@ -47,6 +48,9 @@ Page and database go in together. In the minutes between, either one without the
 - A started job with nothing saved takes Field Setup's split of the day it is saved, and a completed one the split of the day it is invoiced, as before.
 - An invoiced job with a split of 99.996% is not touched. Sent back and billed again it bills what it billed the first time.
 - `save_job` still takes a completed ordinary job with another split from the office. No screen sends that.
+- A program linked to a farm that Field Setup's new split leaves out: a save in those same minutes is refused whole until the link is taken off, as for any farm taken off a job.
+- Retyping the same percent counts as touched. Choosing the farm that is shown already does not.
+- The pick is also asked for a field with no acres sprayed, which the invoice leaves out.
 - Not part of this, still on Mason's private list: the proof of a tank job with a pass from before a split change; the notice window of a tank job whose payer changes before its day; the chemical report of a tank job sprayed after a split change, which goes by the split saved at the start.
 
 ## Proof cases
@@ -54,13 +58,17 @@ Page and database go in together. In the minutes between, either one without the
 On a throwaway database with the real schema, `scripts/smoke/prove-owner-lock-gaps-real-schema.mjs`. Each of G1 to G5 is run once without this migration, where it must fail as in the table, and once with it. Expected farms and cents come from the rules above.
 
 - **G1** also for a page opened the day before, for a field whose split ends in one farm, for a job started from the page, and for a tank job. A split typed by hand that happens to be yesterday's stays.
-- **G2** also when the first bill was sent back before this migration; a field that the bill took from Field Setup gets no lock; the earlier bill is unchanged; both notices and the proof name Jones.
+- **G2** also when the first bill was sent back before this migration, or before the owner lock itself, and when it went by the job's own split; a field that the bill took from Field Setup gets no lock; the earlier bill is unchanged; both notices and the proof name Jones.
 - **G3** also: the same page saves when the farm did not change; a page of today that picks another farm by hand is stored.
-- **G4** also for two farms at 70 and 29.996, for a job that was there already, and for one farm at 99.996% at the start. A split that is 5% off stays.
-- **G5:** two fields, one picked at a time; each pick one line in the feed, a repeat and a refusal none; the picked farm pays its own price; refused before, billed after to the farm picked; picked again before the invoice; refused once invoiced, for a tank job, a started job, a field not on the job, a field with a saved split and one with a split in Field Setup; refused for crew, a rep without the Jobs page and nobody signed in; the same key twice writes once; a pick beside Create Invoice, in both orders.
+- **G4** also for two farms at 70 and 29.996, for a job that was there already, and for one farm at 99.996% at the start. A split that is 5% off stays. A tank job whose own split was chosen for its bill gives the same bill before and after.
+- **G5:** two fields, one picked at a time; each pick one line in the feed, a repeat and a refusal none; the picked farm pays its own price; refused before, billed after to the farm picked; picked again before the invoice; refused once invoiced, for a tank job, a started job, a field not on the job, a field with a saved split and one with a split in Field Setup; refused for an inactive farm and while a program is linked; an older pick ends at a start; nobody can write its feed line directly; refused for crew, a rep without the Jobs page and nobody signed in; the same key twice writes once; a pick beside Create Invoice, in both orders.
 - **Every answer before and after the apply** is the same for all other jobs. The apply refuses a changed function it builds on, and applies once. The undo puts everything back, and it applies again.
 - The owner lock, farm price and spray rate proofs pass.
-- On the page: what is sent for a payer that was filled in, picked, typed, or left after another was taken off; the line on a started job; the pick, its refusal, and no answer.
+- On the page: what is sent for a payer that was filled in, picked, typed, or left after another was taken off; the line on a started job; the pick, a changed one that is not saved, its refusal, and no answer.
+
+## Review of the built change
+
+Three reviewers, 2027-01-01 (database rules, schema drift, page): one HIGH and eleven MED, some of them the same. All fixed above: the tank job's own split (rule 3), a lock written after the first bill (rule 4), the reserved feed line, the inactive farm, and on the page the unsaved pick, the two lines that contradicted each other, a lost answer, and a page that was left meanwhile. Of the LOW ones the cheap ones are fixed and the others are under "Left as they are".
 
 ## Challenge
 

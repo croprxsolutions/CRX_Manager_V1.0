@@ -544,7 +544,7 @@ export function sanitizeError(error: unknown): string {
     // Product names and units are typed by users: fold line breaks and drop text-direction and invisible characters so they cannot split or reorder the sentence.
     return message.slice(jobLine.length).replace(/^:\s*/, '')
       // The job page takes the answer since 20270510110000 (CompletedJobPayerPick); a split set in Field Setup would also count for later jobs.
-      .replace('set who pays for it (100% or a shared split) in Field Setup first.', 'pick the farm that pays for it on this job first.')
+      .replace('set who pays for it (100% or a shared split) in Field Setup first.', 'open the job and pick the farm that pays for it there first.')
       .replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim()
       || (jobLine === 'JOB_LINE_BELOW_COST'
         ? "A farm's price for a chemical on this job is below cost. Nothing was invoiced; correct the Firm quote, or the product's cost if that is wrong, then create the invoice again."

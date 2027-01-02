@@ -10,15 +10,20 @@
 --      Setup's copy is refreshed a few minutes after midnight, or the owner from before a sale.
 --   2. save_job: a page from before this file, on a started job, for a field with nothing saved, can store only the farm that pays now.
 --      Any other single farm is refused like a job that changed after it was opened.
---   3. A job's split at most 0.01% off is made a whole 100% when it is saved and when the job starts, also one farm at 99.996%.
---      The start had that rule for Field Setup's splits; now both use _make_job_splits_whole.
+--   3. An ordinary job's split at most 0.01% off is made a whole 100% when it is saved and when the job starts, also one farm at 99.996%.
+--      The start had that rule for Field Setup's splits; now both use _make_job_splits_whole. A tank job's own split stays as it is: its
+--      bill goes by each farm's part of the total, and a choice to bill that split is bound to its exact percents.
 --   4. A tank job billed before the owner lock gets its lock from its first bill, so a bill sent back and made again keeps its farm.
 --   5. pick_completed_job_payer: on a completed ordinary job the office picks the farm that pays for a field with no payer anywhere, and
---      can change that pick until the job is invoiced. get_job_page_payers says which fields were picked that way.
+--      can change that pick until the job is invoiced. get_job_page_payers says which fields were picked that way. Each pick is a line in
+--      the activity feed that only this function can write (activity_insert reserves its kind).
 --
--- CHANGES AT THE APPLY: splits at most 0.01% off on jobs that are not invoiced, cancelled or deleted become a whole 100%; new locks for
---   tank jobs that were billed before the owner lock. The proof, both notices and the next bill of such a job then name the farm it was billed to.
--- NOT CHANGED: signatures, grants and roles of what was there; locks that were there; bills, notices and records already made.
+-- CHANGES AT THE APPLY: splits at most 0.01% off on ordinary jobs without a live invoice that are not cancelled or deleted become a whole
+--   100%; locks for tank jobs that were billed before the owner lock, and for one whose lock was written after that bill its owner. The
+--   proof, both notices and the next bill of such a job then name the farm it was billed to. A NOTICE says how many of each.
+-- NOT CHANGED: signatures, grants and roles of what was there; locks written at a start; bills, notices and records already made.
+-- LOCKS: the new table's foreign keys hold off writes to jobs, fields, customers and profiles until the end, and the splits take a row lock
+--   on their job. A save that already holds such a job can deadlock with the apply: one of the two is undone whole, and a retry works.
 -- caller-analysis: save_job :: the job page is its only caller in the app and runs it as authenticated; grants unchanged
 -- caller-analysis: get_job_page_payers :: the job page runs it as authenticated; grants unchanged, one more key, and only for a completed job
 --
@@ -59,6 +64,15 @@ BEGIN
       OR (SELECT count(*) FROM pg_proc o WHERE o.pronamespace = 'public'::regnamespace AND o.proname = pin.fn) <> 1;
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'OWNER_GAPS_PREFLIGHT: not as reviewed (body, owner, settings or grants): %', v_names;
+  END IF;
+  IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || COALESCE(pg_get_expr(polwithcheck, polrelid), 'no check'), ';') FROM pg_policy
+       WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a','*'))
+     IS DISTINCT FROM 'activity_insert a {authenticated} ((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) '
+       || 'AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) '
+       || 'AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])) '
+       || 'AND (regexp_replace(lower(event_type), ''[^a-z]''::text, ''''::text, ''g''::text) <> ALL (ARRAY[''fieldappsplitdraftcancelled''::text, ''fieldbillingstartdateset''::text, ''jobinvoicessentback''::text, ''jobinvoiced''::text])))'
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.activity_feed'::regclass) THEN
+    RAISE EXCEPTION 'OWNER_GAPS_PREFLIGHT: the activity feed''s insert rule is not the one 20270507090000 wrote, or is off. Find out what changed it first.';
   END IF;
 END
 $preflight$;
@@ -122,7 +136,7 @@ COMMENT ON FUNCTION public._field_payers_today(uuid, uuid) IS
   'Private. Who pays for a field by Field Setup''s split of today, or without one this owner at 100%: [{c: farm, pct, pri: main payer}].';
 REVOKE ALL ON FUNCTION public._field_payers_today(uuid, uuid) FROM PUBLIC, anon, authenticated, service_role;
 
-CREATE FUNCTION public._make_job_splits_whole(p_job_id uuid)
+CREATE FUNCTION public._make_job_splits_whole(p_job_id uuid, p_fields uuid[])
 RETURNS void
 LANGUAGE sql VOLATILE SECURITY DEFINER
 SET search_path = public, pg_temp
@@ -131,13 +145,16 @@ AS $function$
   -- takes the rest. One with no more than 0.01% itself could end at nothing, which no share may be: then the largest payer takes it.
   UPDATE public.job_field_shares s SET split_pct = s.split_pct + x.rest
     FROM (SELECT DISTINCT ON (t.field_id) t.id, 100 - sum(t.split_pct) OVER (PARTITION BY t.field_id) AS rest
-            FROM public.job_field_shares t WHERE t.job_id = p_job_id
+            FROM public.job_field_shares t JOIN public.jobs j ON j.id = t.job_id
+           -- A tank job bills each farm's part of the split's own total, so cents never move there; and the office's choice to bill the job's
+           -- split counts only while its percents are the ones chosen. So there only the fields just written.
+           WHERE t.job_id = p_job_id AND (j.stock_path IS DISTINCT FROM 'batch' OR t.field_id = ANY (p_fields))
            ORDER BY t.field_id, (t.is_primary AND t.split_pct > 0.01) DESC, t.split_pct DESC, t.customer_id) x
    WHERE s.id = x.id AND x.rest <> 0 AND abs(x.rest) <= 0.01
 $function$;
-COMMENT ON FUNCTION public._make_job_splits_whole(uuid) IS
-  'Private. Makes each split of a job that is at most 0.01% off a whole 100%. One that is further off stays as it is.';
-REVOKE ALL ON FUNCTION public._make_job_splits_whole(uuid) FROM PUBLIC, anon, authenticated, service_role;
+COMMENT ON FUNCTION public._make_job_splits_whole(uuid, uuid[]) IS
+  'Private. Makes each split of an ordinary job that is at most 0.01% off a whole 100%, and of a tank job only these fields'' splits. One that is further off stays as it is.';
+REVOKE ALL ON FUNCTION public._make_job_splits_whole(uuid, uuid[]) FROM PUBLIC, anon, authenticated, service_role;
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- 3. The start: the body of 20270508180000, with the two functions above in place of its own copy of them.
@@ -195,7 +212,9 @@ BEGIN
      WHERE (e->>'field_id')::uuid = ANY (v_write);
   END IF;
   -- Also a split that stays as it was saved.
-  PERFORM public._make_job_splits_whole(NEW.id);
+  PERFORM public._make_job_splits_whole(NEW.id, v_write);
+  -- A farm picked when this job was completed before, and then opened again, is no pick any more.
+  DELETE FROM public.job_payer_picks k WHERE k.job_id = NEW.id;
 
   INSERT INTO public.job_field_owners (job_id, field_id, owner_id)
   SELECT NEW.id, (e->>'field_id')::uuid, (e->>'owner_id')::uuid FROM jsonb_array_elements(v_fields) e
@@ -220,15 +239,15 @@ BEGIN
   SELECT jsonb_agg(jsonb_build_object('field_id', x.field_id, 'payers', public._field_payers_today(x.field_id, public._job_field_owner(p_job_id, x.field_id))))
     INTO v_fields
     FROM (SELECT (e->>'field_id')::uuid AS field_id FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_shares) = 'array' THEN p_shares ELSE '[]'::jsonb END) e
-           GROUP BY 1 HAVING bool_and(COALESCE(e->'filled_in' = 'true'::jsonb, false))) x
-   WHERE EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = p_job_id AND j.status IN ('scheduled', 'in_progress'));
+           GROUP BY 1 HAVING bool_and(COALESCE(e->'filled_in' = 'true'::jsonb, false))) x;
+  IF NOT EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = p_job_id AND j.status IN ('scheduled', 'in_progress')) THEN RETURN; END IF;
   IF v_fields IS NOT NULL THEN
     DELETE FROM public.job_field_shares s WHERE s.job_id = p_job_id AND s.field_id IN (SELECT (e->>'field_id')::uuid FROM jsonb_array_elements(v_fields) e);
     INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)
     SELECT p_job_id, (e->>'field_id')::uuid, (p->>'c')::uuid, (p->>'pct')::numeric, (p->>'pri')::boolean
       FROM jsonb_array_elements(v_fields) e, jsonb_array_elements(e->'payers') p;
   END IF;
-  PERFORM public._make_job_splits_whole(p_job_id);
+  PERFORM public._make_job_splits_whole(p_job_id, ARRAY(SELECT (e->>'field_id')::uuid FROM jsonb_array_elements(COALESCE(v_fields, '[]'::jsonb)) e));
 END;
 $function$;
 COMMENT ON FUNCTION public._settle_saved_job_payers(uuid, jsonb) IS
@@ -456,6 +475,15 @@ GRANT EXECUTE ON FUNCTION public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text) TO a
 -- ---------------------------------------------------------------------------------------------------------------
 -- 5. A completed ordinary job with no payer for a field: the office picks one.
 -- ---------------------------------------------------------------------------------------------------------------
+-- 20270507090000's rule with one more reserved kind, 'jobpayerpicked': who picked a farm is written by the function below only.
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type)
+              AND event_type NOT LIKE 'po\_%'
+              AND event_type NOT IN ('job_assigned', 'job_location_dispatched', 'job_location_undispatched')
+              AND regexp_replace(lower(event_type), '[^a-z]', '', 'g') NOT IN ('fieldappsplitdraftcancelled', 'fieldbillingstartdateset', 'jobinvoicessentback', 'jobinvoiced', 'jobpayerpicked'));
+
 CREATE FUNCTION public.pick_completed_job_payer(p_job_id uuid, p_field_id uuid, p_customer_id uuid, p_idempotency_key text DEFAULT NULL)
 RETURNS jsonb
 LANGUAGE plpgsql SECURITY DEFINER
@@ -492,14 +520,19 @@ BEGIN
   -- As Create Invoice does: a Field Setup save under way, which holds the field, is waited for, and its split is seen below.
   SELECT f.field_name INTO v_field FROM public.job_fields jf JOIN public.fields f ON f.id = jf.field_id WHERE jf.job_id = p_job_id AND jf.field_id = p_field_id FOR SHARE OF f;
   IF NOT FOUND THEN RAISE EXCEPTION 'JOB_PAYER_PICK_REFUSED: Nothing was saved. That field is not on this job any more. Reload the page to see the job as it is now.'; END IF;
-  SELECT c.farm_name INTO v_farm FROM public.customers c WHERE c.id = p_customer_id;
-  IF NOT FOUND THEN RAISE EXCEPTION 'JOB_PAYER_PICK_REFUSED: Nothing was saved. That farm is not there any more. Reload the page, then pick again.'; END IF;
+  SELECT c.farm_name INTO v_farm FROM public.customers c WHERE c.id = p_customer_id AND c.is_active;
+  IF NOT FOUND THEN RAISE EXCEPTION 'JOB_PAYER_PICK_REFUSED: Nothing was saved. That farm is not active. Make the customer active first, then pick it again.'; END IF;
 
   -- Only where nobody is saved, or the farm saved is an earlier pick made here.
   IF NOT public._job_payer_is_picked(p_job_id, p_field_id) AND (EXISTS (SELECT 1 FROM public.job_field_shares s WHERE s.job_id = p_job_id AND s.field_id = p_field_id)
        OR EXISTS (SELECT 1 FROM public.field_billing_defaults d WHERE d.field_id = p_field_id)
        OR public._field_billing_copy_expected_20270303(p_field_id) <> '[]'::jsonb) THEN
-    RAISE EXCEPTION 'JOB_PAYER_PICK_REFUSED: Nothing was saved. This field has a payer by now, on the job or in Field Setup. Reload the page to see it.';
+    RAISE EXCEPTION 'JOB_PAYER_PICK_REFUSED: Nothing was saved. This field has a payer by now, on the job or in Field Setup. Reload the page to see it. A Field Setup split that starts today can take a few minutes after midnight to show.';
+  END IF;
+
+  -- A linked program can only name a farm on the saved split (job_payer_program_links_saved_split_fk).
+  IF EXISTS (SELECT 1 FROM public.job_payer_program_links l WHERE l.job_id = p_job_id AND l.field_id = p_field_id AND l.payer_id <> p_customer_id) THEN
+    RAISE EXCEPTION 'JOB_PAYER_PICK_REFUSED: Nothing was saved. A program of the farm that pays now is linked to this field. Take that link off this job first, then pick again.';
   END IF;
 
   DELETE FROM public.job_field_shares s WHERE s.job_id = p_job_id AND s.field_id = p_field_id;
@@ -549,15 +582,21 @@ BEGIN
       FROM public.jobs j WHERE j.id = p_job_id AND j.deleted_at IS NULL);
 END;
 $function$;
+COMMENT ON FUNCTION public.get_job_page_payers(uuid) IS
+  'The locked owner of each field of a started job, also one off the plan now, and on a tank job every farm that pays for what was sprayed there; nothing before the start or once cancelled. On a completed job also picked: the fields whose farm the office picked with pick_completed_job_payer. NULL for a deleted job. Read only. Active admin or sales rep.';
 REVOKE ALL ON FUNCTION public.get_job_page_payers(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_job_page_payers(uuid) TO authenticated;
 
 -- ---------------------------------------------------------------------------------------------------------------
 -- 6. Jobs that are there already, once.
 -- ---------------------------------------------------------------------------------------------------------------
--- The first bill of a tank job says whom it took as the field's owner. A lock that is there stays.
-INSERT INTO public.job_field_owners (job_id, field_id, owner_id)
-SELECT DISTINCT ON (b.job_id, p.field_id) b.job_id, p.field_id, p.customer_id
+-- The first bill of a tank job that names a field's owner (source field_owner), also where it went by the job's own split (in_use false):
+-- either way it is the earliest record of who owned the field.
+DO $once$
+DECLARE v_locks integer; v_jobs integer;
+BEGIN
+WITH first_bill AS (
+SELECT DISTINCT ON (b.job_id, p.field_id) b.job_id, p.field_id, p.customer_id, b.billed_at
   FROM public.field_job_billings b
   JOIN public.jobs j ON j.id = b.job_id AND j.status NOT IN ('scheduled', 'cancelled')
   CROSS JOIN LATERAL jsonb_to_recordset(b.basis->'shared_from'->'pay') AS p(field_id uuid, customer_id uuid, source text)
@@ -565,11 +604,21 @@ SELECT DISTINCT ON (b.job_id, p.field_id) b.job_id, p.field_id, p.customer_id
   JOIN public.customers c ON c.id = p.customer_id
  WHERE p.source = 'field_owner'
  ORDER BY b.job_id, p.field_id, b.billed_at, b.id
-ON CONFLICT (job_id, field_id) DO NOTHING;
+)
+INSERT INTO public.job_field_owners AS o (job_id, field_id, owner_id)
+SELECT f.job_id, f.field_id, f.customer_id FROM first_bill f
+-- A lock written after that bill is not from the start: 20270508180000 gave a job whose bill was sent back by then the owner of that day.
+ON CONFLICT (job_id, field_id) DO UPDATE SET owner_id = EXCLUDED.owner_id
+ WHERE o.owner_id <> EXCLUDED.owner_id AND o.locked_at > (SELECT f.billed_at FROM first_bill f WHERE f.job_id = o.job_id AND f.field_id = o.field_id);
+GET DIAGNOSTICS v_locks = ROW_COUNT;
 
-SELECT public._make_job_splits_whole(j.id) FROM public.jobs j
- WHERE j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress', 'completed') AND NOT public._job_has_live_invoice_20270317(j.id)
-   AND EXISTS (SELECT 1 FROM public.job_field_shares s WHERE s.job_id = j.id GROUP BY s.field_id HAVING sum(s.split_pct) <> 100);
+PERFORM public._make_job_splits_whole(j.id, NULL) FROM public.jobs j
+ WHERE j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress', 'completed') AND j.stock_path IS DISTINCT FROM 'batch' AND NOT public._job_has_live_invoice_20270317(j.id)
+   AND EXISTS (SELECT 1 FROM public.job_field_shares s WHERE s.job_id = j.id GROUP BY s.field_id HAVING sum(s.split_pct) <> 100 AND abs(sum(s.split_pct) - 100) <= 0.01);
+GET DIAGNOSTICS v_jobs = ROW_COUNT;
+RAISE NOTICE 'OWNER_GAPS: % field locks taken from a first bill, splits made whole on % jobs', v_locks, v_jobs;
+END
+$once$;
 
 -- Default privileges can give a new function to a login the lines above do not name (a reporting login): it loses it here.
 DO $new_function_grants$
@@ -578,7 +627,7 @@ BEGIN
   FOR v_grant IN SELECT DISTINCT p.oid::regprocedure AS fn, a.grantee::regrole AS login
       FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
      WHERE p.oid IN ('public._field_payers_today(uuid,uuid)'::regprocedure,
-         'public._make_job_splits_whole(uuid)'::regprocedure,
+         'public._make_job_splits_whole(uuid,uuid[])'::regprocedure,
          'public._job_payer_is_picked(uuid,uuid)'::regprocedure,
          'public._settle_saved_job_payers(uuid,jsonb)'::regprocedure,
          'public.pick_completed_job_payer(uuid,uuid,uuid,text)'::regprocedure)
@@ -595,12 +644,12 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
       ('_field_payers_today', 'public._field_payers_today(uuid,uuid)', '37f63ce087a9fc666ba7edcf44629ccd', 's', 'postgres=X/postgres'),
-      ('_make_job_splits_whole', 'public._make_job_splits_whole(uuid)', '3cb06e6a3b158043b844ecfd615b290a', 'v', 'postgres=X/postgres'),
+      ('_make_job_splits_whole', 'public._make_job_splits_whole(uuid,uuid[])', '7523b7b742dd4d3081ebf014a44a3792', 'v', 'postgres=X/postgres'),
       ('_job_payer_is_picked', 'public._job_payer_is_picked(uuid,uuid)', '342d529c653ee75868b0deb6ca88291b', 's', 'postgres=X/postgres'),
-      ('_settle_saved_job_payers', 'public._settle_saved_job_payers(uuid,jsonb)', 'cab1233bea741054dad883b4c9dd5f37', 'v', 'postgres=X/postgres'),
-      ('pick_completed_job_payer', 'public.pick_completed_job_payer(uuid,uuid,uuid,text)', '704f7512233ee9be2795175b03561848', 'v', 'authenticated=X/postgres postgres=X/postgres'),
+      ('_settle_saved_job_payers', 'public._settle_saved_job_payers(uuid,jsonb)', '61777b38b9be6d10a10db0c8fcdf0252', 'v', 'postgres=X/postgres'),
+      ('pick_completed_job_payer', 'public.pick_completed_job_payer(uuid,uuid,uuid,text)', 'fead852e79096d6e8bb432b1262151ec', 'v', 'authenticated=X/postgres postgres=X/postgres'),
       ('save_job', 'public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', 'cd845283f6d370dd09c63d228bd64478', 'v', 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres'),
-      ('_lock_job_field_owners', 'public._lock_job_field_owners()', 'e70b29b381ad650540a8fc9d577bbfef', 'v', 'postgres=X/postgres'),
+      ('_lock_job_field_owners', 'public._lock_job_field_owners()', '47afbe396f2335bf7674486df279f35a', 'v', 'postgres=X/postgres'),
       ('get_job_page_payers', 'public.get_job_page_payers(uuid)', '2ffcd0d4812ecbc422084ef4520a3f98', 's', 'authenticated=X/postgres postgres=X/postgres')
     ) AS pin(fn, sig, body_md5, volatility, grants)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
@@ -615,6 +664,15 @@ BEGIN
   IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.job_payer_picks'::regclass)
      OR EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a WHERE c.oid = 'public.job_payer_picks'::regclass AND a.grantee <> c.relowner) THEN
     RAISE EXCEPTION 'OWNER_GAPS_POSTFLIGHT: the table is open';
+  END IF;
+  IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || COALESCE(pg_get_expr(polwithcheck, polrelid), 'no check'), ';') FROM pg_policy
+       WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a','*'))
+     IS DISTINCT FROM 'activity_insert a {authenticated} ((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) '
+       || 'AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) '
+       || 'AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])) '
+       || 'AND (regexp_replace(lower(event_type), ''[^a-z]''::text, ''''::text, ''g''::text) <> ALL (ARRAY[''fieldappsplitdraftcancelled''::text, ''fieldbillingstartdateset''::text, ''jobinvoicessentback''::text, ''jobinvoiced''::text, ''jobpayerpicked''::text])))'
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.activity_feed'::regclass) THEN
+    RAISE EXCEPTION 'OWNER_GAPS_POSTFLIGHT: the activity feed does not reserve the payer picked line';
   END IF;
 END
 $postflight$;

@@ -1,75 +1,87 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import Button from '../ui/Button';
 import SearchableSelect from '../ui/SearchableSelect';
 import { useToast } from '../ui/Toast';
 import { useIdempotencyKey } from '../../hooks/useIdempotencyKey';
 import { sanitizeError } from '../../lib/errorSanitizer';
-import { pickCompletedJobPayer, readPickedFields } from '../../lib/jobFieldPayers';
+import { pickCompletedJobPayer } from '../../lib/jobFieldPayers';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 
-/** The fields of a completed ordinary job whose farm the office picked here. Unread, a pick is shown like any saved payer. */
-export function usePickedFields(jobId: string | undefined, loadedAt: unknown): ReadonlySet<string> {
-  const [picked, setPicked] = useState<{ jobId: string; fields: ReadonlySet<string> } | null>(null);
-  useEffect(() => {
-    if (!jobId) return;
-    let current = true;
-    readPickedFields(jobId).then((fields) => { if (current) setPicked({ jobId, fields: new Set(fields) }); })
-      .catch((error: unknown) => { Sentry.captureException(toSentryError(error), { tags: { source: 'fetch', page: 'job-detail', context: 'picked_payers' } }); });
-    return () => { current = false; };
-  }, [jobId, loadedAt]);
-  return picked !== null && picked.jobId === jobId ? picked.fields : NOTHING_PICKED;
-}
-const NOTHING_PICKED: ReadonlySet<string> = new Set();
+/** The database said no, so nothing was saved. Anything else may have been saved without the answer getting here. */
+const refused = (error: unknown) => /^[A-Z0-9]{5}$/.test(String((error as { code?: unknown } | null)?.code ?? ''));
 
 /**
  * On a completed ordinary job: a field with no payer on the job or in Field Setup, or one whose farm was picked here. The app does not
  * know who should pay, so it suggests nobody. Create Invoice refuses the job until this is answered.
  */
-export function CompletedJobPayerPick({ jobId, fieldId, fieldName, savedId, options, disabled, userId, ask, onSaved }: {
+export function CompletedJobPayerPick({ jobId, fieldId, fieldName, savedId, options, disabled, userId, ask, onUnsaved, captureJob, onSaved }: {
   jobId: string; fieldId: string; fieldName: string;
   /** The farm of an earlier pick; empty when nobody is saved. */
   savedId: string;
   options: (customerId: string) => { value: string; label: string }[];
   disabled: boolean; userId: string;
-  ask: (action: () => void) => void;
-  /** Reads the job again. */
-  onSaved: () => Promise<unknown>;
+  ask: (action: () => void, attempt: string) => void;
+  /** Whether the farm shown is not the one saved. Transfer to Invoice waits for it. */
+  onUnsaved: (fieldId: string, unsaved: boolean) => void;
+  /** Called before the save: gives a check that the page still shows this job. */
+  captureJob: () => () => boolean;
+  /** Reads the job again. True when it was read. */
+  onSaved: () => Promise<boolean>;
 }) {
   const { toast } = useToast();
+  const wordsId = useId();
   const [farm, setFarm] = useState(savedId);
   const [saving, setSaving] = useState(false);
   const { getKeyFor, resetKeyFor } = useIdempotencyKey('pick_completed_job_payer', userId);
-  // A try with no answer keeps its key only until another farm is picked: picked again after that, it is a new request.
-  const lastTry = useRef<string | null>(null);
+  const scope = `${jobId}:${fieldId}:${farm}`;
+  // A try with no answer keeps its key only until another farm is sent: picked again after that, it is a new request.
+  const lastSent = useRef(scope);
+
+  const unsaved = farm !== savedId;
+  useEffect(() => {
+    onUnsaved(fieldId, unsaved);
+    return () => onUnsaved(fieldId, false);
+  }, [fieldId, unsaved, onUnsaved]);
 
   const save = async () => {
-    const scope = `${jobId}:${fieldId}:${farm}`;
-    if (lastTry.current && lastTry.current !== scope) resetKeyFor(lastTry.current);
-    lastTry.current = scope;
+    const stillHere = captureJob();
+    if (lastSent.current !== scope) resetKeyFor(lastSent.current);
+    lastSent.current = scope;
     setSaving(true);
     try {
       await pickCompletedJobPayer(jobId, fieldId, farm, getKeyFor(scope));
       resetKeyFor(scope);
+      if (!stillHere()) return;
       toast('success', `Saved who pays for ${fieldName}.`);
       await onSaved();
     } catch (error) {
       Sentry.captureException(toSentryError(error), { extra: { context: 'pick_completed_job_payer' } });
-      toast('error', sanitizeError(error));
+      // A refusal wrote nothing and keeps no receipt, so the next press is a new request.
+      if (refused(error)) resetKeyFor(scope);
+      if (!stillHere()) return;
+      if (refused(error)) {
+        toast('error', sanitizeError(error));
+      } else {
+        toast('error', `No answer came back, so the farm for ${fieldName} may or may not be saved. Check what the job shows now.`);
+        // The job read again shows what happened; until then a second press must be the same request.
+        if (await onSaved()) resetKeyFor(scope);
+      }
     } finally {
-      setSaving(false);
+      if (stillHere()) setSaving(false);
     }
   };
 
   return (
-    <div className="mt-1.5 text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded px-2 py-1.5 space-y-1.5">
-      <p>{savedId
+    <div role="group" aria-labelledby={wordsId} className="mt-1.5 text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded px-2 py-1.5 space-y-1.5">
+      <p id={wordsId}>{savedId
         ? `This farm was picked by hand for ${fieldName}. You can change it until the job is invoiced.`
-        : `No one is set up to pay for ${fieldName}, and the app has no sure record of who owned it when this job started. Pick the farm that owned it then. The invoice goes to that farm.`}</p>
+        : `No payer is saved for ${fieldName}, on this job or in Field Setup, so the app does not know who pays. Pick the farm that owned the field when this job started. The invoice goes to that farm. If it is not in the list, make that customer active first.`}</p>
       <div className="flex items-end gap-2">
-        <SearchableSelect label="Farm that pays" options={options(farm)} value={farm} onChange={setFarm} disabled={disabled || saving} placeholder="Select customer..." />
-        <Button size="sm" variant="secondary" loading={saving} disabled={disabled || !farm || farm === savedId} onClick={() => ask(() => void save())}>Save payer</Button>
+        <SearchableSelect label={`Farm that pays for ${fieldName}`} options={options(farm)} value={farm} onChange={setFarm} disabled={disabled || saving} placeholder="Select customer..." />
+        <Button size="sm" variant="secondary" loading={saving} disabled={disabled || !farm || !unsaved} onClick={() => ask(() => void save(), scope)}>Save payer</Button>
       </div>
+      {unsaved && <p className="font-semibold">Not saved yet. Press Save payer.</p>}
     </div>
   );
 }

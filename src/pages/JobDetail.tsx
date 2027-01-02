@@ -95,7 +95,8 @@ import {
 import { useFieldPayerReads } from '../components/jobs/useFieldPayerReads';
 import { useFieldSetupSplits } from '../components/jobs/useFieldSetupSplits';
 import { FieldSetupDiffers, FieldSharesHeader, PayersNotReadBar } from '../components/jobs/JobFieldPayerNotices';
-import { CompletedJobPayerPick, usePickedFields } from '../components/jobs/CompletedJobPayerPick';
+import { CompletedJobPayerPick } from '../components/jobs/CompletedJobPayerPick';
+import { usePickedFields } from '../components/jobs/usePickedFields';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import CompletionAcresFields from '../components/jobs/CompletionAcresFields';
 import { completionAcresInfo, confirmAcresMessage } from '../components/jobs/completionAcres';
@@ -2383,6 +2384,10 @@ export default function JobDetail() {
   );
   const pickedFields = usePickedFields(
     isEditable && status === 'completed' && deletedAt === null && jobStockPath.path === 'at_completion' ? id : undefined, baselineSettleTick);
+  /** The fields whose picked farm is changed on the page and not saved: an invoice would go to the one saved before. */
+  const [unsavedPicks, setUnsavedPicks] = useState<readonly string[]>([]);
+  const notePickUnsaved = useCallback((fieldId: string, unsaved: boolean) => setUnsavedPicks((known) => (
+    known.includes(fieldId) === unsaved ? known : unsaved ? [...known, fieldId] : known.filter((listed) => listed !== fieldId))), []);
   // What is saved for a field whose payer could not be read, so Try again keeps that row as the first read would have.
   const unreadSavedRowsRef = useRef<ShareRow[]>([]);
   const fieldPayerReads = useFieldPayerReads((fieldId: string, payers: FieldPayers) => {
@@ -5001,9 +5006,10 @@ export default function JobDetail() {
   const removeShareRow = (idx: number) => {
     const gone = shareRows[idx];
     forgetSplitToUse(gone.field_id);
-    // What is left after a payer is taken off is the office's pick, like a payer picked from the list.
+    // What is left after a payer is taken off is the office's pick, like a payer picked from the list. A line that never had a percent was none.
+    const wasPayer = gone.customer_id && (gone.filled_in || parseFloat(gone.split_pct) > 0);
     setShareRows(shareRows.filter((_, i) => i !== idx)
-      .map((share) => (gone.customer_id && share.field_id === gone.field_id ? { ...share, picked: true } : share)));
+      .map((share) => (wasPayer && share.field_id === gone.field_id ? { ...share, picked: true } : share)));
   };
   const updateShareRow = (idx: number, key: keyof ShareRow, value: string | boolean) => {
     // Picking the payer the row already has changes nothing.
@@ -5298,8 +5304,9 @@ export default function JobDetail() {
   const completedJobPayerPick = (fieldId: string, shares: ShareRow[], read: unknown) => (id && profile && !read && asksWhoPays(fieldId, shares) ? (
     <CompletedJobPayerPick key={`${id}:${fieldId}:${shares[0]?.customer_id ?? ''}`} jobId={id} fieldId={fieldId} userId={profile.id}
       fieldName={namedFields(fieldRows, (listedId) => listedId === fieldId)[0]} savedId={shares[0]?.customer_id ?? ''}
-      options={(customerId) => payerOptions(customerId)} disabled={transferring || transferReconciliationPending}
-      ask={(action) => otherRep.ask(action)} onSaved={fetchJob} />
+      options={(customerId) => payerOptions(customerId, customerId === shares[0]?.customer_id ? shares[0].payerLabel : undefined)}
+      disabled={transferring || transferReconciliationPending || lookupsLoading || lookupLoadFailures.length > 0}
+      ask={(action, attempt) => otherRep.ask(action, attempt)} onUnsaved={notePickUnsaved} captureJob={captureRouteEpoch} onSaved={fetchJob} />
   ) : null);
 
   // Selectable customers for a share row = the field owner + any customer (cross-bill).
@@ -5427,7 +5434,9 @@ export default function JobDetail() {
           {canTransfer && (
             <Button icon={<FileText className="w-4 h-4" />}
               variant="secondary"
-              onClick={() => setShowTransferConfirm(true)}
+              onClick={() => (unsavedPicks.length > 0
+                ? toast('warning', `The farm picked for ${namedFields(fieldRows, (fieldId) => unsavedPicks.includes(fieldId)).join(', ')} is not saved. Press Save payer first.`)
+                : setShowTransferConfirm(true))}
               loading={transferring}
               disabled={transferReconciliationPending}
             >
@@ -5869,7 +5878,7 @@ export default function JobDetail() {
                             read={payerRead} crew={isCrew} canChange={jobCanStillChange} planned={jobIsPlanned} completed={status === 'completed'} endedUnsprayed={endedUnsprayed}
                             billedFrom={billedFrom} asksWhoPays={asksWhoPays(f.field_id, fieldShares)} />
                           <FieldSetupDiffers setup={payerRead ? undefined : fieldSetupSplits.get(f.field_id)} shares={fieldShares}
-                            completed={status === 'completed'} disabled={!canEdit || completing || cancelling}
+                            completed={status === 'completed'} pickOffered={asksWhoPays(f.field_id, fieldShares)} disabled={!canEdit || completing || cancelling}
                             read={splitToUseReads.states.get(f.field_id)} onUse={() => { void readSplitToUse([f.field_id]); }} />
                           <div className="space-y-1.5">
                             {fieldShares.map((s) => (

@@ -46,7 +46,7 @@ function applyText(sql) {
 }
 
 async function cases(x) {
-  const { same, call, rpc, val, asFixture, nid, q, mkProduct, attemptAnon, raceInOrder, ADMIN, REP, APP, DENIED_REP, SMITH, JONES, WEST, EAST, FARMS, refusal, field, addSplit, quoted, pageShows, pageSave, whole, sell, startExpr, START, status, before, after, proof, invoices, finish, BILLS, bill, shares, lock, askPage, readers, runSql } = { ...x, ...ownerLockWorld(x, { H, say }) };
+  const { same, call, rpc, val, asFixture, nid, q, mkProduct, choose, attemptAnon, raceInOrder, preview, ADMIN, REP, APP, DENIED_REP, SMITH, JONES, WEST, EAST, FARMS, refusal, field, addSplit, quoted, pageShows, pageSave, whole, sell, startExpr, START, status, before, after, proof, invoices, finish, BILLS, bill, shares, lock, askPage, readers, runSql } = { ...x, ...ownerLockWorld(x, { H, say }) };
   assert.ok(BILLS, 'this proof needs the tank job invoices');
   const start = START['Start button'];
   const TODAY = 'public._field_split_today_20270303()';
@@ -73,6 +73,12 @@ async function cases(x) {
   const billedTank = (fields) => { const J = quoted('tank', fields); START.load(J); finish(J); J.first = bill(J); return J; };
   const sentBackBefore = billedTank([field(JONES)]); const sentBackAfter = billedTank([field(JONES)]); const sentBackEarly = billedTank([field(JONES)]);
   const twoFields = billedTank([field(JONES), field(JONES, NEW_SPLIT)]); const stillBilled = billedTank([field(JONES)]);
+  /** A tank job with a split of its own that the office chose to bill, closed. */
+  const splitRows = (J, list) => list.map(([c, pct], k) => ({ field_id: J.fields[0], customer_id: c, split_pct: pct, is_primary: k === 0 }));
+  const ownSplit = (list) => { const J = quoted('tank', [field(JONES)]); pageSave(J, splitRows(J, list)); START.load(J); finish(J); choose(J, 'split', J.fields[0], 'job_split'); return J; };
+  const byOwnSplit = ownSplit([[SMITH, 60], [WEST, 40]]); byOwnSplit.first = bill(byOwnSplit); sell(byOwnSplit.fields[0], WEST);
+  // Sent back and sold before the lock: 20270508180000 then locks it to the owner of that day.
+  const sentBackFirst = billedTank([field(JONES)]); sell(sentBackFirst.fields[0], WEST); sendBack(sentBackFirst);
   const withGap = (fields, product) => { const J = quoted('ordinary', fields, product); start(J); return J; };
   const stale = [0, 1].map(() => { const J = withGap([field(JONES)]); J.opened = [whole(J, JONES)]; J.version = pageVersion(J); sell(J.fields[0], WEST); return J; });
   const unsold = withGap([field(JONES)]); unsold.opened = [whole(unsold, JONES)]; unsold.version = pageVersion(unsold);
@@ -114,6 +120,8 @@ async function cases(x) {
   const short = (list, how = () => {}) => { const J = quoted('ordinary', [field(JONES), field(SMITH)], BIG); pageSave(J, [...rows(J, 0, list), whole(J, SMITH, 1)]); how(J); return J; };
   const oldShort = { planned: short(LESS2), started: short(LESS, start), completed: short(LESS, (J) => { start(J); finish(J); }), invoiced: short(LESS, (J) => { start(J); finish(J); bill(J); }) };
   const fivePctOff = short([[JONES, 60], [SMITH, 40]]); asFixture(`UPDATE public.job_field_shares SET split_pct=35 WHERE job_id='${fivePctOff.job}' AND customer_id='${SMITH}' AND split_pct=40;`);
+  // The office's choice of the job's own split counts only while its percents are the ones chosen.
+  const chosen = [0, 1].map(() => ownSplit([[JONES, 70], [SMITH, 29.996]])); chosen[1].first = bill(chosen[1]); const chosenBefore = chosen.map((J) => JSON.stringify(preview(J).payers));
   const others = [quoted('ordinary', [field(JONES)]), quoted('tank', [field(JONES)]), withGap([field(JONES, OLD_SPLIT)]), finish(withGap([field(JONES)])), billedTank([field(JONES, OLD_SPLIT)])]; others[3].first = bill(others[3]);
   sell(twoFields.fields[0], WEST); sell(twoFields.fields[1], WEST); sell(sentBackAfter.fields[0], WEST); sell(stillBilled.fields[0], WEST); sell(sentBackEarly.fields[0], WEST); sendBack(sentBackEarly);
 
@@ -126,10 +134,11 @@ async function cases(x) {
   const pins = [...MINE_SQL.slice(0, MINE_SQL.indexOf('$preflight$;')).matchAll(/\('(\w+)', '(public\.[^']+)', '([0-9a-f]{32})'/g)]; assert.equal(pins.length, 7);
   const drift = pins.map(([, , sig, md5]) => applyText(MINE_SQL.replace(md5, '0'.repeat(32))) === `not as reviewed (body, owner, settings or grants): ${sig}`);
   const post = MINE_SQL.lastIndexOf("'postgres=X/postgres')"); const wrongAfter = applyText(MINE_SQL.slice(0, post) + MINE_SQL.slice(post).replace('postgres=X/postgres', 'nobody'));
+  const ruleAt = MINE_SQL.indexOf("''jobinvoiced''"); const loosened = applyText(`${MINE_SQL.slice(0, ruleAt)}''other''${MINE_SQL.slice(ruleAt + 15)}`);
   const opened = applyText(MINE_SQL.replace('DO $postflight$', () => 'GRANT SELECT ON public.job_payer_picks TO authenticated;\nDO $postflight$'));
-  same('A1', 'Refused over any changed function it needs, a wrong result, an open table, or statement by statement; nothing changes',
-    `${pins.map(() => 'true').join(' ')} | a function has the wrong body, mode, owner, settings or grants | the table is open | true | same same`,
-    `${drift.join(' ')} | ${wrongAfter.split(':')[0]} | ${opened} | ${/ERROR/.test(runSql(MINE_SQL).stderr)} | ${state() === stateBefore ? 'same' : 'CHANGED'} ${data() === dataBefore ? 'same' : 'ROWS CHANGED'}`);
+  same('A1', 'Refused over any changed function it needs, another rule on the activity feed, a wrong result, an open table, or statement by statement; nothing changes',
+    `${pins.map(() => 'true').join(' ')} | the activity feed's insert rule is not the one 20270507090000 wrote, or is off | a function has the wrong body, mode, owner, settings or grants | the table is open | true | same same`,
+    `${drift.join(' ')} | ${loosened.split('.')[0]} | ${wrongAfter.split(':')[0]} | ${opened} | ${/ERROR/.test(runSql(MINE_SQL).stderr)} | ${state() === stateBefore ? 'same' : 'CHANGED'} ${data() === dataBefore ? 'same' : 'ROWS CHANGED'}`);
   // As if new functions and tables went to a reporting login by default: the migration takes those grants back.
   const byDefault = (verb, word) => psql(`ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public ${verb} EXECUTE ON FUNCTIONS ${word} metabase_ro; ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public ${verb} SELECT ON TABLES ${word} metabase_ro;`);
   byDefault('GRANT', 'TO');
@@ -137,10 +146,10 @@ async function cases(x) {
   const applied = applyText(MINE_SQL); const again = applyText(MINE_SQL); byDefault('REVOKE', 'FROM');
   same('A2', 'Applies once, as one message, also where new functions and tables go to a reporting login by default; it refuses if that login kept one', 'the table is open, a function has the wrong body, mode, owner, settings or grants | applied | this migration was already applied | bills same',
     `${leftOpen.join(', ')} | ${applied} | ${again} | bills ${bills() === billsBefore ? 'same' : 'CHANGED'}`);
-  const answersAfter = answers(); const NAMES = { [sentBackAfter.job]: 'billed, then sold', [stillBilled.job]: 'billed, then sold', [twoFields.job]: 'billed, then sold', [sentBackEarly.job]: 'sent back', [sentBackBefore.job]: 'billed again to West' };
+  const answersAfter = answers(); const NAMES = { [sentBackAfter.job]: 'billed, then sold', [stillBilled.job]: 'billed, then sold', [twoFields.job]: 'billed, then sold', [sentBackEarly.job]: 'sent back', [sentBackFirst.job]: 'sent back before the lock', [byOwnSplit.job]: 'billed by its own split', [sentBackBefore.job]: 'billed again to West' };
   const moved = [...new Set(Object.keys(answersBefore).filter((k) => answersBefore[k] !== answersAfter[k]).map((k) => `${NAMES[k.slice(0, 36)] ?? Object.entries(oldShort).find(([, J]) => J.job === k.slice(0, 36))?.[0] ?? k.slice(0, 36)}: ${k.slice(37)}`))].sort();
-  same('A3', 'Every reader gives every other job the answer it gave before the apply. What moves: tank jobs billed before the lock whose field was sold since, all to the farm of their first bill, and the split that was 0.004% short',
-    ['billed again to West', 'billed, then sold', 'planned', 'sent back'].flatMap((j) => (j === 'planned' ? ['split billing'] : ['after', 'bill', 'proof', 'split billing', 'stored under']).map((w) => `${j}: ${w}`)).join('; '), moved.join('; '));
+  same('A3', 'Every reader gives every other job the answer it gave before the apply. What moves: tank jobs billed before the lock whose field was sold since, all to the owner their first bill names (where the office chose the job\'s own split only the choice beside it), and the split that was 0.004% short',
+    ['billed again to West', 'billed by its own split', 'billed, then sold', 'planned', 'sent back before the lock', 'sent back'].flatMap((j) => ({ planned: ['split billing'], 'billed by its own split': ['bill', 'stored under'] }[j] ?? ['after', 'bill', 'proof', 'split billing', 'stored under']).map((w) => `${j}: ${w}`)).join('; '), moved.join('; '));
   const stateAfter = state();
   if (BREAK) { const r = runSql(lf(BREAK)); assert.equal(r.status, 0, r.stderr); say(`PROTECTION_TAKEN_OUT ${path.basename(BREAK)}`); }
 
@@ -163,6 +172,9 @@ async function cases(x) {
   same('G2b', 'The same job with this file: its first bill names the owner', 'Jones 20000 | Jones Jones Jones Jones 20000', `${sentBackAfter.first} | ${lockNow} ${after(sentBackAfter)} ${proof(sentBackAfter)} ${bill(sentBackAfter)}`);
   same('G2c', 'Sent back before this file, not billed again yet', 'Jones Jones Jones Jones 20000', `${lock(sentBackEarly)} ${after(sentBackEarly)} ${proof(sentBackEarly)} ${bill(sentBackEarly)}`);
   same('G2d', 'Already billed a second time, to West: the first bill is the nearer one to the start, and the second stays until somebody sends it back', 'Jones | West 20000 | Jones 20000', `${lock(sentBackBefore)} | ${invoices(sentBackBefore)} | ${(() => { sendBack(sentBackBefore); return bill(sentBackBefore); })()}`);
+  same('G2f', 'Sent back and sold before the lock itself: the lock of that day named West, and now names the farm of the first bill', 'Jones 20000 | Jones Jones Jones Jones 20000', `${sentBackFirst.first} | ${lock(sentBackFirst)} ${after(sentBackFirst)} ${proof(sentBackFirst)} ${bill(sentBackFirst)}`);
+  const lockOwn = lock(byOwnSplit); sendBack(byOwnSplit); const again2 = bill(byOwnSplit); sendBack(byOwnSplit); choose(byOwnSplit, 'split', byOwnSplit.fields[0], 'auto');
+  same('G2g', 'First billed by the job\'s own split: that bill names the owner too. The choice still counts, and once it is taken back the owner at the start pays', 'Smith 12000+West 8000 | Jones | Smith 12000+West 8000 | Jones 20000', `${byOwnSplit.first} | ${lockOwn} | ${again2} | ${bill(byOwnSplit)}`);
   sendBack(twoFields);
   same('G2e', 'A field that the bill took from Field Setup gets no lock, its neighbour does; billed again as the first time', 'Jones 30000+Smith 10000 | Jones none | Jones 30000+Smith 10000', `${twoFields.first} | ${lock(twoFields)} ${lock(twoFields, twoFields.fields[1])} | ${bill(twoFields)}`);
 
@@ -178,6 +190,9 @@ async function cases(x) {
   same('G4b', 'The same splits with this file: whole at the save, nothing moves', 'Jones 100; Jones 100; Jones 2000000+Smith 2000000 | Jones 70.004+Smith 29.996; Jones 70.004+Smith 29.996; Jones 1400080+Smith 2599920', `${cents(LESS)} | ${cents(LESS2)}`);
   same('G4c', 'Jobs that were there: planned, started and completed ones are whole now; an invoiced one and one that is 5% off are as they were', 'Jones 70.004+Smith 29.996 | Jones 100 | Jones 100 | Jones 99.996 | Jones 60+Smith 35; Jones 2000000+Smith 2000000',
     `${Object.values(oldShort).map((J) => shares(J)).join(' | ')} | ${shares(fivePctOff)}; ${bill(oldShort.completed)}`);
+  const chosenAfter = chosen.map((J) => JSON.stringify(preview(J).payers)); sendBack(chosen[1]);
+  same('G4e', 'A tank job whose own split of 70% and 29.996% the office chose to bill keeps that split and that choice: the same bill before and after, also sent back and made again', 'Jones 70+Smith 29.996 | same same | Jones 14000+Smith 6000 | Jones 14000+Smith 6000 Jones 14000+Smith 6000',
+    `${shares(chosen[0])} | ${chosenAfter.map((a, i) => (a === chosenBefore[i] ? 'same' : 'CHANGED')).join(' ')} | ${bill(chosen[0])} | ${chosen[1].first} ${bill(chosen[1])}`);
   const atStart = quoted('ordinary', [field(JONES), field(SMITH)], BIG); asFixture(`INSERT INTO public.job_field_shares(job_id,field_id,customer_id,split_pct,is_primary) VALUES ('${atStart.job}','${atStart.fields[0]}','${JONES}',99.996,true);`); start(atStart);
   same('G4d', 'One farm at 99.996% that is there when the job starts', 'Jones 100', shares(atStart));
 
@@ -193,20 +208,28 @@ async function cases(x) {
   pick(P.void, JONES); const billedV = bill(P.void); const invoice = val(`SELECT id FROM public.invoices WHERE job_id='${P.void.job}' AND deleted_at IS NULL AND status<>'cancelled';`); addSplit(P.void.fields[0], NEW_SPLIT, "'2026-11-01'");
   call(ADMIN, `public.transfer_invoice_to_job('${invoice}'::uuid,'${ADMIN}'::uuid,'back-${nid()}')`, 'back to the job');
   same('G5d', 'Invoiced to the wrong farm and sent back to the job: the pick can be changed, also when Field Setup got a split since, and the job bills the farm picked last', 'Jones 20000 | completed picked West 100 West 20000', `${billedV} | ${status(P.void)} ${pick(P.void, WEST)} ${shares(P.void)} ${bill(P.void)}`);
+  // Opened again and started again, a pick of before is none any more.
+  const reopened = quoted('ordinary', [field(JONES)]); asFixture(`INSERT INTO public.job_payer_picks(job_id,field_id,customer_id,picked_by) VALUES ('${reopened.job}','${reopened.fields[0]}','${JONES}','${ADMIN}');`); start(reopened); finish(reopened);
+  same('G5f', 'A farm saved by a start is no pick, also when it is the farm of an earlier one', '0 picked JOB_PAYER_PICK_REFUSED Jones 100', `${pickedOn(reopened)} ${pick(reopened, WEST)} ${shares(reopened)}`);
   // Refused, and nothing written.
+  const linked = done([field(JONES)]); asFixture(`DELETE FROM public.job_field_shares WHERE job_id='${linked.job}';`); pick(linked, JONES); asFixture(`INSERT INTO public.job_payer_program_links(job_id,field_id,payer_id,quote_id,section_id) VALUES ('${linked.job}','${linked.fields[0]}','${JONES}','${nid()}','${nid()}');`);
+  const CLOSED = nid(); asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${CLOSED}','Closed',false,1);`);
   const dataRefused = data(); const savedOne = others[3]; const handSplit = oldShort.completed; const tankDone = quoted('tank', [field(JONES)]); START.load(tankDone); finish(tankDone); const removed = finish(withGap([field(JONES)])); const savedByStart = finish(withGap([field(JONES)]));
   addSplit(P.setup.fields[0], NEW_SPLIT, "'2026-11-01'"); asFixture(`UPDATE public.jobs SET deleted_at=now() WHERE id='${removed.job}';`); void dataRefused;
   const dataNow = data();
   const refused = { 'a started job': pick(P.started, JONES), 'a tank job': pick(tankDone, JONES), 'an invoiced job': pick(savedOne, WEST), 'a deleted job': pick(removed, JONES), 'a field of another job': pick(P.roles, JONES, { f: P.again.fields[0] }), 'a split in Field Setup': pick(P.setup, JONES), 'a split saved by hand': pick(handSplit, SMITH), 'a farm saved at the start': pick(savedByStart, WEST),
-    'no such farm': pick(P.roles, nid()), 'no key': refusal(rpc(ADMIN, `public.pick_completed_job_payer('${P.roles.job}'::uuid,'${P.roles.fields[0]}'::uuid,'${JONES}'::uuid,NULL)`)) };
-  same('G5e', 'Refused, with nothing written', 'a started job: JOB_PAYER_PICK_REFUSED; a tank job: JOB_PAYER_PICK_REFUSED; an invoiced job: JOB_PAYER_PICK_REFUSED; a deleted job: JOB_NOT_FOUND; a field of another job: JOB_PAYER_PICK_REFUSED; a split in Field Setup: JOB_PAYER_PICK_REFUSED; a split saved by hand: JOB_PAYER_PICK_REFUSED; a farm saved at the start: JOB_PAYER_PICK_REFUSED; no such farm: JOB_PAYER_PICK_REFUSED; no key: IDEMPOTENCY_KEY_REQUIRED | same; Jones 10000+Smith 10000',
+    'no such farm': pick(P.roles, nid()), 'an inactive farm': pick(P.roles, CLOSED), 'a linked program': pick(linked, WEST), 'no key': refusal(rpc(ADMIN, `public.pick_completed_job_payer('${P.roles.job}'::uuid,'${P.roles.fields[0]}'::uuid,'${JONES}'::uuid,NULL)`)) };
+  same('G5e', 'Refused, with nothing written', 'a started job: JOB_PAYER_PICK_REFUSED; a tank job: JOB_PAYER_PICK_REFUSED; an invoiced job: JOB_PAYER_PICK_REFUSED; a deleted job: JOB_NOT_FOUND; a field of another job: JOB_PAYER_PICK_REFUSED; a split in Field Setup: JOB_PAYER_PICK_REFUSED; a split saved by hand: JOB_PAYER_PICK_REFUSED; a farm saved at the start: JOB_PAYER_PICK_REFUSED; no such farm: JOB_PAYER_PICK_REFUSED; an inactive farm: JOB_PAYER_PICK_REFUSED; a linked program: JOB_PAYER_PICK_REFUSED; no key: IDEMPOTENCY_KEY_REQUIRED | same; Jones 10000+Smith 10000',
     `${Object.entries(refused).map(([k, v]) => `${k}: ${v}`).join('; ')} | ${data() === dataNow ? 'same' : 'ROWS CHANGED'}; ${bill(P.setup)}`);
   const TRIES = ['SELECT count(*) FROM public.job_payer_picks', `INSERT INTO public.job_payer_picks(job_id,field_id,customer_id) VALUES ('${P.roles.job}','${P.roles.fields[0]}','${JONES}')`, 'UPDATE public.job_payer_picks SET picked_at=now()', 'DELETE FROM public.job_payer_picks',
-    `SELECT public._job_payer_is_picked('${P.roles.job}','${P.roles.fields[0]}')`, `SELECT public._field_payers_today('${P.roles.fields[0]}','${JONES}')`, `SELECT public._make_job_splits_whole('${P.roles.job}')`, `SELECT public._settle_saved_job_payers('${P.roles.job}','[]')`];
+    `SELECT public._job_payer_is_picked('${P.roles.job}','${P.roles.fields[0]}')`, `SELECT public._field_payers_today('${P.roles.fields[0]}','${JONES}')`, `SELECT public._make_job_splits_whole('${P.roles.job}',NULL)`, `SELECT public._settle_saved_job_payers('${P.roles.job}','[]')`];
   const asRole = (role, uid, sql) => runSql(`BEGIN; ${uid ? H.claims(uid) : ''} SET LOCAL ROLE ${role}; ${sql}; ROLLBACK;`).stderr;
   const denied = [['authenticated', ADMIN], ['authenticated', REP], ['service_role', null]].flatMap(([role, uid]) => TRIES.map((sql) => asRole(role, uid, sql))).concat(TRIES.map((sql) => attemptAnon(sql).stderr)).map((e) => (/permission denied/.test(e) ? 'denied' : `NOT DENIED ${e.slice(0, 80)}`));
   same('W1', 'Crew, a rep without the Jobs page, nobody signed in and the service key can not pick; nobody reaches the table or the private functions', 'INSUFFICIENT_ROLE PAGE_ACCESS_DENIED denied denied none | denied x32',
     `${pick(P.roles, JONES, { by: APP })} ${pick(P.roles, JONES, { by: DENIED_REP })} ${/permission denied/.test(attemptAnon(`SELECT ${pickExpr(P.roles, JONES)}`).stderr) ? 'denied' : 'NOT DENIED'} ${/permission denied/.test(asRole('service_role', null, `SELECT ${pickExpr(P.roles, JONES)}`)) ? 'denied' : 'NOT DENIED'} ${shares(P.roles)} | ${[...new Set(denied)].join(', ')} x${denied.length}`);
+
+  const feedLine = (kind) => { const e = asRole('authenticated', ADMIN, `INSERT INTO public.activity_feed(event_type,description,performed_by,related_entity_type,related_entity_id) VALUES ('${kind}','Job X: West picked as the farm that pays for North','${ADMIN}','job','${P.roles.job}')`); return /row-level security/.test(e) ? 'refused' : /ERROR/.test(e) ? e.slice(0, 120) : 'written'; };
+  same('W2', 'Nobody signed in can write the feed line of a pick by themselves, however it is spelled; other lines are written as before, and those that were reserved still are', 'refused refused written refused', ['job_payer_picked', 'Job-Payer Picked', 'job_note_added', 'job_invoiced'].map(feedLine).join(' '));
 
   // --- At the same moment ---------------------------------------------------------------------------------------------------------
   const into = (expression) => `SELECT ${expression} INTO r;`; const invoicing = (J) => into(`public.transfer_job_to_invoice('${J.job}'::uuid,'${ADMIN}'::uuid,'bill-${nid()}')`);
@@ -225,10 +248,10 @@ async function cases(x) {
   pick(P.undo, JONES);
   const REVERSE_SQL = lf(smokeFile('owner-lock-gaps-reverse.sql')); const undo = () => errorOf(runSql(REVERSE_SQL)); const LEDGER = 'supabase_migrations.schema_migrations';
   psql(`INSERT INTO ${LEDGER}(version,name) VALUES ('20990101000000','20990101000000_later');`); const waits = undo(); psql(`DELETE FROM ${LEDGER} WHERE version='20990101000000';`);
-  psql('GRANT EXECUTE ON FUNCTION public._make_job_splits_whole(uuid) TO authenticated;'); const changed = undo(); psql('REVOKE EXECUTE ON FUNCTION public._make_job_splits_whole(uuid) FROM authenticated;');
+  psql('GRANT EXECUTE ON FUNCTION public._make_job_splits_whole(uuid,uuid[]) TO authenticated;'); const changed = undo(); psql('REVOKE EXECUTE ON FUNCTION public._make_job_splits_whole(uuid,uuid[]) FROM authenticated;');
   const dataUndo = data(); const undone = undo();
   same('U1', 'The undo waits for a later migration, refuses a changed function, then puts every function back, drops the table and changes no other row; it does not run twice',
-    'later migrations are applied: 20990101000000_later | not as 20270510110000 wrote it: public._make_job_splits_whole(uuid) | applied | same same gone | 20270510110000 is not in the ledger',
+    'later migrations are applied: 20990101000000_later | not as 20270510110000 wrote it: public._make_job_splits_whole(uuid,uuid[]) | applied | same same gone | 20270510110000 is not in the ledger',
     `${waits.split('. ')[0]} | ${changed.split('. ')[0]} | ${undone} | ${state() === stateBefore ? 'same' : 'CHANGED'} ${data() === dataUndo ? 'same' : 'ROWS CHANGED'} ${val("SELECT COALESCE(to_regclass('public.job_payer_picks')::text,'gone');")} | ${undo().split(',')[0]}`);
   same('U2', 'After the undo: a farm that was picked is billed, a lock taken from a bill stays, and jobs save and start', 'Jones 20000 | Jones | in_progress Jones 100', `${bill(P.undo)} | ${lock(stillBilled)} | ${(() => { const J = quoted('ordinary', [field(JONES)]); pageSave(J); start(J); return `${status(J)} ${shares(J)}`; })()}`);
   same('U3', 'It applies again', 'applied same', `${applyText(MINE_SQL)} ${state() === stateAfter ? 'same' : 'CHANGED'}`);

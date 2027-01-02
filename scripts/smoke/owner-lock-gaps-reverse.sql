@@ -1,7 +1,7 @@
 -- Undo of 20270510110000_owner_lock_gaps.sql. One transaction. Newest first: it refuses while any later migration is in the ledger.
 -- The job page that came with it goes back first.
 --
--- Puts back the three function bodies of before and takes away the five new functions and the table job_payer_picks.
+-- Puts back the three function bodies of before and takes away the five new functions, the table job_payer_picks and the reserved feed line.
 -- Splits made a whole 100%, locks taken from a tank job's first bill and farms picked on completed jobs stay: they are who those jobs bill.
 -- Who picked a farm by hand is then only in the activity feed. Takes its own row out of the migration ledger.
 -- caller-analysis: save_job :: same name, arguments and grants
@@ -27,12 +27,12 @@ BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
     FROM (VALUES
       ('public._field_payers_today(uuid,uuid)', '37f63ce087a9fc666ba7edcf44629ccd', 'postgres=X/postgres'),
-      ('public._make_job_splits_whole(uuid)', '3cb06e6a3b158043b844ecfd615b290a', 'postgres=X/postgres'),
+      ('public._make_job_splits_whole(uuid,uuid[])', '7523b7b742dd4d3081ebf014a44a3792', 'postgres=X/postgres'),
       ('public._job_payer_is_picked(uuid,uuid)', '342d529c653ee75868b0deb6ca88291b', 'postgres=X/postgres'),
-      ('public._settle_saved_job_payers(uuid,jsonb)', 'cab1233bea741054dad883b4c9dd5f37', 'postgres=X/postgres'),
-      ('public.pick_completed_job_payer(uuid,uuid,uuid,text)', '704f7512233ee9be2795175b03561848', 'authenticated=X/postgres postgres=X/postgres'),
+      ('public._settle_saved_job_payers(uuid,jsonb)', '61777b38b9be6d10a10db0c8fcdf0252', 'postgres=X/postgres'),
+      ('public.pick_completed_job_payer(uuid,uuid,uuid,text)', 'fead852e79096d6e8bb432b1262151ec', 'authenticated=X/postgres postgres=X/postgres'),
       ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', 'cd845283f6d370dd09c63d228bd64478', 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres'),
-      ('public._lock_job_field_owners()', 'e70b29b381ad650540a8fc9d577bbfef', 'postgres=X/postgres'),
+      ('public._lock_job_field_owners()', '47afbe396f2335bf7674486df279f35a', 'postgres=X/postgres'),
       ('public.get_job_page_payers(uuid)', '2ffcd0d4812ecbc422084ef4520a3f98', 'authenticated=X/postgres postgres=X/postgres')
     ) AS pin(sig, body_md5, grants)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
@@ -40,6 +40,15 @@ BEGIN
       OR (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) IS DISTINCT FROM pin.grants;
   IF v_names IS NOT NULL THEN
     RAISE EXCEPTION 'OWNER_GAPS_REVERSE: not as 20270510110000 wrote it: %. Find out what changed it first.', v_names;
+  END IF;
+  IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || COALESCE(pg_get_expr(polwithcheck, polrelid), 'no check'), ';') FROM pg_policy
+       WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a','*'))
+     IS DISTINCT FROM 'activity_insert a {authenticated} ((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) '
+       || 'AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) '
+       || 'AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])) '
+       || 'AND (regexp_replace(lower(event_type), ''[^a-z]''::text, ''''::text, ''g''::text) <> ALL (ARRAY[''fieldappsplitdraftcancelled''::text, ''fieldbillingstartdateset''::text, ''jobinvoicessentback''::text, ''jobinvoiced''::text, ''jobpayerpicked''::text])))'
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.activity_feed'::regclass) THEN
+    RAISE EXCEPTION 'OWNER_GAPS_REVERSE: the activity feed''s insert rule is not the one 20270510110000 wrote. Find out what changed it first.';
   END IF;
 END
 $reverse_preflight$;
@@ -341,15 +350,52 @@ BEGIN
       FROM public.jobs j WHERE j.id = p_job_id AND j.deleted_at IS NULL);
 END;
 $function$;
+COMMENT ON FUNCTION public.get_job_page_payers(uuid) IS
+  'The locked owner of each field of a started job, also one off the plan now, and on a tank job every farm that pays for what was sprayed there; nothing before the start or once cancelled. NULL for a deleted job. Read only. Active admin or sales rep.';
 REVOKE ALL ON FUNCTION public.get_job_page_payers(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_job_page_payers(uuid) TO authenticated;
 
 DROP FUNCTION public.pick_completed_job_payer(uuid, uuid, uuid, text);
 DROP FUNCTION public._settle_saved_job_payers(uuid, jsonb);
-DROP FUNCTION public._make_job_splits_whole(uuid);
+DROP FUNCTION public._make_job_splits_whole(uuid, uuid[]);
 DROP FUNCTION public._field_payers_today(uuid, uuid);
 DROP FUNCTION public._job_payer_is_picked(uuid, uuid);
 DROP TABLE public.job_payer_picks;
+
+ALTER POLICY activity_insert ON public.activity_feed
+  WITH CHECK (performed_by = (SELECT auth.uid()) AND event_type NOT LIKE 'auth\_password\_reset%'
+              AND event_type <> 'duplicate_check_recorded_anyway'
+              AND NOT public._activity_is_billing(event_type, related_entity_type)
+              AND event_type NOT LIKE 'po\_%'
+              AND event_type NOT IN ('job_assigned', 'job_location_dispatched', 'job_location_undispatched')
+              AND regexp_replace(lower(event_type), '[^a-z]', '', 'g') NOT IN ('fieldappsplitdraftcancelled', 'fieldbillingstartdateset', 'jobinvoicessentback', 'jobinvoiced'));
+
+DO $reverse_postflight$
+DECLARE v_names text;
+BEGIN
+  SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_names
+    FROM (VALUES
+      ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', '450c7d6c96812501ebc8a3cbd48e65b3', 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres'),
+      ('public._lock_job_field_owners()', 'd992406f711a83b8c380461fed6c0cf1', 'postgres=X/postgres'),
+      ('public.get_job_page_payers(uuid)', '074ec6456495fc840d0139e19cb80a4b', 'authenticated=X/postgres postgres=X/postgres')
+    ) AS pin(sig, body_md5, grants)
+    LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
+   WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5
+      OR (SELECT string_agg(a::text, ' ' ORDER BY a::text COLLATE "C") FROM unnest(p.proacl) a) IS DISTINCT FROM pin.grants;
+  IF v_names IS NOT NULL THEN
+    RAISE EXCEPTION 'OWNER_GAPS_REVERSE: not put back: %', v_names;
+  END IF;
+  IF (SELECT string_agg(polname || ' ' || polcmd::text || ' ' || polroles::regrole[]::text || ' ' || COALESCE(pg_get_expr(polwithcheck, polrelid), 'no check'), ';') FROM pg_policy
+       WHERE polrelid = 'public.activity_feed'::regclass AND polcmd IN ('a','*'))
+     IS DISTINCT FROM 'activity_insert a {authenticated} ((performed_by = ( SELECT auth.uid() AS uid)) AND (event_type !~~ ''auth\_password\_reset%''::text) '
+       || 'AND (event_type <> ''duplicate_check_recorded_anyway''::text) AND (NOT _activity_is_billing(event_type, related_entity_type)) AND (event_type !~~ ''po\_%''::text) '
+       || 'AND (event_type <> ALL (ARRAY[''job_assigned''::text, ''job_location_dispatched''::text, ''job_location_undispatched''::text])) '
+       || 'AND (regexp_replace(lower(event_type), ''[^a-z]''::text, ''''::text, ''g''::text) <> ALL (ARRAY[''fieldappsplitdraftcancelled''::text, ''fieldbillingstartdateset''::text, ''jobinvoicessentback''::text, ''jobinvoiced''::text])))'
+     OR NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.activity_feed'::regclass) THEN
+    RAISE EXCEPTION 'OWNER_GAPS_REVERSE: the activity feed''s insert rule was not put back';
+  END IF;
+END
+$reverse_postflight$;
 
 DELETE FROM supabase_migrations.schema_migrations WHERE version = '20270510110000' OR name = '20270510110000_owner_lock_gaps';
 NOTIFY pgrst, 'reload schema';

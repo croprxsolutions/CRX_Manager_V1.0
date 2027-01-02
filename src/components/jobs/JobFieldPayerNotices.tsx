@@ -73,8 +73,8 @@ export function FieldSharesHeader({ fieldName, shares, read, crew, canChange, pl
 
 /** Says when Field Setup's split is no longer the one on the job. The job keeps its own until the button is pressed (Field Setup is
  *  read again then) and the job is saved. */
-export function FieldSetupDiffers({ setup, shares, completed, disabled, read, onUse }: {
-  setup: FieldPayers | undefined; shares: ShareRow[]; completed: boolean; disabled: boolean; read: 'loading' | 'failed' | undefined; onUse: () => void;
+export function FieldSetupDiffers({ setup, shares, completed, pickOffered, disabled, read, onUse }: {
+  setup: FieldPayers | undefined; shares: ShareRow[]; completed: boolean; /** One farm can still be picked on this completed job. */ pickOffered: boolean; disabled: boolean; read: 'loading' | 'failed' | undefined; onUse: () => void;
 }) {
   const differs = setup && differsFromFieldSetup(shares, setup.setupSplit);
   // With no difference to show, a press still being read, or one that failed, keeps its words and its button.
@@ -82,7 +82,7 @@ export function FieldSetupDiffers({ setup, shares, completed, disabled, read, on
   const split = differs && setup.setupSplit.map((share) => `${share.name ?? 'Customer'} ${share.split_pct}%`).join(', ');
   return (
     <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded px-2 py-1">
-      <span>{split && `Field Setup now says ${split}.`}{completed && " This job is completed, so its split can't be changed here."}
+      <span>{split && `Field Setup now says ${split}.`}{completed && (pickOffered ? ' This job keeps the farm picked below.' : " This job is completed, so its split can't be changed here.")}
         {read === 'failed' && <span role="alert" className="block font-semibold">We couldn&apos;t load the field&apos;s split. Nothing was changed. Try again.</span>}
       </span>
       {!completed && <Button size="sm" variant="secondary" disabled={disabled} loading={read === 'loading'} onClick={onUse}>Use the field&apos;s split</Button>}

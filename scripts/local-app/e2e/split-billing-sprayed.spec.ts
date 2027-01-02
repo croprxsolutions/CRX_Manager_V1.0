@@ -25,8 +25,8 @@ function seedRep() {
     FROM auth.users WHERE id = ${ADMIN};`);
   return email;
 }
-/** Two farms with a 40-acre field each, both planned in full, 10 gallons planned. The admin's completion files `smith` and `jones` acres. */
-function seedJob(tag: string, smith: number, jones: number) {
+/** Two farms with a 40-acre field each, both planned in full, 10 gallons planned, `theirs` more of them supplied by the customer. The admin's completion files `smith` and `jones` acres. */
+function seedJob(tag: string, smith: number, jones: number, { ours = 10, theirs = 0 } = {}) {
   const [job, c1, c2, f1, f2, product] = Array.from({ length: 6 }, () => randomUUID());
   localSql(`BEGIN;
     SELECT set_config('request.jwt.claims', json_build_object('sub', ${ADMIN}, 'role', 'authenticated')::text, true);
@@ -39,7 +39,8 @@ function seedJob(tag: string, smith: number, jones: number) {
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, total_acres, stock_path, created_by)
       VALUES ('${job}', 'JOB-${tag}', '${c1}', (now() AT TIME ZONE 'America/Chicago')::date, 'in_progress', 80, 'at_completion', ${ADMIN});
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${job}', '${f1}', 40, 0), ('${job}', '${f2}', 40, 1);
-    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied) VALUES ('${job}', '${product}', 10, 'Gal', 1500, 500, 0, false);
+    INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
+      SELECT '${job}', '${product}', x.qty, 'Gal', 1500, 500, x.n, x.n = 1 FROM (VALUES (${ours}, 0), (${theirs}, 1)) AS x(qty, n) WHERE x.qty > 0;
     SET LOCAL session_replication_role = origin;
     SELECT public.complete_job('${job}', jsonb_build_object('acres_confirmed', true, 'expected_job_updated_at', (SELECT updated_at FROM public.jobs WHERE id = '${job}'),
       'sprayed_on', (now() AT TIME ZONE 'America/Chicago')::date, 'field_acres', '[{"field_id":"${f1}","acres_applied":"${smith}"},{"field_id":"${f2}","acres_applied":"${jones}"}]'::jsonb), ${ADMIN}, 'seed-${tag}');
@@ -155,4 +156,48 @@ test('a rep leaves off the field recorded at 0 acres', async ({ page }) => {
   await leftOff(page).getByRole('button', { name: 'Save anyway' }).click();
   await expect(saved(page).first()).toBeVisible();
   expect(billed(tag)).toBe('Smith 10000');
+});
+
+/** Takes the spray fee off and puts the job's product on, in gallons. */
+async function onlyProduct(page: Page, tag: string, gallons: string) {
+  await page.getByRole('button', { name: 'Remove line' }).click();
+  await page.getByRole('button', { name: 'Chemical' }).click();
+  await page.getByRole('combobox', { name: 'Product' }).fill(`Invented Max ${tag}`);
+  await page.getByRole('option', { name: new RegExp(`Invented Max ${tag}`) }).click();
+  const unit = page.getByLabel(/^Rate unit for/);
+  await unit.selectOption((await unit.locator('option').allInnerTexts()).find((text) => /^gal/i.test(text))!);
+  await page.getByLabel('Total quantity').fill(gallons);
+}
+
+test('a product the customer supplied is listed at $0, also with a price typed', async ({ page }) => {
+  const tag = randomUUID().slice(0, 8);
+  seedJob(tag, 40, 40, { ours: 0, theirs: 10 });
+  await openSplit(page, tag, '40', '40');
+  await onlyProduct(page, tag, '10');
+  await expect(page.getByText(/^The customer supplied 10 Gal of this product for this job\. It is listed at \$0, whatever price is typed\.$/i)).toBeVisible();
+  await page.getByLabel('Override price').check();
+  await page.getByLabel(/^Unit price/).fill('22.50');
+  await shot(page, 'split-customer-supplied');
+  await save(page).click();
+  await expect(saved(page).first()).toBeVisible();
+  await expect(page.getByText(`Invented Max ${tag} (customer supplied)`)).toHaveCount(2);
+  await expect(page.getByText(/^typed, for/)).toHaveCount(0);
+  await shot(page, 'split-customer-supplied-saved');
+  expect(billed(tag)).toBe('Smith 0, Jones 0');
+});
+
+test('a product partly ours charges ours only', async ({ page }) => {
+  const tag = randomUUID().slice(0, 8);
+  seedJob(tag, 40, 40, { ours: 6, theirs: 4 });
+  await openSplit(page, tag, '40', '40');
+  await onlyProduct(page, tag, '10');
+  await expect(page.getByText('Sprayed: 6 Gal')).toBeVisible();
+  await save(page).click();
+  await expect(page.getByText(new RegExp(`Nothing was saved\\. The customer supplied 4 Gal of the Invented Max ${tag} on this job, and 6 Gal was ours\\. Enter no more than 6 Gal on this split`)).first()).toBeVisible();
+  await shot(page, 'split-partly-ours');
+  expect(billed(tag)).toBe('');
+  await page.getByLabel('Total quantity').fill('6');
+  await save(page).click();
+  await expect(saved(page).first()).toBeVisible();
+  expect(billed(tag)).toBe('Smith 4500, Jones 4500');
 });

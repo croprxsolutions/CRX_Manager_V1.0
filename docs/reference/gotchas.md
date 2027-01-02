@@ -44,7 +44,7 @@ Project-specific quirks that aren't obvious from reading the code, but have caus
 | `return_items.order_item_id` (NOT `delivery_item_id`) | Returns are linked to order lines, not delivery lines |
 | `invoice_items.extended_cents` (NOT `line_total_cents`) | Naming inconsistency from early schema |
 | A user the Auth service creates starts as an inactive, login-banned `driver` named `Pending user <id>` (since `20261022023000`) | `handle_new_user` ignores `raw_user_meta_data` role and name unless the session is `postgres`/`supabase_admin` with no `SET ROLE` in effect (direct SQL, provers' seeds). Signup and the `create-user` admin API both get the safe default; an admin sets the role with `admin_update_profile` (the `create-user` function does it in the same request, as the calling admin; Settings repeats it only when the reply says `activated: false`). Never trust signup metadata for a privilege |
-| `financial_audit_log.entity_type` is a CHECK-constrained list | The CHECK was AR-only until PR-04 (2026-05-10) and has grown since; read the current values from `.claude/schema-registry.json` → `check_constraints["financial_audit_log.entity_type"]` (same for `operation_type`). Adding a new entity type means expanding the CHECK with every existing value kept. |
+| `financial_audit_log.entity_type` is a CHECK-constrained list | The CHECK was AR-only until PR-04 (2026-05-10) and has grown since; read the current values from Dev `.claude/schema-registry.dev.json`, otherwise `.claude/schema-registry.json` → `check_constraints["financial_audit_log.entity_type"]` (same for `operation_type`). Adding a new entity type means expanding the CHECK with every existing value kept. |
 
 ---
 
@@ -142,7 +142,7 @@ Customers over credit limit no longer block quick deliveries. Per Q4 (Option C):
 
 ## Tables WITHOUT `updated_at`
 
-Setting `updated_at = now()` in an UPDATE on a table without the column will crash the RPC. The authoritative list is `.claude/schema-registry.json` → `tables_without_updated_at`, which the `sql-safety` PreToolUse hook reads; the pre-commit `scripts/validate-sql.sh` carries its own older, shorter list (as of 2026-03-16). The list below is only a sample of common ones — check the registry, not this list:
+Setting `updated_at = now()` in an UPDATE on a table without the column will crash the RPC. The authoritative list is Dev `.claude/schema-registry.dev.json`, otherwise `.claude/schema-registry.json` → `tables_without_updated_at`, which the `sql-safety` PreToolUse hook reads; the pre-commit `scripts/validate-sql.sh` carries its own older, shorter list (as of 2026-03-16). The list below is only a sample of common ones — check the registry, not this list:
 
 `payments`, `write_offs`, `delivery_items`, `order_items`, `quote_items`, `return_items`, `purchase_order_items`, `commissions`, `finance_charges`, `prepay_applications`, `cycle_counts`, `cycle_count_items`, `activity_feed`, `financial_audit_log`, `idempotency_keys`, `receiving_records`, `inventory_transactions`, `invoice_line_allocations`, `order_line_allocations`, `invoice_shares`, `order_shares`, `commission_payment_items`, `blend_ticket_products`, `blend_ticket_images`, `blend_ticket_to_order_items`, `blend_recipe_items`, `delivery_photos`, `receiving_photos`, `email_log`, `ar_reminder_tracking`, `rup_sales_records`, `vendor_payments`, `cost_history`
 

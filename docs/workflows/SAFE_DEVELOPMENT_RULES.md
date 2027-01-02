@@ -44,7 +44,7 @@ Apply `docs/reference/coding-guidelines.md` to every code change. In particular,
 | Update `src/types/index.ts` when database schema changes | Keeps TypeScript in sync with the database |
 | Use `(select auth.uid())` in RLS policies (not bare `auth.uid()`) | Performance: evaluates once per query instead of once per row |
 | Test as all 4 app roles (admin, sales_rep, driver, applicator) | Each role sees different data — bugs often hide in role-specific paths |
-| Match status values to `.claude/schema-registry.json` | Prevents frontend/RPC strings from violating live database constraints |
+| Match status values to Dev `.claude/schema-registry.dev.json`, otherwise `.claude/schema-registry.json` | Prevents frontend/RPC strings from violating the target database's constraints (Dev for Dev work, otherwise live) |
 
 ---
 

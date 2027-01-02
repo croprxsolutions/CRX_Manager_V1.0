@@ -2335,7 +2335,7 @@ export function nextSolRound(ledgerText, branchCommits, headSha) {
 // round is the real number of the run; counted is where it stands against the stop below.
 export function solRoundLine({ round, counted, prNumber }) {
   const where = Number.isInteger(prNumber) ? `PR #${prNumber}` : "this branch (no PR yet)";
-  const line = `Sol round ${round} on ${where} (counted round ${counted} unless it ends clean; counted round ${SOL_ROOT_CAUSE_ROUND} needs a root-cause step, counted round ${SOL_ROUND_HARD_STOP} needs Mason).`;
+  const line = `Sol round ${round} on ${where} (counted round ${counted} unless it ends clean; counted round ${SOL_ROOT_CAUSE_ROUND} needs a root-cause step${Number.isInteger(prNumber) ? " or Mason" : ""}, counted round ${SOL_ROUND_HARD_STOP} needs Mason).`;
   return round >= 3
     ? `${line} If the same mechanism (lock, timer, guard, rounding rule) keeps coming back, stop and ask Mason the business trade-off that would delete it (AGENTS.md, Operating Contract).`
     : line;
@@ -2445,7 +2445,7 @@ export function verifiedPreprIssue({ decisionLog, branch, today, gh, owner, name
 // A later commit on an open PR's branch gets its Sol review before it is pushed, so no PR has it as
 // its head; the gate then took the pre-PR path, which refuses whenever the branch has a PR, while the
 // dry run named the PR from an unverified `gh pr view`. For the round count, its report and the
-// round-6 stop ONLY, the branch's PR counts when ALL hold: the complete open-PR list reads cleanly;
+// hard stop ONLY, the branch's PR counts when ALL hold: the complete open-PR list reads cleanly;
 // exactly one open PR, from any repository, uses this branch name (any case); it is from this
 // repository, into this repository's `baseRef` (the Sol target without "origin/"), under exactly this
 // name; no open PR, this one included, has this commit as its head; and its published head is an
@@ -2528,7 +2528,7 @@ export function solRoundStatusLine({ round, counted = round, prNumber, decisionL
   const found = hasPr
     ? decisionLogNamesPr(decisionLog, prNumber, today)
     : Number.isInteger(preprIssue) && decisionLogIssuesForBranch(decisionLog, branch, today).includes(preprIssue);
-  return `Sol round: this would be round ${round} on ${where} and counted round ${counted} unless it ends clean (counted rounds 1-${SOL_ROOT_CAUSE_ROUND - 1} run freely; counted round ${SOL_ROOT_CAUSE_ROUND} needs --after-root-cause; ` +
+  return `Sol round: this would be round ${round} on ${where} and counted round ${counted} unless it ends clean (counted rounds 1-${SOL_ROOT_CAUSE_ROUND - 1} run freely; counted round ${SOL_ROOT_CAUSE_ROUND} needs --after-root-cause${hasPr ? " or the entry below" : ""}; ` +
     `from counted round ${SOL_ROUND_HARD_STOP} a decision-log entry dated ${today} or later must name ` +
     `${hasPr ? "this PR" : "this PR, or before it opens an open issue and this branch"}: ${found ? "found" : "none yet"}).`;
 }

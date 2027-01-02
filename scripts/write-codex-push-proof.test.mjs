@@ -2573,7 +2573,7 @@ not json
     assert.deepEqual(nextSolRound(reruns, [h1, h2, h3], h3), { round: 3, counted: 3 }, "rounds: a new head is the next round");
     assert.deepEqual(nextSolRound(reruns, [h1, h2], h2), { round: 2, counted: 2 }, "rounds: rerunning an already-reviewed head keeps its round");
     assert.deepEqual(nextSolRound("", [h1], h1), { round: 1, counted: 1 }, "rounds: the first run is round 1");
-    assert.equal(solRoundLine({ round: 2, counted: 2, prNumber: 1524 }), "Sol round 2 on PR #1524 (counted round 2 unless it ends clean; counted round 3 needs a root-cause step, counted round 4 needs Mason).", "rounds: plain line");
+    assert.equal(solRoundLine({ round: 2, counted: 2, prNumber: 1524 }), "Sol round 2 on PR #1524 (counted round 2 unless it ends clean; counted round 3 needs a root-cause step or Mason, counted round 4 needs Mason).", "rounds: plain line");
     assert.match(solRoundLine({ round: 3, counted: 1, prNumber: null }), /^Sol round 3 on this branch \(no PR yet\) \(counted round 1 .*ask Mason the business trade-off/, "rounds: the third real round points at the stop rule, clean rounds or not");
     // A round that ended clean does not count; every other ending does (Mason, 2027-01-01).
     {
@@ -2859,9 +2859,9 @@ not json
       assert.equal(Number(status.match(/would be round (\d+) on PR #1916/)?.[1]), round, "round line: prints the round the stop uses");
       assert.equal(Number(gate.message.match(/Sol round (\d+) on PR #1916/)?.[1]), round, "round line: the stop names the same round");
       assert.equal(round, 6, "round line: pre-PR runs count");
-      assert.match(status, /counted rounds 1-2 run freely; counted round 3 needs --after-root-cause; from counted round 4 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
+      assert.match(status, /counted rounds 1-2 run freely; counted round 3 needs --after-root-cause or the entry below; from counted round 4 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
       assert.match(solRoundStatusLine({ round, prNumber: 1916, decisionLog: logWith("2026-11-09 — X", "**Decision (Mason):** #1916"), today }), /: found\)\.$/, "round line: says when the unlock is present");
-      assert.match(solRoundStatusLine({ round: 1, prNumber: null, decisionLog: "", today }), /round 1 on this branch \(no PR yet\)/, "round line: no PR yet");
+      assert.match(solRoundStatusLine({ round: 1, prNumber: null, decisionLog: "", today }), /round 1 on this branch \(no PR yet\).*counted round 3 needs --after-root-cause; from/, "round line: no PR yet, so no entry unlocks counted round 3");
     }
     // Future-dated decision-log entries refuse before Sol (Mason, 2026-11-17; #1549, #1808, #1916).
     {

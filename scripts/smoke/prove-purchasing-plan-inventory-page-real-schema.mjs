@@ -20,6 +20,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { buildContainer, removeContainer, seedUsers, id, USERS, ROOT, NAME, docker, psql, scalar, claims } from './undo-paths/harness.mjs';
+import { earlierChain } from './earlier-chain.mjs';
 
 const CANDIDATE = '20270228210000_purchasing_plan_requires_inventory_page.sql';
 const lf = (file) => readFileSync(file, 'utf8').replaceAll('\r\n', '\n');
@@ -58,7 +59,7 @@ function refused(sql, pattern, uid, who) {
 }
 const CHAINS = ['smoke-purchasing-plan.sql', 'smoke-purchasing-plan-reservations.sql', 'smoke-booking-planning-fields.sql', 'smoke-page-access-locks-reports.sql'];
 function chain(file) {
-  const r = run(lf(path.join(ROOT, 'scripts', 'smoke', file)), ONE_TX);
+  const r = run(earlierChain(file), ONE_TX); // #4500: today's chains need a later schema
   return (r.output.split(/\r?\n/).find((l) => /ERROR:/.test(l)) ?? `(no error, status ${r.status})`).replace(/^.*?ERROR:\s*/, '');
 }
 

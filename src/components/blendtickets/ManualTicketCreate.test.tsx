@@ -438,7 +438,7 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     expect(rateUnit).toHaveValue('oz');
   });
 
-  it('pre-selects the catalog rate unit when applying a recipe', async () => {
+  it('leaves the rate unit blank when applying a recipe and refuses the save until it is picked', async () => {
     mocks.from.mockImplementation((table: string) => chainable(
       table === 'products'
         ? { data: TEST_PRODUCTS, error: null }
@@ -473,9 +473,61 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     const recipeSelect = await screen.findByDisplayValue('-- Choose a recipe --');
     fireEvent.change(recipeSelect, { target: { value: 'recipe-1' } });
 
-    expect(await screen.findByRole('combobox', {
-      name: 'Rate unit per acre for Roundup PowerMax',
-    })).toHaveValue('oz');
+    const rateUnit = await screen.findByRole('combobox', { name: 'Rate unit per acre for Roundup PowerMax' });
+    expect(rateUnit).toHaveValue('');
+    expect(screen.getByDisplayValue('4')).toBeInTheDocument();
+    // The quantity check is not given the product's usual unit: no rate to compare until a unit is picked.
+    const { validateBlendMath } = await import('../../lib/blendMathValidator');
+    await waitFor(() => expect(vi.mocked(validateBlendMath).mock.lastCall?.[1]).toEqual([
+      expect.objectContaining({ quantity: 2, unit: 'Gal', rate_per_acre: null, rate_per_acre_unit: null }),
+    ]));
+
+    await chooseSearchOption('Select Customer', 'Smith Farm');
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    expect(await screen.findByText(/Pick the rate unit \(per acre\) for: Roundup PowerMax\./)).toBeInTheDocument();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    fireEvent.change(rateUnit, { target: { value: 'Gal' } });
+    await waitFor(() => expect(vi.mocked(validateBlendMath).mock.lastCall?.[1]).toEqual([
+      expect.objectContaining({ rate_per_acre: 4, rate_per_acre_unit: 'Gal' }),
+    ]));
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+    expect(mocks.rpc).toHaveBeenCalledWith('create_blend_ticket', expect.objectContaining({
+      p_products: [expect.objectContaining({ product_id: 'p1', rate_per_acre: 4, rate_per_acre_unit: 'Gal' })],
+    }));
+  });
+
+  it('asks for the rate unit on a hand-typed line with a rate, and not on a line without one', async () => {
+    render(<ManualTicketCreate {...defaultProps} />);
+    fireEvent.click(screen.getByRole('button', { name: /add product/i }));
+    await chooseSearchOption('Select Product', 'Roundup PowerMax');
+    await chooseSearchOption('Select Customer', 'Smith Farm');
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Quantity unit for Roundup PowerMax' }), { target: { value: 'Gal' } });
+
+    fireEvent.change(screen.getByLabelText('Rate/Acre'), { target: { value: '2' } });
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    expect(await screen.findByText(/Pick the rate unit \(per acre\) for: Roundup PowerMax\./)).toBeInTheDocument();
+    expect(mocks.rpc).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText('Rate/Acre'), { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
+  });
+
+  it('asks for the rate unit again when the product on a line is changed', async () => {
+    render(<ManualTicketCreate {...defaultProps} />);
+    fireEvent.click(screen.getByRole('button', { name: /add product/i }));
+    fireEvent.change(await screen.findByRole('combobox', { name: 'Rate unit per acre for product' }), { target: { value: 'oz' } });
+    const productInput = await chooseSearchOption('Select Product', 'Roundup PowerMax');
+    expect(screen.getByRole('combobox', { name: 'Rate unit per acre for Roundup PowerMax' })).toHaveValue('oz');
+
+    fireEvent.click(productInput);
+    fireEvent.change(productInput, { target: { value: 'Atraz' } });
+    const option = await screen.findByRole('option', { name: /Atrazine 4L/i });
+    fireEvent.mouseDown(option);
+    fireEvent.click(option);
+    expect(await screen.findByRole('combobox', { name: 'Rate unit per acre for Atrazine 4L' })).toHaveValue('');
   });
 
   // Switching the unit fields from free text to a picker made a failed unit load
@@ -530,7 +582,10 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     expect(mocks.rpc).not.toHaveBeenCalled();
   });
 
-  it('a failed catalog read still lets a recovered uncertain attempt retry its frozen payload', async () => {
+  it.each([
+    ['a failed catalog read', 'products', 'oz'],
+    ['a failed unit list and a blank rate unit', 'unit_conversions', null],
+  ])('%s still lets a recovered uncertain attempt retry its frozen payload', async (_case, failedTable, rateUnit) => {
     const persistedAttempt = {
       version: 1,
       userId: 'user-1',
@@ -561,7 +616,7 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
         quantity: 2,
         unit: 'Gal',
         rate_per_acre: 4,
-        rate_per_acre_unit: 'oz',
+        rate_per_acre_unit: rateUnit,
         lot_number: null,
         sequence_order: 1,
       }],
@@ -571,17 +626,23 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
       JSON.stringify(persistedAttempt),
     );
     mocks.from.mockImplementation((table: string) => chainable(
-      table === 'products'
-        ? { data: null, error: { message: 'catalog read failed' } }
-        : table === 'unit_conversions'
-          ? { data: TEST_UNIT_CONVERSIONS, error: null }
-          : { data: [], error: null },
+      table === failedTable
+        ? { data: null, error: { message: 'read failed' } }
+        : table === 'products'
+          ? { data: TEST_PRODUCTS, error: null }
+          : table === 'unit_conversions'
+            ? { data: TEST_UNIT_CONVERSIONS, error: null }
+            : { data: [], error: null },
     ));
 
     render(<ManualTicketCreate {...defaultProps} />);
     expect(await screen.findByText(/previous manual ticket save may have completed/i)).toBeInTheDocument();
-    expect(await screen.findByText('Failed to load Products. Close this window and open it again to retry.'))
-      .toBeInTheDocument();
+    if (failedTable === 'products') {
+      expect(await screen.findByText('Failed to load Products. Close this window and open it again to retry.')).toBeInTheDocument();
+    } else {
+      await waitFor(() => expect(mocks.captureException).toHaveBeenCalled());
+      expect(screen.getByText(/previous manual ticket save may have completed/i)).toBeInTheDocument();
+    }
 
     const retry = screen.getByRole('button', { name: /retry same ticket/i });
     expect(retry).toBeEnabled();

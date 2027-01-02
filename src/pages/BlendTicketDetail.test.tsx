@@ -213,7 +213,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
       serviceReads += 1;
       return buildChain(serviceReads === 1
         ? { data: null, error: { message: 'service read failed' } }
-        : { data: [{ id: 'svc-1', name: 'Ground application', vehicle_id: null }], error: null });
+        : { data: [{ id: 'svc-1', name: 'Ground application', vehicle_id: null, is_active: true }], error: null });
     });
     renderTicket();
 
@@ -364,6 +364,25 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     await waitFor(() => expect(screen.queryByDisplayValue(/Product ID: p-cat/)).toBeNull());
     expect(screen.getByRole('button', { name: 'Add Product' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+  });
+
+  it('names a switched-off service saved on the ticket and offers no other switched-off one', async () => {
+    const defaults = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => (table === 'application_services'
+      ? buildChain({ data: [
+          { id: 'svc-1', name: 'Ground application', vehicle_id: null, is_active: false },
+          { id: 'svc-2', name: 'Aerial application', vehicle_id: null, is_active: true },
+          { id: 'svc-3', name: 'Old service', vehicle_id: null, is_active: false },
+        ], error: null })
+      : defaults(table)));
+    renderTicket();
+
+    const service = await screen.findByRole('combobox', { name: 'Application Service' }) as HTMLSelectElement;
+    await waitFor(() => expect(service).toBeEnabled());
+    expect(service).toHaveValue('svc-1');
+    expect(Array.from(service.options, (option) => option.textContent)).toEqual([
+      expect.stringMatching(/none/i), 'Ground application (switched off)', 'Aerial application',
+    ]);
   });
 
   it('queries the application_services table on load (Phase 1 picker source)', async () => {

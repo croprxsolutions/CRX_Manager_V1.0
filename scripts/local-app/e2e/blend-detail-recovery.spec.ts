@@ -61,7 +61,7 @@ test('Blend Ticket keeps its saved service while service options are unavailable
     let unavailable = true;
     await page.route(/\/rest\/v1\/application_services\?/, (route) => {
       const columns = new URL(route.request().url()).searchParams.get('select');
-      if (!unavailable || columns !== 'id,name,vehicle_id' || route.request().method() !== 'GET') return route.continue();
+      if (!unavailable || columns !== 'id,name,vehicle_id,is_active' || route.request().method() !== 'GET') return route.continue();
       return route.fulfill({
         status: 400, headers: { 'access-control-allow-origin': '*' },
         json: { code: 'P0001', message: 'Invented unavailable service read' },

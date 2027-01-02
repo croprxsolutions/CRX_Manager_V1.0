@@ -60,7 +60,7 @@ One migration PR into `Dev`, no screen PR. Sol-list (database + money). No live 
 ## Out of scope (follow-ups, not decisions for this PR)
 
 - A job page that was open before an admin switched the service off can still fill it in or offer it on a new job. The page reads the services once, when it opens, for the picker as well. The job then bills the service it shows, which is the rule above. The other way round, a default switched on again after the page opened is not filled in: the page shows "No service fee" before the save, the picker does not list the service either until the page is reloaded, and nothing on a saved job or invoice changes.
-- Blend-ticket invoices also drop the fee for an inactive service (`20270409200000_blend_invoice_below_cost_lines_approvable.sql:404-407`) — chemical billing, Taha's lane until 12-15.
+- Blend-ticket invoices also drop the fee for an inactive service (`20270409200000_blend_invoice_below_cost_lines_approvable.sql:404-407`) — chemical billing, Taha's lane until 12-15. Closed by `2027-01-02-blend-ticket-fee-and-rate-unit-CONTRACT.md`.
 - Field-application invoice saves refuse loudly with "Application service not found or inactive" (`20270224130000…:306-311`): not silent, so not this bug.
 
 ## Open business decisions

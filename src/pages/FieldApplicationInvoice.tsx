@@ -98,6 +98,7 @@ import { INVOICE_COLUMNS, INVOICE_ITEM_COLUMNS, INVOICE_POST_VERSION_COLUMNS, IN
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
 import { deletedShareWarning, DELETED_SHARES_CHECK_FAILED_MESSAGE } from '../lib/deletedShares';
 import { POST_LIST_CHANGED_MESSAGE } from '../lib/invoiceBatchPosting';
+import { creditPostWarning } from '../lib/creditLimitGuard';
 import {
   carryoverRowsFromRecords,
   realApplicatorName,
@@ -2598,25 +2599,32 @@ export default function FieldApplicationInvoice() {
       return;
     }
     const versions = postVersionsRef.current;
-    let warning: string | null = null;
-    if (invoiceGroupId) {
-      setPostChecking(true);
-      try {
-        warning = await deletedShareWarning([invoiceGroupId]);
-      } catch (err) {
-        Sentry.captureException(err, { tags: { context: 'deleted_share_post_check' } });
-        if (pageActiveRef.current) toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
-        return;
-      } finally {
-        setPostChecking(false);
-      }
-      if (!pageActiveRef.current) return;
-      if (postVersionsRef.current !== versions) {
-        toast('info', POST_LIST_CHANGED_MESSAGE);
+    if (!pdfSnapshot) return;
+    const warnings: (string | null)[] = [];
+    setPostChecking(true);
+    try {
+      if (invoiceGroupId) warnings.push(await deletedShareWarning([invoiceGroupId]));
+      const billed = siblings.length > 0 ? siblings.filter((s) => s.status === 'draft' || s.status === 'unposted') : [pdfSnapshot];
+      const credit = await creditPostWarning(billed
+        .map((i) => ({ customerId: i.customer_id, cents: i.total_amount_cents, payerName: i.customer_name })));
+      if (!credit.ok) {
+        if (pageActiveRef.current) toast('error', credit.message);
         return;
       }
+      warnings.push(credit.warning);
+    } catch (err) {
+      Sentry.captureException(err, { tags: { context: 'deleted_share_post_check' } });
+      if (pageActiveRef.current) toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
+      return;
+    } finally {
+      setPostChecking(false);
     }
-    setPostReviewed({ versions, warning });
+    if (!pageActiveRef.current) return;
+    if (postVersionsRef.current !== versions) {
+      toast('info', POST_LIST_CHANGED_MESSAGE);
+      return;
+    }
+    setPostReviewed({ versions, warning: warnings.filter(Boolean).join(' ') || null });
     setShowPostConfirm(true);
   };
 
@@ -4540,9 +4548,9 @@ export default function FieldApplicationInvoice() {
         onConfirm={() => { setShowPostConfirm(false); handlePost(); }}
         title={invoiceGroupId ? 'Post Invoice Group' : 'Post Invoice'}
         message={
-          invoiceGroupId
-            ? `${postReviewed.warning ? `${postReviewed.warning} ` : ''}Post all ${siblings.length || 1} invoice(s) in this split group? This commits them to the month-end batch for their invoice date. They become read-only; use Unpost to reverse.`
-            : 'Post this invoice? This commits it to the month-end batch for its invoice date and makes it read-only. Use Unpost to reverse.'
+          (postReviewed.warning ? `${postReviewed.warning} ` : '') + (invoiceGroupId
+            ? `Post all ${siblings.length || 1} invoice(s) in this split group? This commits them to the month-end batch for their invoice date. They become read-only; use Unpost to reverse.`
+            : 'Post this invoice? This commits it to the month-end batch for its invoice date and makes it read-only. Use Unpost to reverse.')
         }
         confirmLabel={postReviewed.warning ? 'Post anyway' : invoiceGroupId ? 'Post Group' : 'Post Invoice'}
         variant={postReviewed.warning ? 'warning' : 'info'}

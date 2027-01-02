@@ -105,6 +105,12 @@ describe('checkSplitGroupBeforePost', () => {
     expect(await checkSplitGroupBeforePost('grp-1')).toEqual({ ok: true, warning: null });
   });
 
+  it('tells the credit check the saved invoice is already in the customer\'s balance, so it is counted once', async () => {
+    await checkSplitGroupBeforePost('grp-1');
+    expect(H.credit).toHaveBeenCalledWith({ customerId: 'c1', newAmountCents: 5000, alreadyInExposure: true });
+    expect(H.credit).toHaveBeenCalledTimes(2);
+  });
+
   it('opens the confirm with the RUP and over-limit findings as a warning', async () => {
     H.rup.mockResolvedValueOnce(rupResult({ hasRUPProducts: true, missingLicense: true, rupProductNames: ['Atrazine'] }));
     H.credit.mockResolvedValueOnce({ status: 'ok' }).mockResolvedValueOnce({ status: 'over', message: 'over' });

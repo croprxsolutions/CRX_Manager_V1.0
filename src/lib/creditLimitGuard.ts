@@ -10,6 +10,8 @@ export interface CreditLimitParams {
   alreadyInExposure?: boolean;
   /** Names the payer in the warning when their customer record cannot be read. */
   payerName?: string;
+  /** The payer has more than one invoice in this post, so the warning says "these invoices". */
+  severalInvoices?: boolean;
 }
 
 export type CreditLimitResult =
@@ -72,7 +74,7 @@ async function customerName(customerId: string, fallback = 'This customer'): Pro
  * answers with no usable limit or exposure, is `unverified` — the old code read a failed customer
  * read as "no limit set" and passed.
  */
-export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyInExposure, payerName }: CreditLimitParams): Promise<CreditLimitResult> {
+export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyInExposure, payerName, severalInvoices }: CreditLimitParams): Promise<CreditLimitResult> {
   // An amount that is not whole cents cannot be compared to the limit, so it is never a pass.
   if (!Number.isSafeInteger(newAmountCents)) return { status: 'unverified' };
   if (!customerId || newAmountCents <= 0) return { status: 'ok' };
@@ -87,7 +89,7 @@ export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyI
       return {
         status: 'over',
         message: alreadyInExposure
-          ? `${name} is ${formatCents(overBy)} over their ${formatCents(limitCents)} credit limit, counting this invoice.`
+          ? `${name} is ${formatCents(overBy)} over their ${formatCents(limitCents)} credit limit, counting ${severalInvoices ? 'these invoices' : 'this invoice'}.`
           : `This will put ${name} ${formatCents(overBy)} over their ${formatCents(limitCents)} credit limit.`,
       };
     }
@@ -98,11 +100,57 @@ export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyI
   }
 }
 
-/** One credit check per customer for saved invoices about to post, whose balances their exposure already includes. */
-export function creditPayers(invoices: readonly { customerId: string; cents: number; payerName?: string }[]): CreditLimitParams[] {
+/** A saved invoice about to post. */
+export interface CreditInvoice {
+  customerId: string;
+  cents: number;
+  payerName?: string;
+}
+
+/**
+ * One credit check per customer for saved invoices about to post, whose balances their exposure already includes.
+ * An invoice of $0 or less is left out: the exposure counts it as nothing, so it must not cancel out another one's check.
+ * An amount that is not whole cents makes that customer's check fail instead of adding up to a clean total.
+ */
+export function creditPayers(invoices: readonly CreditInvoice[]): CreditLimitParams[] {
   const payers = new Map<string, CreditLimitParams>();
   for (const { customerId, cents, payerName } of invoices) {
-    payers.set(customerId, { customerId, newAmountCents: (payers.get(customerId)?.newAmountCents ?? 0) + cents, alreadyInExposure: true, payerName });
+    const wholeCents = Number.isSafeInteger(cents);
+    if (wholeCents && cents <= 0) continue;
+    const earlier = payers.get(customerId);
+    payers.set(customerId, {
+      customerId,
+      newAmountCents: (earlier?.newAmountCents ?? 0) + (wholeCents ? cents : NaN),
+      alreadyInExposure: true,
+      payerName: earlier?.payerName || payerName,
+      severalInvoices: earlier ? true : undefined,
+    });
   }
   return [...payers.values()];
+}
+
+// How many customers are checked at once when a long list posts.
+const CHECKS_AT_ONCE = 10;
+
+/**
+ * The credit part of the post question: every customer these saved invoices put, or leave, over their limit. Null when none
+ * is. A warning, never a gate (Mason, 2027-01-02: every screen that posts says it, and staff can post anyway). A limit that
+ * cannot be read is not a pass: show `message` and do not ask to post.
+ */
+export async function creditPostWarning(
+  invoices: readonly CreditInvoice[],
+): Promise<{ ok: true; warning: string | null } | { ok: false; message: string }> {
+  const payers = creditPayers(invoices);
+  const over: string[] = [];
+  const unread: string[] = [];
+  for (let i = 0; i < payers.length; i += CHECKS_AT_ONCE) {
+    const batch = payers.slice(i, i + CHECKS_AT_ONCE);
+    const results = await Promise.all(batch.map(evaluateCreditLimit));
+    results.forEach((r, n) => {
+      if (r.status === 'over') over.push(r.message);
+      if (r.status === 'unverified') unread.push(batch[n].payerName || 'a customer');
+    });
+    if (unread.length > 0) return { ok: false, message: `The credit limit could not be checked for ${unread.join(', ')}, so nothing was posted. Try again.` };
+  }
+  return { ok: true, warning: over.length > 0 ? over.join(' ') : null };
 }

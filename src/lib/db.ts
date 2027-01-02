@@ -261,6 +261,8 @@ export const RpcErrorCodes = {
   // screen sent no version.
   INVOICE_CHANGED_SINCE_LOADED: 'INVOICE_CHANGED_SINCE_LOADED',
   INVOICE_VERSION_REQUIRED: 'INVOICE_VERSION_REQUIRED',
+  // Posting a sale split by field (20261021155000): an invoice of the split was deleted, voided or changed.
+  SPLIT_INVOICE_GROUP_PROVENANCE_REQUIRED: 'SPLIT_INVOICE_GROUP_PROVENANCE_REQUIRED',
   // save_field_app_split_invoice / cancel_field_app_split_draft (20270509140000)
   SPLIT_DRAFT_CLOSED: 'SPLIT_DRAFT_CLOSED',
   // save_field_app_split_invoice (20270510120000): a product or the spraying charge of the source job is on no line.
@@ -643,6 +645,10 @@ export function rpcCodeDetail(err: unknown, code: RpcErrorCode): string | null {
   return null;
 }
 
+/** One payer's invoice is gone or changed, so the database will not bill the others. */
+const SPLIT_SALE_CHANGED_MESSAGE =
+  'this sale is split by field, and one of its invoices was deleted, voided or changed, so the rest cannot post. Nothing was posted.';
+
 /**
  * Plain-English reason a post_invoice / post_invoice_group call was refused by
  * one of the deliberate billing gates, or `null` if the failure was something
@@ -674,6 +680,8 @@ export function describePostInvoiceBlock(err: unknown): string | null {
   if (changed !== null) return changed || 'changed after this screen loaded it — reload, check it, then post again';
 
   if (hasRpcCode(err, RpcErrorCodes.INVOICE_VERSION_REQUIRED)) return 'this screen is out of date — reload the page, then post again';
+
+  if (hasRpcCode(err, RpcErrorCodes.SPLIT_INVOICE_GROUP_PROVENANCE_REQUIRED)) return SPLIT_SALE_CHANGED_MESSAGE;
 
   return null;
 }

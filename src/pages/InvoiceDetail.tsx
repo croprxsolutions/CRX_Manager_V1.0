@@ -23,6 +23,7 @@ import {
   type DuplicateOutcome,
 } from '../lib/paymentDuplicate';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
+import { currentInvoices, settledText } from '../lib/invoicePostStatus';
 import { isUnderOwnName } from '../lib/myRecords';
 import TankJobInvoiceNotice from '../components/invoices/TankJobInvoiceNotice';
 import { POSTING_DECIDES, readTankJobPosting } from '../components/invoices/tankJobPosting';
@@ -626,6 +627,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     }
   };
 
+  // What became of this invoice (or its split) when it is no longer a draft: already posted, voided, cancelled or deleted.
+  // Null when it can still post, or when that could not be read: the caller then shows the refusal it already has.
+  const settledNow = () => currentInvoices({ invoiceGroupId: invoice.invoice_group_id, invoiceId: id! }).then(settledText, () => null);
+
   const checkThenOpenPostConfirm = async () => {
     if (hasUnsavedChanges) {
       toast('error', UNSAVED_POST_MESSAGE);
@@ -679,7 +684,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
         const same = Object.keys(current).length === Object.keys(loaded).length
           && Object.entries(current).every(([memberId, version]) => loaded[memberId] === version);
         if (!same) {
-          toast('error', 'This split group was changed somewhere else since you opened it. It has been reloaded — check it, then post again.');
+          // Changed because it posted: an earlier press whose reply was lost, or someone else.
+          const settled = await settledNow();
+          if (activeInvoiceIdRef.current !== checkedFor) return;
+          toast(settled ? 'info' : 'error', settled ?? 'This split group was changed somewhere else since you opened it. It has been reloaded — check it, then post again.');
           fetchInvoice(id!);
           return;
         }
@@ -1836,12 +1844,16 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       // language as the batch screens: a deliberate billing gate explains what
       // to do next, anything else falls through to sanitizeError.
       const blocked = describePostInvoiceBlock(err);
-      toast('error', blocked ?? sanitizeError(err));
+      // The post may have gone through with its reply lost, now or on an earlier press: say what is true now.
+      const settled = await settledNow();
+      if (settled) toast('info', settled);
+      else toast('error', blocked ?? sanitizeError(err));
       // Saved somewhere else since this screen loaded: show the current invoice, so the next
       // Post is of what the person has actually seen.
-      if (hasRpcCode(err, RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED)) fetchInvoice(id!);
+      if (activeInvoiceIdRef.current === id && (settled || hasRpcCode(err, RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED))) fetchInvoice(id!);
+    } finally {
+      setPosting(false);
     }
-    setPosting(false);
   };
 
   // Void invoice

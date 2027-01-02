@@ -82,6 +82,8 @@ import SalesFollowUps from '../components/dashboard/SalesFollowUps';
 import { hasPageAccess } from '../lib/pagePermissions';
 import { activeInvoiceCoversDelivery, fetchActiveInvoiceCoveragePages, fetchAllReturnedDeliveryIds, fetchDeliveryBillingRemainders, unbilledRemainderLabel, type DeliveryInvoiceCoverage } from '../lib/deliveryInvoiceCoverage';
 import { requirePostVersion } from '../lib/invoicePostVersion';
+import { postTargetsKey, POST_LIST_CHANGED_MESSAGE } from '../lib/invoiceBatchPosting';
+import { creditPostWarning } from '../lib/creditLimitGuard';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -100,6 +102,7 @@ interface PostableInvoiceRow {
   invoice_date: string;
   status: string;
   total_amount_cents: number;
+  customer_id: string;
   customer_name: string;
   job_id: string | null;
   invoice_group_id: string | null;
@@ -273,6 +276,7 @@ type RawUnbilledJob = {
 };
 
 type RawPostableInvoice = {
+  customer_id: string;
   id: string;
   invoice_number: string;
   invoice_date: string;
@@ -584,6 +588,9 @@ export default function OfficeCockpit() {
   // §4 Post-all-clean state.
   const [postAllOpen, setPostAllOpen] = useState(false);
   const [posting, setPosting] = useState(false);
+  const [postChecking, setPostChecking] = useState(false);
+  // What the post question was opened for, and the credit warning it shows.
+  const [postReviewed, setPostReviewed] = useState<{ key: string; warning: string | null }>({ key: '', warning: null });
   // Idempotency keys keyed by invoice id (group keyed by 'grp:<id>') so a retry of
   // a failed item reuses the SAME key (no risk of double-posting on retry).
   const postKeysRef = useRef<Record<string, string>>({});
@@ -652,7 +659,7 @@ export default function OfficeCockpit() {
       // (b) Draft/unposted field-app invoices (§4 auto-populates these)
       supabase
         .from(INVOICES_POSTABLE)
-        .select('id, invoice_number, invoice_date, status, total_amount_cents, job_id, invoice_group_id, pricing_pending, invoice_post_version:invoice_postable_version, customer:customers(farm_name)', { count: 'exact' })
+        .select('id, invoice_number, invoice_date, status, total_amount_cents, customer_id, job_id, invoice_group_id, pricing_pending, invoice_post_version:invoice_postable_version, customer:customers(farm_name)', { count: 'exact' })
         .in('status', ['draft', 'unposted'])
         .eq('invoice_type', 'field_application')
         .is('deleted_at', null)
@@ -887,6 +894,7 @@ export default function OfficeCockpit() {
       invoice_date: r.invoice_date,
       status: r.status,
       total_amount_cents: r.total_amount_cents,
+      customer_id: r.customer_id,
       customer_name: r.customer?.farm_name ?? 'Unknown',
       job_id: r.job_id,
       invoice_group_id: r.invoice_group_id,
@@ -1115,6 +1123,18 @@ export default function OfficeCockpit() {
   const cleanInvoices = data.watchdogLoadOk ? data.postableInvoices.filter(isInvoiceClean) : [];
   const blockedInvoices = data.postableInvoices.filter((inv) => !cleanInvoices.includes(inv));
 
+  // Posting over a credit limit is a warning in the post question, not a stop (Mason, 2027-01-02).
+  const cleanKey = postTargetsKey(cleanInvoices);
+  const openPostAll = async () => {
+    setPostChecking(true);
+    const credit = await creditPostWarning(cleanInvoices
+      .map((inv) => ({ customerId: inv.customer_id, cents: inv.total_amount_cents, payerName: inv.customer_name })))
+      .finally(() => setPostChecking(false));
+    if (!credit.ok) { toast('error', credit.message); return; }
+    setPostReviewed({ key: cleanKey, warning: credit.warning });
+    setPostAllOpen(true);
+  };
+
   // Post ONLY the clean drafts. Group → post_invoice_group; single → post_invoice
   // (the canonical branch used by InvoiceDetail/FieldInvoicesUnposted). A HUMAN clicked
   // this, so posting is allowed here — but we NEVER touch a flagged/pricing-pending one.
@@ -1126,6 +1146,10 @@ export default function OfficeCockpit() {
     }
     if (cleanInvoices.length === 0) {
       toast('info', 'No clean invoices to post.');
+      return;
+    }
+    if (postReviewed.key !== cleanKey) {
+      toast('info', POST_LIST_CHANGED_MESSAGE);
       return;
     }
     await runCriticalAction({
@@ -1459,9 +1483,9 @@ export default function OfficeCockpit() {
               <Button
                 size="sm"
                 variant="primary"
-                onClick={() => setPostAllOpen(true)}
-                disabled={cleanInvoices.length === 0 || posting}
-                loading={posting}
+                onClick={() => void openPostAll()}
+                disabled={cleanInvoices.length === 0 || posting || postChecking}
+                loading={posting || postChecking}
                 className="flex items-center gap-1"
               >
                 <FileCheck className="w-3.5 h-3.5" />
@@ -2092,6 +2116,10 @@ export default function OfficeCockpit() {
             this is the human step in billing.
           </p>
 
+          {postReviewed.warning && (
+            <p className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-nav-dark">{postReviewed.warning}</p>
+          )}
+
           {cleanInvoices.length > 0 && (
             <div className="rounded-lg border border-gray-100 divide-y divide-gray-100 max-h-48 overflow-y-auto">
               {cleanInvoices.map((inv) => (
@@ -2132,7 +2160,7 @@ export default function OfficeCockpit() {
               onClick={() => { void runPostAllClean(); }}
               disabled={cleanInvoices.length === 0}
             >
-              Post {cleanInvoices.length} invoice(s)
+              Post {cleanInvoices.length} invoice(s){postReviewed.warning ? ' anyway' : ''}
             </Button>
           </div>
         </div>

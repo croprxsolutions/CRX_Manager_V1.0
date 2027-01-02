@@ -2358,6 +2358,33 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
     await waitFor(() => expect(invoiceReads).toBeGreaterThan(readsBefore));
   });
 
+  for (const [now, said] of [
+    ['posted', 'Already posted: INV-0200.'],
+    ['cancelled', 'INV-0200 was cancelled, so it was not posted.'],
+  ]) {
+    it(`says what is true now when a post is refused or its reply is lost and the invoice is ${now}`, async () => {
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice'
+        ? { throwOnError: () => Promise.reject(new TypeError('Failed to fetch')) } : Promise.resolve({ data: null, error: null })));
+      await openLoaded();
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => Promise.resolve({ data: [{ id: 'inv-123', invoice_number: 'INV-0200', status: now, deleted_at: null }], error: null }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+      const readsBefore = invoiceReads;
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post Invoice' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', said));
+      expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+      await waitFor(() => expect(invoiceReads).toBeGreaterThan(readsBefore));
+    });
+  }
+
   // To-Do 10.5 follow-up: a RUP check that could not read its data used to fall through to
   // the plain confirm, so a restricted-use sale could be posted with no license check at all.
   const RUP_FAILURES: Record<string, () => Record<string, unknown>> = {

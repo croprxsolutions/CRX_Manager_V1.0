@@ -55,9 +55,11 @@ import { downloadPickListPdf } from '../lib/orderPickListPdf';
 import { loadManufacturerByProduct, loadPrintManufacturer, PRINT_SETTING_READ_FAILED, PRINT_SETTING_READ_FAILED_DIALOG } from '../lib/orderPrintOptions';
 import PrintOrderDialog from '../components/orders/PrintOrderDialog';
 import { liveOrderStatus, pickListStock, sumNeedByProduct } from '../lib/inventoryShortage';
-import { buildInvoicePostTargets, postTargetsKey, POST_LIST_CHANGED_MESSAGE, splitGroupIds } from '../lib/invoiceBatchPosting';
+import { buildInvoicePostTargets, draftsToPost, postTargetsKey, POST_LIST_CHANGED_MESSAGE, splitGroupIds } from '../lib/invoiceBatchPosting';
 import { deletedShareWarning, DELETED_SHARES_CHECK_FAILED_MESSAGE } from '../lib/deletedShares';
 import { postInvoiceTarget } from '../lib/invoicePostVersion';
+import { creditPostWarning } from '../lib/creditLimitGuard';
+import { currentInvoices, settledInvoices } from '../lib/invoicePostStatus';
 import type { OrderSummaryData } from '../lib/orderSummaryPdf';
 import type { PickListData } from '../lib/orderPickListPdf';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
@@ -1286,11 +1288,17 @@ export default function OrderDetail() {
   const checkBeforePostAll = async (): Promise<string | null | false> => {
     const forOrderId = activeOrderIdRef.current;
     try {
-      const warning = await deletedShareWarning(splitGroupIds(drafts));
+      const deleted = await deletedShareWarning(splitGroupIds(drafts));
+      const credit = await creditPostWarning(draftsToPost(drafts, invoices)
+        .map((i) => ({ customerId: i.customer_id, cents: i.total_amount_cents, payerName: custNames[i.customer_id] })));
       // The page moved to another sale: this answer is not about that one.
       if (activeOrderIdRef.current !== forOrderId) return false;
+      if (!credit.ok) {
+        toast('error', credit.message);
+        return false;
+      }
       reviewedDraftsRef.current = draftsKey;
-      return warning;
+      return [deleted, credit.warning].filter(Boolean).join(' ') || null;
     } catch (err) {
       Sentry.captureException(err, { tags: { source: 'read', action: 'deleted_share_post_check' } });
       if (activeOrderIdRef.current === forOrderId) toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
@@ -1310,24 +1318,20 @@ export default function OrderDetail() {
     setPostingAll(true);
     let posted = 0;
     let alreadyPosted = 0;
+    const notPosted: string[] = [];
     const errors: string[] = [];
     // Codex round-6 P2: post_invoice's status guard is NOT a silent no-op — it RAISES
     // on an already-posted invoice. So a lost response (post committed server-side, but
     // the client got a network error) would make a retry report a false failure. Guard
     // each target with a fresh status re-check: if a prior attempt already posted
-    // it, skip it (count as done) instead of raising. The idempotency cache is keyed
+    // it, skip it (count as done) instead of raising. One cancelled, voided or deleted meanwhile is named as not posted. The idempotency cache is keyed
     // to the exact standalone/group RPC boundary.
     for (const target of targets) {
       try {
-        const statusQuery = supabase.from('invoices').select('status').is('deleted_at', null);
-        const { data: currentRows, error: curErr } = target.operation === 'post_invoice_group'
-          ? await statusQuery.eq('invoice_group_id', target.invoiceGroupId!)
-          : await statusQuery.eq('id', target.invoiceId!);
-        if (curErr) throw curErr;
-        if (currentRows && currentRows.length > 0 && currentRows.every(
-          (row) => row.status !== 'draft' && row.status !== 'unposted'
-        )) {
-          alreadyPosted += target.selectedIds.length;
+        const settled = settledInvoices(await currentInvoices(target));
+        if (settled) {
+          alreadyPosted += settled.posted.length;
+          notPosted.push(...settled.notPosted);
           continue;
         }
         if (!postDraftKeysRef.current[target.key]) {
@@ -1352,9 +1356,8 @@ export default function OrderDetail() {
         }
       }
     }
-    if (alreadyPosted > 0 && posted === 0 && errors.length === 0) {
-      toast('info', `Already posted (${alreadyPosted}).`);
-    }
+    if (alreadyPosted > 0) toast('info', `Already posted (${alreadyPosted}).`);
+    for (const n of notPosted) toast('warning', n);
     if (posted > 0) toast('success', `Posted ${posted} invoice(s).`);
     if (errors.length > 0) {
       Sentry.captureException(new Error('post_all_drafts partial failure'), { level: 'warning', tags: { source: 'critical_action', action: 'post_all_drafts' }, extra: { errors } });

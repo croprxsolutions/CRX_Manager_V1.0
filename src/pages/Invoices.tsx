@@ -47,9 +47,10 @@ import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import { isCurrentSeason, openOrInSeasonFilter, otherSeasonLabels } from '../lib/invoiceSeasonWindow';
 import SeasonTag from '../components/invoices/SeasonTag';
 import { fingerprintIntentPayload, generateIdempotencyKey, getIdempotencyBindingRejection } from '../lib/idempotency';
-import { buildInvoicePostTargets, describeInvoicePostScope, postTargetsKey, POST_LIST_CHANGED_MESSAGE, splitGroupIds } from '../lib/invoiceBatchPosting';
+import { buildInvoicePostTargets, describeInvoicePostScope, draftsToPost, postTargetsKey, POST_LIST_CHANGED_MESSAGE, splitGroupIds } from '../lib/invoiceBatchPosting';
 import { deletedShareWarning, DELETED_SHARES_CHECK_FAILED_MESSAGE } from '../lib/deletedShares';
 import { postInvoiceTarget } from '../lib/invoicePostVersion';
+import { creditPostWarning } from '../lib/creditLimitGuard';
 import { applyTableSearchSort } from '../lib/tableSearchSort';
 import { listSortParam, oneOf, parseListSort, useUrlListState } from '../hooks/useUrlListState';
 import { draftQueueState } from '../lib/invoiceDraftQueue';
@@ -406,25 +407,30 @@ export default function Invoices() {
   useEffect(() => { postKeyRef.current = postKey; }, [postKey]);
   const openPostModal = async () => {
     const groupIds = splitGroupIds(selectedPostable);
-    let warning: string | null = null;
-    if (groupIds.length > 0) {
-      setPostChecking(true);
-      try {
-        warning = await deletedShareWarning(groupIds);
-      } catch (err: unknown) {
-        Sentry.captureException(err, { tags: { source: 'read', action: 'deleted_share_post_check' } });
-        toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
-        return;
-      } finally {
-        setPostChecking(false);
-      }
-      // Other invoices were picked while it was checked: the answer is not about those.
-      if (postKeyRef.current !== postKey) {
-        toast('info', POST_LIST_CHANGED_MESSAGE);
+    const warnings: (string | null)[] = [];
+    setPostChecking(true);
+    try {
+      if (groupIds.length > 0) warnings.push(await deletedShareWarning(groupIds));
+      const credit = await creditPostWarning(draftsToPost(selectedPostable, invoices)
+        .map((i) => ({ customerId: i.customer_id, cents: i.total_amount_cents, payerName: i.customer_name })));
+      if (!credit.ok) {
+        toast('error', credit.message);
         return;
       }
+      warnings.push(credit.warning);
+    } catch (err: unknown) {
+      Sentry.captureException(err, { tags: { source: 'read', action: 'deleted_share_post_check' } });
+      toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
+      return;
+    } finally {
+      setPostChecking(false);
     }
-    setPostReviewed({ key: postKey, warning });
+    // Other invoices were picked while it was checked: the answer is not about those.
+    if (postKeyRef.current !== postKey) {
+      toast('info', POST_LIST_CHANGED_MESSAGE);
+      return;
+    }
+    setPostReviewed({ key: postKey, warning: warnings.filter(Boolean).join(' ') || null });
     setShowPostModal(true);
   };
 

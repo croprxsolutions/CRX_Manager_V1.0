@@ -20,6 +20,8 @@ vi.mock('../../lib/db', async (importOriginal) => ({
     from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table),
     rpc: mockRpc,
   },
+  // The credit check before the post question: no customer here has a limit.
+  supabaseUntyped: { rpc: async () => ({ data: { credit_limit_cents: null, exposure_cents: 0 }, error: null }) },
 }));
 vi.mock('../../lib/emailService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../lib/emailService')>(),

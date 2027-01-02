@@ -865,8 +865,8 @@ export interface Quote {
   pdf_template_id: string | null;
   pdf_columns_override: Record<string, unknown> | null;
   customer?: Customer;
-  /** Included by lists and quick search to label a sent quote. */
-  quote_sections?: Pick<QuoteSection, 'confidence'>[];
+  /** Included by lists and quick search to label a sent quote (with each line's own level, T1.1). */
+  quote_sections?: (Pick<QuoteSection, 'confidence'> & { quote_items?: Pick<QuoteItem, 'confidence'>[] })[];
 }
 
 export interface QuoteSection {
@@ -889,6 +889,8 @@ export interface QuoteSection {
 export type BookingTiming = 'pre_plant' | 'in_season' | 'late_summer';
 /** NULL = Just quoting (counts nothing). Firm buys and holds once sent; Maybe is a planning total only. */
 export type BookingConfidence = 'firm' | 'maybe';
+/** A quote line's own level (quote_items.confidence): 'none' = Just quoting inside a Firm or Maybe section. */
+export type QuoteLineLevel = BookingConfidence | 'none';
 
 /** The last price charged to a customer for one product (get_last_charged_prices, To-Do 0.3). */
 export interface LastChargedPrice {
@@ -932,6 +934,8 @@ export interface QuoteItem {
   net_margin?: number | null;
   calc_mode: string | null;
   price_unit: string | null;
+  /** This line's own booking level: null = its section's; 'none' = Just quoting. Set only by set_quote_line_levels. */
+  confidence?: QuoteLineLevel | null;
   product?: Product;
 }
 

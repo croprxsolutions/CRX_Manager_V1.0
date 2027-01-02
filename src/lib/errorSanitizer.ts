@@ -541,11 +541,15 @@ export function sanitizeError(error: unknown): string {
   }
   // B7 (20270420170000): the Send check and the rollover close name the product, section or open work and what to do.
   // KI-193 (20270427160400): so does the first-send check.
-  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST):\s*(.+)$/s.exec(message)?.[2];
+  const rollover = /^(ROLLOVER_(?:ALREADY_ROLLED|LINES_OFF_SECTION|SOURCE_CHANGED|FIRM_NEEDS_DATE|SOURCE_HAS_OPEN_WORK|CLOSE_NOT_SENT|SOURCE_NOT_OPEN|CLOSE_NOT_ROLLED|SOURCE_NOT_SENT|RESTORE_REFUSED|SEASON_REQUIRED)|QUOTE_FIRST_SEND_NOT_READY|QUOTE_EXPIRY_IN_PAST):\s*(.+)$/s.exec(message)?.[2];
   if (rollover) {
     // Product and section names are typed by users: fold line breaks and drop direction and invisible characters.
     const text = rollover.replace(/\p{Cc}+/gu, ' ').replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
-    return text.charAt(0).toUpperCase() + text.slice(1);
+    const shown = text.charAt(0).toUpperCase() + text.slice(1);
+    // T1.1 (Sol r8 MED 4): a line already on an order or a finished job can be neither moved nor matched.
+    return message.startsWith('ROLLOVER_LINES_OFF_SECTION:')
+      ? `${shown} If a line is already on an order or a finished job and cannot be changed, this booking cannot be rolled over: make next season's booking by hand.`
+      : shown;
   }
   // #2063 (20270224130000): the server names only invoices the caller may read and what to do; keep it whole.
   if (/^BLEND_TICKET_ALREADY_BILLED:/.test(message)) {

@@ -6,8 +6,8 @@ import { searchByNumberOrCustomerName } from './customerNameSearch';
 // The quick search (Ctrl+K) reads quotes itself: global_search has no quote results. The columns
 // are a fixed list without cost (quotes is a cost table), read the same way the Quotes list reads
 // them, so the database's own access rules decide which quotes come back.
-const QUOTE_SEARCH_SELECT = 'id, quote_number, status, created_at, quote_sections(confidence), customer:customers(farm_name)';
-const QUOTE_SEARCH_BY_CUSTOMER_SELECT = 'id, quote_number, status, created_at, quote_sections(confidence), customer:customers!inner(farm_name)';
+const QUOTE_SEARCH_SELECT = 'id, quote_number, status, created_at, quote_sections(confidence, quote_items(confidence)), customer:customers(farm_name)';
+const QUOTE_SEARCH_BY_CUSTOMER_SELECT = 'id, quote_number, status, created_at, quote_sections(confidence, quote_items(confidence)), customer:customers!inner(farm_name)';
 
 export interface PaletteQuoteResult extends Pick<Quote, 'quote_sections'> {
   id: string;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { quoteDisplayStatus, quoteStatusLabel, quoteBadgeVariant } from './quoteStatusLabel';
+import { effectiveLineLevel, quoteDisplayStatus, quoteStatusLabel, quoteBadgeVariant } from './quoteStatusLabel';
 
 describe('quoteStatusLabel', () => {
   it('uses the strongest saved section for a sent quote only', () => {
@@ -9,6 +9,24 @@ describe('quoteStatusLabel', () => {
     expect(quoteDisplayStatus('sent', levels.slice(0, 1))).toBe('presented');
     expect(quoteDisplayStatus('sent', [])).toBe('presented');
     expect(quoteDisplayStatus('cancelled', levels)).toBe('cancelled');
+  });
+  it.each([
+    // section, line, effective
+    ['firm', null, 'firm'], ['firm', 'firm', 'firm'], ['firm', 'maybe', 'maybe'], ['firm', 'none', null],
+    ['maybe', null, 'maybe'], ['maybe', 'firm', 'firm'], ['maybe', 'maybe', 'maybe'], ['maybe', 'none', null],
+    [null, null, null], [null, 'firm', 'firm'], [null, 'maybe', 'maybe'], [null, 'none', null],
+  ])('a line in a %s section set to %s is %s', (section, line, level) => {
+    expect(effectiveLineLevel({ confidence: line }, { confidence: section })).toBe(level);
+  });
+  it('labels a sent quote from its lines\' own levels when they are read', () => {
+    // 4 of 8 lines Firm in a Maybe section: Booked, with no re-send.
+    const maybeWithFirmLines = { confidence: 'maybe', quote_items: [{ confidence: 'firm' }, { confidence: null }] };
+    expect(quoteDisplayStatus('sent', [maybeWithFirmLines])).toBe('booked');
+    // Every line of a Firm section set to Just quoting holds nothing: not Booked.
+    expect(quoteDisplayStatus('sent', [{ confidence: 'firm', quote_items: [{ confidence: 'none' }] }])).toBe('presented');
+    expect(quoteDisplayStatus('sent', [{ confidence: 'firm', quote_items: [{ confidence: 'maybe' }] }])).toBe('maybe');
+    // A section with no lines read keeps its own level.
+    expect(quoteDisplayStatus('sent', [{ confidence: 'firm', quote_items: [] }])).toBe('booked');
   });
   it.each([
     ['draft', 'Draft'],

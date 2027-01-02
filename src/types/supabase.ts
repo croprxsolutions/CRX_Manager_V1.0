@@ -12431,6 +12431,7 @@ export type Database = {
           acres: number | null
           actual_rate: number | null
           calc_mode: string | null
+          confidence: string | null
           cost_at_quote_cents: number | null
           current_cost: number
           id: string
@@ -12456,6 +12457,7 @@ export type Database = {
           acres?: number | null
           actual_rate?: number | null
           calc_mode?: string | null
+          confidence?: string | null
           cost_at_quote_cents?: number | null
           current_cost?: number
           id?: string
@@ -12481,6 +12483,7 @@ export type Database = {
           acres?: number | null
           actual_rate?: number | null
           calc_mode?: string | null
+          confidence?: string | null
           cost_at_quote_cents?: number | null
           current_cost?: number
           id?: string
@@ -12707,6 +12710,7 @@ export type Database = {
           changed_by: string | null
           from_level: string | null
           id: number
+          item_id: string | null
           quote_id: string
           section_id: string
           section_name: string
@@ -12718,6 +12722,7 @@ export type Database = {
           changed_by?: string | null
           from_level?: string | null
           id?: never
+          item_id?: string | null
           quote_id: string
           section_id: string
           section_name: string
@@ -12729,6 +12734,7 @@ export type Database = {
           changed_by?: string | null
           from_level?: string | null
           id?: never
+          item_id?: string | null
           quote_id?: string
           section_id?: string
           section_name?: string
@@ -23156,6 +23162,16 @@ export type Database = {
           p_performed_by?: string
           p_po_id: string
           p_reason?: string
+        }
+        Returns: Json
+      }
+      set_quote_line_levels: {
+        Args: {
+          p_expected_row_version?: number
+          p_idempotency_key?: string
+          p_levels: Json
+          p_performed_by?: string
+          p_quote_id: string
         }
         Returns: Json
       }

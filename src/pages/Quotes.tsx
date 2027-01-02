@@ -382,7 +382,7 @@ export default function Quotes() {
     // Read every page: a single request is silently cut off at the server's row cap.
     const { data, error } = await fetchAllRows((from, to) => pageWithList(supabase
       .from('quotes')
-      .select(`${QUOTE_COLUMNS}, quote_sections(confidence), customer:customers(farm_name, assigned_sales_rep)`, { count: 'exact' })
+      .select(`${QUOTE_COLUMNS}, quote_sections(confidence, quote_items(confidence)), customer:customers(farm_name, assigned_sales_rep)`, { count: 'exact' })
       .is('deleted_at', null)
       .order('created_at', { ascending: false })
       .order('id')

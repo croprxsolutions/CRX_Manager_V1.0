@@ -731,7 +731,7 @@ export default function CustomerDetail() {
     } else if (selectedTab === 'quotes') {
       const { data } = await supabase
         .from('quotes')
-        .select(`${QUOTE_COLUMNS}, quote_sections(confidence)`)
+        .select(`${QUOTE_COLUMNS}, quote_sections(confidence, quote_items(confidence))`)
         .eq('customer_id', id!)
         // Deleted quotes never appear in history or Repeat last quote.
         .is('deleted_at', null)

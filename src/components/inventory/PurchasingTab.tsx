@@ -293,7 +293,7 @@ export default function PurchasingTab() {
               </thead>
               <tbody>
                 {plan.review.map((r) => (
-                  <tr key={r.section_id} className="border-b border-gray-50">
+                  <tr key={`${r.section_id}:${r.confidence ?? ""}`} className="border-b border-gray-50">
                     <td className="px-3 py-2">{r.customer_name}</td><td className="px-3 py-2">{r.quote_number}</td>
                     <td className="px-3 py-2">{r.section_name}</td><td className="px-3 py-2">{r.timing ? TIMING[r.timing] ?? r.timing : '—'}</td>
                     <td className="px-3 py-2 capitalize">{r.confidence ?? 'not set'}</td>

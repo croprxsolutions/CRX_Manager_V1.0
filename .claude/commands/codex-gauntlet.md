@@ -111,9 +111,9 @@ Use `/codex-review` with the selected scope. If the direct Codex CLI fails to re
 **The fallback packet defaults to Luna/xhigh too — for a risky change you must say so and run it on Sol.** `/codex-cross-review` produces a paste-able packet whose reviewer tier is whatever the packet states. A clean Luna packet is an advisory round, not the exact-SHA `gpt-6.2-sol` proof the push and apply guards require, and the CLI being unavailable does not lower that bar: if the CLI cannot run at all, the Sol proof cannot be minted and the risky change parks until it can.
 
 **Order matters: the Sol proof comes last.** `.claude/commands/ship.md` (The review ladder and Step 6)
-sets which review a change gets and how many Luna rounds. A Sol-list change gets at most two rounds of
-`/codex-review` **Step 3A** (`gpt-6-luna` at xhigh, advisory, mints nothing), then **Step 3B**, the Sol
-proof (`write-codex-push-proof.mjs`), rerun after each fix until clean. Other code gets the
+sets which review a change gets and how many Luna rounds. A Sol-list change gets one round of
+`/codex-review` **Step 3A** (`gpt-6-luna` at xhigh, advisory, mints nothing; a second only after big fixes), then **Step 3B**, the Sol
+proof (`write-codex-push-proof.mjs`), rerun after each fix until clean, with Step 3C after two rounds that were not. Other code gets the
 final review `ship.md` Step 6 names, normally Terra; code Terra helped build gets another reviewer.
 Codex also needs the pre-push review in `ship.md` › Codex delivery policy; Terra does not count for it.
 Settle known findings before running Step 3B: the proof binds to the HEAD it reviewed.

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // SessionStart staleness checks. Surfaces things that have drifted while the
 // laptop was closed:
-//   - schema-registry.json BEHIND registry-relevant migrations on disk
+//   - schema-registry.json (schema-registry.dev.json in a Dev-based checkout)
+//     BEHIND registry-relevant migrations on disk
 //     (schema-neutral cron/data-only migrations do not create a false alarm)
 //   - Uncommitted files from a prior session
 //   - core.hooksPath pointing anywhere but this checkout's .husky
@@ -112,10 +113,17 @@ function migrationMayAffectSchemaRegistry(sql) {
 }
 
 // ─── CHECK 1 — schema registry staleness (content-based, not mtime) ──────
-const registryPath = path.join(projectDir, ".claude", "schema-registry.json");
+// A Dev-based checkout is judged by CRX Dev's snapshot, from any subfolder.
 try {
-  if (existsSync(registryPath)) {
-    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+  const { schemaReference } = await import("./schema-registry-lib.mjs");
+  const reference = schemaReference({ start: projectDir, fallback: projectDir });
+  const isDev = reference.project === "dev";
+  const registryPath = isDev ? reference.file : path.join(projectDir, ".claude", "schema-registry.json");
+  const checkout = isDev ? reference.root : projectDir;
+  if (reference.notice) warnings.push(`session-staleness: ${reference.notice}`);
+  // A damaged Dev snapshot is reported above; its migration list cannot be judged.
+  if (isDev ? !reference.notice : existsSync(registryPath)) {
+    const registry = isDev ? reference.registry : JSON.parse(readFileSync(registryPath, "utf8"));
     const highWater = registry?._meta?.migrations_high_water;
     const appliedNames = registry?._meta?.applied_migration_names;
 
@@ -161,7 +169,10 @@ try {
       if (authoredStamps.length > 0) {
         windowBoundary = authoredStamps.reduce((a, b) => (b > a ? b : a));
       }
-      const migDir = path.join(projectDir, "supabase", "migrations");
+      // Dev applies an older stamp after a newer one when PRs land out of order, so there
+      // the name list decides for every file since that list became complete.
+      if (isDev) windowBoundary = reference.pendingAfter;
+      const migDir = path.join(checkout, "supabase", "migrations");
       const missing = [];
       if (existsSync(migDir)) {
         for (const f of readdirSync(migDir)) {
@@ -176,8 +187,12 @@ try {
       if (missing.length > 0) {
         missing.sort();
         const sample = missing.slice(0, 5).map(f => "      " + f).join("\n");
-        warnings.push(
-          `📅 Schema registry is BEHIND the migrations on disk: ${missing.length} migration file(s) carry a ` +
+        warnings.push(isDev
+          ? `📅 The CRX Dev schema reference (generated ${registry._meta.generated_at || "unknown"}) does not include ${missing.length} migration file(s) in this checkout:\n` + sample +
+            (missing.length > 5 ? `\n      ... and ${missing.length - 5} more` : "") +
+            `\n   This branch's own new migrations are expected here until they land in Dev. For any already in Dev,\n` +
+            `   ${reference.refresh}.`
+          : `📅 Schema registry is BEHIND the migrations on disk: ${missing.length} migration file(s) carry a ` +
           `newer stamp than the applied-migration authored high-water (${windowBoundary}) AND are not in the registry's applied-migration name list:\n` + sample +
           (missing.length > 5 ? `\n      ... and ${missing.length - 5} more` : "") +
           `\n   If these were applied live, the 4 schema-aware hooks are validating against a stale schema —\n` +

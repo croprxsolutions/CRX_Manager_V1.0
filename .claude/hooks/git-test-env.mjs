@@ -4,8 +4,19 @@
 // resolve the parent checkout despite its cwd and CLAUDE_PROJECT_DIR.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+// Copies the named hooks into a scratch project, with what every schema-aware hook imports.
+export function copyHooks(projectDir, hooks) {
+  const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+  const shared = ["schema-registry-lib.mjs", "registry-freshness-lib.mjs"];
+  for (const file of [...[...shared, ...hooks].map((name) => `.claude/hooks/${name}`), "scripts/lib/dev-base.mjs"]) {
+    mkdirSync(path.dirname(path.join(projectDir, file)), { recursive: true });
+    copyFileSync(path.join(repo, file), path.join(projectDir, file));
+  }
+}
 
 const LOCAL_ENV_FALLBACK = [
   "GIT_ALTERNATE_OBJECT_DIRECTORIES",

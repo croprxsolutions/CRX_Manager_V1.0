@@ -21,10 +21,10 @@
 //   Rules 6-8 fail-open when the registry is missing or still v1-shaped.
 
 import { readFileSync, existsSync, readdirSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { readStaleFlag } from "./registry-freshness-lib.mjs";
 import { toLF, applyEditsForAnalysis } from "./edit-splice-lib.mjs";
+import { schemaReference } from "./schema-registry-lib.mjs";
 
 function out(decision, reason, systemMessage) {
   const payload = decision === "block"
@@ -133,11 +133,9 @@ if (/\bpg_get_functiondef\b/.test(content)) {
 }
 
 // Schema registry (v2) — powers rules 2 (augmented) and 6-8. Fail-open if absent.
-let registry = null;
-try {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  registry = JSON.parse(readFileSync(path.join(here, "..", "schema-registry.json"), "utf8"));
-} catch { /* fail-open */ }
+// A Dev-based checkout uses Dev's snapshot; "live" in the rules below then means CRX Dev.
+const reference = schemaReference({ start: filePath });
+const { registry, where } = reference;
 
 // 2. updated_at on tables that lack the column
 // (hardcoded fallback list, unioned with the registry's live-derived list)
@@ -237,7 +235,7 @@ if (!registryExempt && hasV2) {
       const col = sm[1];
       if (notNullSet.has(col) && !inFileDroppedNotNull[tbl]?.has(col)) {
         violations.push(
-          `UPDATE ${tbl} SET ${col} = NULL — ${col} is NOT NULL live; Postgres rejects every call ` +
+          `UPDATE ${tbl} SET ${col} = NULL — ${col} is NOT NULL ${where}; Postgres rejects every call ` +
           `(B1 class: returns.total_credit_cents). Use the column's neutral value (e.g. 0) or DROP NOT NULL first.`
         );
       }
@@ -261,7 +259,9 @@ if (!registryExempt && hasV2) {
       if (!Array.isArray(appliedNames)) return earlierAdded;
       const applied = new Set(appliedNames.map(n => String(n).replace(/\.sql$/, "")));
       const stamps = appliedNames.map(n => (String(n).match(/^(\d{14})_/) || [])[1]).filter(Boolean);
-      const highWater = stamps.length ? stamps.sort().at(-1) : String(registry?._meta?.migrations_high_water || "");
+      // Dev applies an older stamp after a newer one, so there the name list alone decides.
+      const highWater = reference.pendingAfter ??
+        (stamps.length ? stamps.sort().at(-1) : String(registry?._meta?.migrations_high_water || ""));
       if (!/^\d{14}$/.test(highWater)) return earlierAdded;
       const dir = path.dirname(filePath);
       const self = path.basename(filePath);
@@ -304,7 +304,7 @@ if (!registryExempt && hasV2) {
     const unknown = cols.filter(c => !allowed.has(c) && !earlierMigrationAddedCols()[tbl]?.has(c));
     if (unknown.length > 0) {
       violations.push(
-        `INSERT INTO ${tbl} (...${unknown.join(", ")}...) — column(s) do not exist live ` +
+        `INSERT INTO ${tbl} (...${unknown.join(", ")}...) — column(s) do not exist ${where} ` +
         `(B1 class: returns.credited_by was referenced before it existed). ` +
         `ADD COLUMN in this migration first, or fix the column name.`
       );
@@ -320,9 +320,9 @@ if (!registryExempt && hasV2) {
     if (!seqSet.has(seq) && !inFileSequences.has(seq) && !seenSeqViolations.has(seq)) {
       seenSeqViolations.add(seq);
       violations.push(
-        `nextval/currval/setval('${seq}') — sequence does not exist live ` +
+        `nextval/currval/setval('${seq}') — sequence does not exist ${where} ` +
         `(B6 class: cm_invoice_number_seq was disk-only and crashed on first use). ` +
-        `CREATE SEQUENCE in this migration, or fix the name. Live sequences: ${[...seqSet].join(", ")}.`
+        `CREATE SEQUENCE in this migration, or fix the name. Sequences ${where}: ${[...seqSet].join(", ")}.`
       );
     }
   }
@@ -331,16 +331,17 @@ if (!registryExempt && hasV2) {
     const seq = m6[1];
     if (!seqSet.has(seq) && !inFileSequences.has(seq) && !seenSeqViolations.has(seq)) {
       seenSeqViolations.add(seq);
-      violations.push(`'${seq}'::regclass — sequence does not exist live. CREATE SEQUENCE first or fix the name.`);
+      violations.push(`'${seq}'::regclass — sequence does not exist ${where}. CREATE SEQUENCE first or fix the name.`);
     }
   }
 }
 
 if (violations.length > 0) {
+  const referenceNote = reference.project !== "live"
+    ? (reference.notice ? ` | ${reference.notice}` : reference.hint)
+    : " | (If a registry-backed rule 6-8 hit is a false positive because the schema just changed, refresh via /regen-schema-registry, or add -- sql-safety: exempt-registry with a justification comment.)";
   out("block", "SQL SAFETY VIOLATION: " + violations.join(" | ") +
-    (hasV2 && !registryExempt
-      ? " | (If a registry-backed rule 6-8 hit is a false positive because the schema just changed, refresh via /regen-schema-registry, or add -- sql-safety: exempt-registry with a justification comment.)"
-      : ""));
+    ((hasV2 || reference.project === "dev") && !registryExempt ? referenceNote : ""));
 }
 
 // FIX 2 (loud fail-open): rules 6-8 are silently disabled when the registry is
@@ -348,8 +349,9 @@ if (violations.length > 0) {
 // so loudly instead of letting a migration write pass with no indication those
 // checks never ran. The explicit exempt-registry marker is a deliberate opt-out,
 // not a failure, so it does not warn.
-const registryStaleWarning = (!hasV2 && !registryExempt)
-  ? "⚠ sql-safety: schema-registry unreadable/stale — rules 6-8 (NOT NULL / unknown-column / " +
+const registryStaleWarning = registryExempt ? undefined
+  : reference.notice ? `sql-safety (rules 6-8): ${reference.notice}`
+  : !hasV2 ? "⚠ sql-safety: schema-registry unreadable/stale — rules 6-8 (NOT NULL / unknown-column / " +
     "unknown-sequence checks) SKIPPED. Run /regen-schema-registry."
   : undefined;
 

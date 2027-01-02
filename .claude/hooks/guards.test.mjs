@@ -406,9 +406,13 @@ for (const sql of [
   "DO $$ BEGIN RAISE NOTICE 'then drop table x'; END $$",
 ]) ok(!classifySql(sql).block, `still allowed: ${sql.slice(0, 70)}`);
 {
-  const { columns } = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "schema-registry.json"), "utf8"));
-  const missed = Object.keys(columns).filter((name) => !classifySql(`DELETE FROM public.${name} WHERE id = 1`).block);
-  assert.deepEqual(missed, [], "a delete from every table in the schema registry is refused"); pass++;
+  // CRX Dev's own tables too, under their bare names (2027-01-02).
+  for (const file of ["schema-registry.json", "schema-registry.dev.json"]) {
+    const { columns } = JSON.parse(fs.readFileSync(path.join(__dirname, "..", file), "utf8"));
+    const missed = Object.keys(columns).filter((name) =>
+      !classifySql(`DELETE FROM public.${name} WHERE id = 1`).block || !classifySql(`DELETE FROM ${name} WHERE id = 1`).block);
+    assert.deepEqual(missed, [], `a delete from every table in ${file} is refused`); pass++;
+  }
 }
 // With no readable registry every table counts as real, a temp one aside.
 eq(liveTableName("some_log_table", null), "some_log_table", "no registry: an unknown table counts as real");

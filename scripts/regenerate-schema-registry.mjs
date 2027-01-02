@@ -325,7 +325,7 @@ function rebuildFromIntrospection(data, projectRef, writeRegistry) {
     registry._meta.generated_from = `Supabase project ${projectRef} (DEV) — public schema introspection`;
     registry._meta.regenerate_with = "node scripts/regenerate-schema-registry.mjs --dev";
     registry._meta.purpose = "CRX Dev database reference for schema and migration checks.";
-    registry._meta.note = "The shared hooks use the live registry. Review skipped_constraints separately.";
+    registry._meta.note = "The schema-aware hooks use this file for Dev work and the live registry elsewhere. Review skipped_constraints separately.";
   }
 
   writeRegistry(registryPath, registry);

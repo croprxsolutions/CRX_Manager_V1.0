@@ -14,11 +14,12 @@
 // File name kept as status-enum-check.mjs for settings.json wiring stability.
 
 import { readFileSync, existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
 import { toLF, applyEditsForAnalysis } from "./edit-splice-lib.mjs";
+import { schemaReference } from "./schema-registry-lib.mjs";
 
-function out(decision, reason, systemMessage) {
+let notice; // set once the reference is chosen, so an allowed call still shows it
+
+function out(decision, reason, systemMessage = notice) {
   const payload = decision === "block"
     ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }
     // No objection prints nothing ("allow" would pre-approve the call and skip the
@@ -92,14 +93,11 @@ if (!content) {
 
 if (/(?:\/\/|--)\s*status-enum-check:\s*exempt/.test(content)) out("allow");
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const registryPath = path.join(here, "..", "schema-registry.json");
-let registry;
-try {
-  registry = JSON.parse(readFileSync(registryPath, "utf8"));
-} catch {
-  out("allow", null, REGISTRY_UNREADABLE_WARNING);
-}
+// Dev's snapshot in a Dev-based checkout, the live one elsewhere.
+const reference = schemaReference({ start: filePath });
+const { registry } = reference;
+notice = reference.notice && `status-enum-check: ${reference.notice}`;
+if (!registry) out("allow", null, notice || REGISTRY_UNREADABLE_WARNING);
 
 // v2 registry: check_constraints { "table.column": { values: [...] } }.
 // Fallback for a v1-shaped registry: status_enums { "table.column": [...] }.
@@ -263,10 +261,13 @@ if (violations.length > 0) {
   out("block",
     "CHECK CONSTRAINT VIOLATION: " + [...new Set(violations)].join(" | ") +
     ". The DB CHECK constraint will reject this at runtime. " +
-    "If the CHECK constraint is intentionally being expanded in this change, " +
-    "add // status-enum-check: exempt (TS) or -- status-enum-check: exempt (SQL) near the top of " +
-    "the file and refresh .claude/schema-registry.json after the migration lands. " +
-    "Constraints the registry could not parse are listed in skipped_constraints — those are NOT validated here.");
+    (reference.project !== "live"
+      ? "If the CHECK constraint is intentionally being expanded, land that migration in Dev first. "
+      : "If the CHECK constraint is intentionally being expanded in this change, " +
+        "add // status-enum-check: exempt (TS) or -- status-enum-check: exempt (SQL) near the top of " +
+        "the file and refresh .claude/schema-registry.json after the migration lands. ") +
+    "Constraints the registry could not parse are listed in skipped_constraints — those are NOT validated here." +
+    reference.hint);
 }
 
 out("allow");

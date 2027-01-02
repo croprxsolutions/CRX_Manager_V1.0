@@ -61,7 +61,7 @@ These are not code bugs — they're *how an agent convinced itself something was
 
 - **Parallel-session blindness.** Check the current branch, worktrees, and open PRs before concluding a change is unshipped. Use the fleet workflow when checking work across sessions.
 
-- **Stale schema registry.** The registry is a schema snapshot used by the guards. Check whether a warned-about migration is pending or already applied. Use the `regen-schema-registry` skill's live introspection route when it needs refreshing. The timestamp-only script mode does not refresh schema facts.
+- **Stale schema registry.** The registry is a schema snapshot used by the guards. Check whether a warned-about migration is pending or already applied. Use the `regen-schema-registry` skill's live introspection route when it needs refreshing; for Dev work the guards use the Dev snapshot, refreshed with `node scripts/regenerate-schema-registry.mjs --dev`. The timestamp-only script mode does not refresh schema facts.
 
 - **Doc-count drift.** Never hardcode counts of migrations, pages, or functions into always-loaded agent files (`AGENTS.md`, `CLAUDE.md`) — they go stale immediately and `npm run check:docs` will catch the drift. Countermeasure: put volatile counts only in `docs/reference/` files that the check validates, or don't hardcode them at all.
 

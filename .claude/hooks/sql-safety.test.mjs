@@ -16,13 +16,11 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, rmSync, writeFileSync, unlinkSync } from "node:fs";
 import path from "node:path";
-import { scratchHookEnvironment } from "./git-test-env.mjs";
+import { copyHooks, scratchHookEnvironment } from "./git-test-env.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let pass = 0;
 function ok(c, m) { assert.ok(c, m); pass++; }
 
@@ -32,9 +30,7 @@ const tmp = tempDir("crx-sql-safety-");
 const hooksDir = path.join(tmp, ".claude", "hooks");
 mkdirSync(hooksDir, { recursive: true });
 mkdirSync(path.join(tmp, "supabase", "migrations"), { recursive: true });
-for (const dep of ["sql-safety.mjs", "registry-freshness-lib.mjs", "edit-splice-lib.mjs"]) {
-  copyFileSync(path.join(__dirname, dep), path.join(hooksDir, dep));
-}
+copyHooks(tmp, ["sql-safety.mjs", "edit-splice-lib.mjs"]);
 writeFileSync(path.join(tmp, ".claude", "schema-registry.json"), JSON.stringify({
   columns: { invoices: ["id", "status"] },
   not_null_columns: { invoices: { no_default: ["status"], with_default: [] } },

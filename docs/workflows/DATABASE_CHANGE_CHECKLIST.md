@@ -8,7 +8,9 @@ Step-by-step guide for ANY database schema change. Follow every step — skippin
 
 For Dev schema questions, use [the Dev registry](../../.claude/schema-registry.dev.json). In a current Dev task worktree, run `node scripts/regenerate-schema-registry.mjs --dev` after confirming the matching Dev database run shows `success` for its **Apply new migrations** step. A skipped step gives no proof of application. The command reads the CRX Dev schema and migration history and writes only the Dev reference. Check its source and applied names under `_meta`. Review `skipped_constraints` for checks that cannot be reduced to a list of allowed values.
 
-The shared hooks still compare against the live registry. A warning there alone cannot establish that Dev is missing a migration. Check the Dev ledger before drawing that conclusion. Leave shared freshness flags in place.
+In a Dev-based checkout the four schema checks (status values, generated columns, SQL columns, SQL safety) and the session-start check use this Dev registry; everywhere else they use the live one. A refusal names the reference it used. If a Dev check warns that the file is missing, damaged or mislabelled, restore it from `origin/Dev`; the live registry is never used in its place. A session-start warning lists files the Dev reference does not hold: your own new migrations are expected there until they land in Dev, so check the Dev ledger before concluding that Dev is missing one. Leave shared freshness flags in place: they record live applies, and a Dev refresh does not clear them.
+
+**Scope of the steps below:** they cover every schema change, but applying to the live database and refreshing the live registry (Step 3) belong to a hotfix or release. A Dev pull request's migration is applied by the `Dev database` run after the merge; then refresh the Dev registry with the command above.
 
 ## Before You Start
 

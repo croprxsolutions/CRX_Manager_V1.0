@@ -5,7 +5,7 @@
     "generated_from": "Supabase project duqbejgonfvkqdkyzupk (DEV) — public schema introspection",
     "regenerate_with": "node scripts/regenerate-schema-registry.mjs --dev",
     "purpose": "CRX Dev database reference for schema and migration checks.",
-    "note": "The shared hooks use the live registry. Review skipped_constraints separately.",
+    "note": "The schema-aware hooks use this file for Dev work and the live registry elsewhere. Review skipped_constraints separately.",
     "migrations_high_water": "20270102150330",
     "applied_migration_names": [
       "20260207_gap_analysis_fixes.sql",

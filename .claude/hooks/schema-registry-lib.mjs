@@ -20,6 +20,8 @@ export const LIVE_PROJECT_REF = "rhyzpcqhnizqbxphqdkr";
 // The commit that gave Dev its own snapshot (#4895). It was made in Dev, so a branch holding it
 // carries Dev's work, however far the branch or Dev has moved, in a clone that knows only Dev.
 export const DEV_SNAPSHOT_COMMIT = "34a9d7eb2fdc98dd11e6f6b583a0a4cabc794a29";
+// For all git calls together: the hook itself is cut off at 5 seconds.
+const GIT_LIMIT_MS = 2500;
 // Never Dev work, whatever their history holds.
 const PROTECTED_BRANCH_RE = /^(?:main|staging|release\/.+|hotfix\/.+)$/;
 const HOOK_CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -47,15 +49,20 @@ function findCheckout(start) {
 
 /** "dev", "live" or "unknown" for a checkout, from its branch name and history. */
 export function projectOf(root, snapshotCommit = DEV_SNAPSHOT_COMMIT) {
-  let broken = false; // git did not run, or used up the time below
-  const until = Date.now() + 2500; // for all calls together: the hook itself is cut off at 5 seconds
+  let broken = false; // git did not run, or used up its time
+  const until = Date.now() + GIT_LIMIT_MS;
+  const asked = new Map(); // each git call costs 0.1 second or more, so none is made twice
   const run = (args) => {
+    const key = args.join(" ");
+    if (asked.has(key)) return asked.get(key);
     const left = until - Date.now();
     if (left <= 0) broken = true;
     if (broken) return { code: null, text: "" };
     const r = spawnSync("git", ["-C", root, ...args], { env: gitCleanEnv(), encoding: "utf8", timeout: left, windowsHide: true });
     if (r.status === null) broken = true;
-    return { code: r.status, text: String(r.stdout ?? "").trim() };
+    const answer = { code: r.status, text: String(r.stdout ?? "").trim() };
+    asked.set(key, answer);
+    return answer;
   };
 
   const branch = run(["symbolic-ref", "--quiet", "--short", "HEAD"]); // exit 1: detached
@@ -66,25 +73,27 @@ export function projectOf(root, snapshotCommit = DEV_SNAPSHOT_COMMIT) {
   const dev = `refs/remotes/${DEV_BASE}`;
   const staging = "refs/remotes/origin/staging";
   const main = "refs/remotes/origin/main";
-  const known = run(["for-each-ref", "--format=%(refname)", dev, staging, main]).text.split(/\s+/);
-  const knowsDev = known.includes(dev);
-  const holds = (rev, commit) => run(["merge-base", "--is-ancestor", commit, rev]).code === 0;
-  const fromDev = holds("HEAD", snapshotCommit);
+  const tips = new Map(run(["for-each-ref", "--format=%(refname) %(objectname)", dev, staging, main]).text.split(/\r?\n/).map((line) => line.split(" ")));
+  const knowsDev = tips.has(dev);
+  let unread = false;
+  const text = (args) => { const r = run(args); if (r.code !== 0) unread = true; return r.code === 0 ? r.text : ""; };
+  // Whether staging or main (or just one of them) has the commit; yes when git cannot say.
+  const received = (commit, refs = [staging, main]) => {
+    const r = run(["for-each-ref", "--format=%(refname)", "--contains", commit, staging, main]);
+    return r.code !== 0 || refs.some((ref) => r.text.split(/\r?\n/).includes(ref));
+  };
   // Dev's own commit, or its newest one in a shallow clone, proves Dev work until staging or
   // main has received it; then the rules below decide.
-  const onlyInDev = (commit) => holds("HEAD", commit) && ![staging, main].some((ref) => known.includes(ref) && holds(ref, commit));
-  if (knowsDev && (onlyInDev(snapshotCommit) || onlyInDev(dev)) && !broken) return "dev";
-  if (knowsDev && known.includes(staging)) {
-    let unread = false;
-    const text = (args) => { const r = run(args); if (r.code !== 0) unread = true; return r.code === 0 ? r.text : ""; };
+  const fromDev = run(["merge-base", "--is-ancestor", snapshotCommit, "HEAD"]).code === 0;
+  if (knowsDev && fromDev && !received(snapshotCommit)) return "dev";
+  const fork = knowsDev ? run(["merge-base", dev, "HEAD"]).text : ""; // where this branch left Dev
+  if (fork && fork === tips.get(dev) && !received(fork)) return "dev";
+  if (knowsDev && tips.has(staging)) {
     // Also a Dev branch cut before the snapshot commit. The rule compares with staging only, so
     // a starting point that main has too could belong to either.
-    if (carriesDev(text)) {
-      const mainHasIt = known.includes(main) && holds(main, text(["merge-base", dev, "HEAD"]));
-      return mainHasIt || broken ? "unknown" : "dev";
-    }
+    if (carriesDev(text)) return received(fork, [main]) ? "unknown" : "dev";
     // A branch that left Dev and staging at one shared commit could belong to either.
-    const shared = fromDev && text(["merge-base", staging, "HEAD"]) === text(["merge-base", dev, "HEAD"]);
+    const shared = fromDev && text(["merge-base", staging, "HEAD"]) === fork;
     if (!unread && !shared) return "live";
   }
   return broken || fromDev || knowsDev || existsSync(path.join(root, DEV_FILE)) ? "unknown" : "live";

@@ -67,13 +67,15 @@ git(hub, "checkout", "-q", "Dev");
 
 // ── Running the hooks ──
 const HOOKS = ["status-enum-check.mjs", "generated-column-check.mjs", "sql-safety.mjs", "sql-column-check.mjs", "session-staleness.mjs", "edit-splice-lib.mjs"];
-function install(dir) {
+const GIT_LIMIT = "GIT_LIMIT_MS = 2500;";
+function install(dir, gitLimitMs = 60000) {
   copyHooks(dir, HOOKS);
   // The scratch repository has its own snapshot commit; everything else is the real helper.
   const lib = path.join(dir, ".claude/hooks/schema-registry-lib.mjs");
   const text = readFileSync(lib, "utf8");
-  assert.ok(text.includes(DEV_SNAPSHOT_COMMIT));
-  writeFileSync(lib, text.replace(DEV_SNAPSHOT_COMMIT, anchor));
+  assert.ok(text.includes(DEV_SNAPSHOT_COMMIT) && text.includes(GIT_LIMIT));
+  // A longer limit here, so a busy computer cannot change an answer; running out has its own test.
+  writeFileSync(lib, text.replace(DEV_SNAPSHOT_COMMIT, anchor).replace(GIT_LIMIT, `GIT_LIMIT_MS = ${gitLimitMs};`));
   return dir;
 }
 const hookArgs = (hooksAt, hook) => [path.join(hooksAt, ".claude/hooks", hook)];
@@ -392,6 +394,8 @@ commit(hub, "newer Dev work");
 git(full, "fetch", "-q", "origin");
 undecided(openDev, "the same Dev task once Dev has moved on");
 await judgedBy("live", tree("later-staging", "origin/staging"), "a staging task after staging took Dev");
-await judgedBy("dev", tree("later-dev", "origin/Dev"), "a Dev task after staging took Dev");
+const laterDev = tree("later-dev", "origin/Dev");
+await judgedBy("dev", laterDev, "a Dev task after staging took Dev");
+undecided(install(laterDev, 0), "git out of time");
 
 console.log(`schema-registry-lib: ${pass} passed`);

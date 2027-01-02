@@ -556,6 +556,20 @@ async function fetchOfficeShares(job: JobDbRow, saved: ShareRow[]) {
   return { shares, defaultsError: error, unreadFieldIds, unreadSavedRows: saved.filter((share) => unreadFieldIds.includes(share.field_id)) };
 }
 
+const NO_MORE_FARMS = { refusal: null, farmsOf: (): string[] => [], nameOf: (): string | undefined => undefined };
+
+/** What the server adds to the farms of a WPS notice, or why none may be printed: no answer, or a job that is not as the page has it. */
+async function officeNoticeFarms(jobId: string, status: JobStatus) {
+  try {
+    const { started, ...farms } = await readNoticeFarms(jobId);
+    return started === (status !== 'scheduled') ? { refusal: null, ...farms }
+      : { refusal: 'The WPS notice was not printed: this job was started or cancelled since this page read it. Reload the page, then print it.' };
+  } catch (err) {
+    Sentry.captureException(toSentryError(err), { extra: { context: 'wps_notice_farms' } });
+    return { refusal: 'The WPS notice was not printed: we could not check who pays for this job. Try again.' };
+  }
+}
+
 async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
   const saved: ShareRow[] = (job.job_field_shares || []).map((share) => ({
     field_id: share.field_id,
@@ -1598,6 +1612,11 @@ export default function JobDetail() {
   /** A field without its payers would leave a farm without its copy. The crew's read gives every field a row, unless it failed. */
   const fieldsWithoutPayers = () => (isCrew ? namedFields(fieldRows, (fieldId) => !shareRows.some((s) => s.field_id === fieldId)) : [...payersLoadingFields, ...payersNotReadFields]);
 
+  /** Started, and only the office's page can read who was locked as its payer: the crew's page would be guessing (Mason, 2027-01-01). */
+  const fieldsNotKnownToCrew = () => (isCrew && status !== 'scheduled' && status !== 'cancelled' ? namedFields(fieldRows, (fieldId) => shareRows.some((s) => s.field_id === fieldId && s.not_known_to_pay)) : []);
+  /** The office asks the server too: a farm that pays for what was sprayed can be one this page has no row for. */
+  const moreNoticeFarms = () => (isCrew || !id || deletedAt !== null || status === 'cancelled' ? NO_MORE_FARMS : officeNoticeFarms(id, status));
+
   const handleWpsNotice = async () => {
     // #5: the notice is built from current form state, so it MUST reflect the saved
     // job. Block while there are unsaved edits — the printed REI/PHI, fields, products
@@ -1611,28 +1630,17 @@ export default function JobDetail() {
       toast('error', `The billing split for ${notRead.join(', ')} is not loaded, so the WPS notice could miss a farm. Try again when it is.`);
       return;
     }
-    // Started, and only the office's page can read who was locked as its payer: the crew's page would be guessing (Mason, 2027-01-01).
-    const notKnown = isCrew && status !== 'scheduled' && status !== 'cancelled' ? namedFields(fieldRows, (fieldId) => shareRows.some((s) => s.field_id === fieldId && s.not_known_to_pay)) : [];
+    const notKnown = fieldsNotKnownToCrew();
     if (notKnown.length > 0) {
       toast('error', `The WPS notice was not printed: this page cannot tell who pays for ${notKnown.join(', ')}. Ask the office to print it.`);
       return;
     }
     setPrintingWps(true);
     try {
-      // The office asks the server too: a farm that pays for what was sprayed can be one this page has no row for.
-      let notice: Awaited<ReturnType<typeof readNoticeFarms>> | null = null;
-      if (!isCrew && !isNew && id && deletedAt === null && status !== 'cancelled') {
-        try {
-          notice = await readNoticeFarms(id);
-        } catch (err) {
-          Sentry.captureException(toSentryError(err), { extra: { context: 'wps_notice_farms' } });
-          toast('error', 'The WPS notice was not printed: we could not check who pays for this job. Try again.');
-          return;
-        }
-        if (notice.started !== (status !== 'scheduled')) {
-          toast('error', 'The WPS notice was not printed: this job was started or cancelled since this page read it. Reload the page, then print it.');
-          return;
-        }
+      const more = await moreNoticeFarms();
+      if (more.refusal !== null) {
+        toast('error', more.refusal);
+        return;
       }
       // Pull label fields for EVERY product on the job, INCLUDING any since-
       // deactivated ones — allProducts is is_active=true only, so a historical or
@@ -1665,17 +1673,14 @@ export default function JobDetail() {
         if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
       }
       // A crew member's customer list can lack a payer whose name came with the job.
-      const serverNames = new Map<string, string | undefined>();
-      const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? serverNames.get(farmId) ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
+      const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? more.nameOf(farmId) ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
       const farms = wpsNoticeCopies(fieldRows.filter((f) => f.field_id).map((f) => {
         const fld = allFields.find((af) => af.id === f.field_id);
         const payerIds = shareRows.filter((s) => s.field_id === f.field_id && !s.not_known_to_pay).map((s) => s.customer_id);
-        const more = notice?.farmsOf(f.field_id, payerIds.length > 0) ?? [];
-        more.forEach((farm) => serverNames.set(farm.id, farm.name));
         return {
           id: f.field_id,
           ownerId: fld?.customer_id ?? null,
-          payerIds: [...payerIds, ...more.map((farm) => farm.id)],
+          payerIds: [...payerIds, ...more.farmsOf(f.field_id, payerIds.length > 0)],
           line: { field_name: fld?.field_name || 'Field', county: fld?.county || null, state: fld?.state || null, acres: parseFloat(f.acres_to_treat) || 0 },
         };
       }), customerId, farmName);

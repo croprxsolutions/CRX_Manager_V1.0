@@ -90,12 +90,12 @@ async function readJobPagePayers(jobId: string) {
  * ones that pay for what was sprayed there, also when the field was sold or its split changed since; and, for a field the page has no
  * payer for, the owner locked at the start.
  */
-export async function readNoticeFarms(jobId: string): Promise<{ started: boolean; farmsOf: (fieldId: string, hasPayer: boolean) => { id: string; name: string | undefined }[] }> {
+export async function readNoticeFarms(jobId: string) {
   const { started, fields, sprayed } = await within(READ_LIMIT_MS, readJobPagePayers(jobId));
   return {
     started,
-    farmsOf: (fieldId, hasPayer) => [...sprayed, ...(hasPayer ? [] : fields)].filter((farm) => farm.field_id === fieldId)
-      .map((farm) => ({ id: farm.customer_id, name: farmName(farm.customer) })),
+    farmsOf: (fieldId: string, hasPayer: boolean) => [...sprayed, ...(hasPayer ? [] : fields)].filter((farm) => farm.field_id === fieldId).map((farm) => farm.customer_id),
+    nameOf: (farmId: string) => farmName([...sprayed, ...fields].find((farm) => farm.customer_id === farmId)?.customer),
   };
 }
 

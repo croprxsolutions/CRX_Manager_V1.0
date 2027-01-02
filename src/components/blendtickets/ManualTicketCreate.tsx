@@ -245,6 +245,18 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
     }
   };
 
+  /** The form was closed, or another user signed in, while this save was out: leave the form open now alone. */
+  const isLate = (attempt: PersistedUncertainManualTicket) =>
+    !mountedRef.current || loadedUserIdRef.current !== attempt.userId;
+
+  /** Forgets a settled attempt. A late one is reported by pop-up, unless its retry already reported it. */
+  const settleAttempt = (attempt: PersistedUncertainManualTicket, kind: 'success' | 'error', lateMessage: string) => {
+    const wasUnsettled = clearPersistedAttempt(attempt);
+    if (!isLate(attempt)) return 'current';
+    if (wasUnsettled && loadedUserIdRef.current === attempt.userId) toast(kind, lateMessage);
+    return 'late';
+  };
+
   const persistAttempt = (attempt: PersistedUncertainManualTicket) => {
     persistedAttemptRef.current = attempt;
     try {
@@ -502,9 +514,6 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
 
     setSaving(true);
     let sent: PersistedUncertainManualTicket | null = null;
-    // The form was closed, or another user signed in, while this save was out. Its late answer must not
-    // touch whatever form is open now.
-    const isLate = () => !mountedRef.current || loadedUserIdRef.current !== profile.id;
 
     try {
       const ticketPayload: ManualTicketPayload = {
@@ -570,13 +579,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
           throw new Error(`Save outcome is uncertain. Retry this same ticket without editing: ${createError.message}`);
         }
         if (!lookup.data) {
-          const wasOpen = clearPersistedAttempt(attempt);
-          if (isLate()) {
-            if (wasOpen && loadedUserIdRef.current === attempt.userId) {
-              toast('error', 'The blend ticket from the form you closed was not saved. Enter it again.');
-            }
-            return;
-          }
+          if (settleAttempt(attempt, 'error', 'The blend ticket from the form you closed was not saved. Enter it again.') === 'late') return;
           resetCreateKey();
           setTicketAttemptId(crypto.randomUUID());
           setAttemptUncertain(false);
@@ -593,13 +596,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         }
       }
 
-      const wasOpen = clearPersistedAttempt(attempt);
-      if (isLate()) {
-        if (wasOpen && loadedUserIdRef.current === attempt.userId) {
-          toast('success', 'The blend ticket from the form you closed was saved. Refresh the page to see it in the list.');
-        }
-        return;
-      }
+      if (settleAttempt(attempt, 'success', 'The blend ticket from the form you closed was saved. Refresh the page to see it in the list.') === 'late') return;
       resetCreateKey();
       setTicketAttemptId(crypto.randomUUID());
       setAttemptUncertain(false);
@@ -613,7 +610,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         { extra: { context: 'Error creating manual ticket' } },
       );
       // Still unsettled: its record stays, and the form offers the retry when it is opened again.
-      if (sent && isLate()) return;
+      if (sent && isLate(sent)) return;
       const message = err instanceof Error ? err.message : 'Failed to create ticket';
       if (persistedAttemptRef.current) {
         setAttemptUncertain(true);

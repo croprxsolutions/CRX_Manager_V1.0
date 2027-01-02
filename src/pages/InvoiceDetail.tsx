@@ -1812,7 +1812,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     else toast('error', about + sanitizeError(err));
     // Saved somewhere else since this screen loaded: show the current invoice, so the next
     // Post is of what the person has actually seen.
-    if (stillHere && (settled || hasRpcCode(err, RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED))) fetchInvoice(id!);
+    // Not once the page was left: coming back loaded it again, and it may hold new edits.
+    if (stillHere && !unlocked && (settled || hasRpcCode(err, RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED))) fetchInvoice(id!);
     return unlocked;
   };
 

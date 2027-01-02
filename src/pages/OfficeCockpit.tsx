@@ -1132,8 +1132,8 @@ export default function OfficeCockpit() {
     const credit = await creditPostWarning(cleanInvoices
       .map((inv) => ({ customerId: inv.customer_id, cents: inv.total_amount_cents, payerName: inv.customer_name })))
       .finally(() => setPostChecking(false));
-    if (!credit.ok) { toast('error', credit.message); return; }
     if (cleanKeyRef.current !== cleanKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
+    if (!credit.ok) { toast('error', credit.message); return; }
     setPostReviewed({ key: cleanKey, warning: credit.warning });
     setPostAllOpen(true);
   };

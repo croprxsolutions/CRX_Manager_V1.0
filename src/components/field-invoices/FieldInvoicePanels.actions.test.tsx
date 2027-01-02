@@ -108,10 +108,10 @@ describe('Field invoice panel actions', () => {
     vi.useRealTimers();
   });
 
-  it('opens no question when other invoices were ticked while the credit limit was checked', async () => {
+  it.each(['is read', 'cannot be read'])('says the list changed when other invoices were ticked meanwhile, also when the limit %s', async (limit) => {
     invoices = [fieldInvoice('FA-A', 'draft'), fieldInvoice('FA-B', 'draft')];
     let answered = () => {};
-    credit.wait = new Promise<void>((done) => { answered = done; });
+    credit.wait = new Promise<void>((done, fail) => { answered = limit === 'is read' ? done : () => fail(new Error('connection reset')); });
     renderPanel(<FieldInvoicesUnpostedPanel />);
     await screen.findByRole('table');
     fireEvent.click(invoiceCheckbox('FA-A'));
@@ -120,7 +120,9 @@ describe('Field invoice panel actions', () => {
     await act(async () => answered());
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', POST_LIST_CHANGED_MESSAGE));
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
     expect(mockRpc).not.toHaveBeenCalled();
+    credit.wait = Promise.resolve();
   });
 
   it('reuses the post key after a failed request and starts fresh after success on the same invoice', async () => {

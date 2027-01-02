@@ -2612,7 +2612,9 @@ export default function FieldApplicationInvoice() {
       const credit = await creditPostWarning(billed
         .map((i) => ({ customerId: i.customer_id, cents: i.total_amount_cents, payerName: i.customer_name })));
       if (!credit.ok) {
-        if (pageActiveRef.current) toast('error', credit.message);
+        if (!pageActiveRef.current) return;
+        if (postVersionsRef.current === versions) toast('error', credit.message);
+        else toast('info', POST_LIST_CHANGED_MESSAGE);
         return;
       }
       warnings.push(credit.warning);

@@ -485,8 +485,8 @@ export default function FieldInvoicesUnpostedPanel() {
     const credit = await creditPostWarning(selectedRows.filter((row) => targetIds.has(row.id))
       .map((row) => ({ customerId: row.customer_id, cents: row.total_amount_cents, payerName: row.customer_name })))
       .finally(() => setPostChecking(false));
-    if (!credit.ok) { toast('error', credit.message); return; }
     if (postKeyRef.current !== postKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
+    if (!credit.ok) { toast('error', credit.message); return; }
     setPostReviewed({ key: postKey, warning: credit.warning });
     setShowPostConfirm(true);
   };

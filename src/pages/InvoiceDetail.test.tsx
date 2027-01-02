@@ -2609,6 +2609,42 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       await waitFor(() => expect(postButton()).toBeEnabled());
     });
 
+    it('a late outcome reloads nothing once the page was left, so an edit made after coming back is kept', async () => {
+      const shown = member('inv-123', 'INV-0200', 'Farm A', 10000);
+      mockGroup([shown, member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      let answerStatus = () => {};
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice_group'
+        ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ data: null, error: null })));
+      const base = mockFrom.getMockImplementation()!;
+      let invoiceReads = 0;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        invoiceReads += 1;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => new Promise((ok) => { answerStatus = () => ok({ data: [{ id: 'inv-123', invoice_number: 'INV-0200', status: 'posted', deleted_at: null }], error: null }); }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+      const router = createMemoryRouter([{ path: '/invoices/:id', element: <InvoiceDetail /> }], { initialEntries: ['/invoices/inv-999', '/invoices/inv-123'], initialIndex: 1 });
+      render(<RouterProvider router={router} />);
+      const ready = () => waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      await ready();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+      await act(async () => {});
+      await act(async () => { await router.navigate(-1); });
+      await ready();
+      await act(async () => { await router.navigate(1); });
+      await ready();
+      const before = invoiceReads;
+      await act(async () => answerStatus());
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', 'Already posted: INV-0200.'));
+      expect(invoiceReads).toBe(before);
+    });
+
     it('a group of one keeps the one-invoice words', async () => {
       mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000)]);
       await openLoaded();

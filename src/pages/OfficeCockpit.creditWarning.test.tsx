@@ -74,7 +74,8 @@ describe('Office Cockpit post all clean: credit limit', () => {
     expect(screen.queryByText(/credit limit, counting/)).not.toBeInTheDocument();
   });
 
-  it('opens no question when the list changed while the limit was checked', async () => {
+  it.each([['is read', null], ['cannot be read', 'fails']] as const)('says the list changed when it did while the limit was checked, also when the limit %s', async (_w, limit) => {
+    H.limit = limit;
     let answered = () => {};
     H.wait = new Promise<void>((done) => { answered = done; });
     render(<OfficeCockpit />);

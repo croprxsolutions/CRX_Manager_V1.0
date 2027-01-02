@@ -1674,8 +1674,16 @@ export function evaluateProductionAction({
     reviewNoticeRequests.push({ segment, repoDir: pushRepoDir, command });
   }
 
+  // `promote` and `rollback` change what production serves without a --prod flag
+  // (2026-12-25). Anything after a flag may be its value, so once a flag follows the
+  // program the subcommand may sit anywhere in that command; without one it must come
+  // next, so a sentence that mentions both words is not a deployment. Line
+  // continuations join first, and a separator inside quotes ends nothing.
+  const vercelText = command.replace(/[\\^`]\r?\n/g, " ")
+    .replace(/"[^"\r\n]*"|'[^'\r\n]*'/g, (quoted) => quoted.replace(/[;&|]/g, " "));
   const productionDeploy =
-    /\bvercel\b[^\r\n]*(?:--prod|--production)(?:\s|$)/i.test(command) ||
+    /\b(?:vercel|vc)\b[^\r\n]*(?:--prod|--production)(?:\s|$)/i.test(vercelText) ||
+    /\b(?:vercel|vc)(?:\.(?:cmd|exe|ps1))?(?:@[\w.^~-]+)?["']?\s+(?:-[^\r\n;&|]*?\s)?["']?(?:promote|rollback)(?![\w-])/i.test(vercelText) ||
     /\bsupabase\s+functions\s+deploy\b/i.test(command) ||
     /\bsupabase\s+(?:db\s+push|migration\s+up)\b/i.test(command) ||
     /\b(?:npm|pnpm|yarn)\s+(?:run\s+)?deploy\b/i.test(command);

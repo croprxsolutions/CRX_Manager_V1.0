@@ -12,6 +12,7 @@ export interface LikelyJob { job_id: string; job_number: string; job_date: strin
 /** What a check has to say. Only 'done' with no rows means that nothing was found. */
 export type Lookup<T> = { state: 'off' } | { state: 'checking' } | { state: 'failed' } | { state: 'done'; rows: T[] };
 
+export const CHECKING = 'Checking whether this work is already billed…';
 export const NOT_CHECKED = 'Could not check whether this work is already billed.';
 
 const isText = (v: unknown): v is string => typeof v === 'string' && v !== '';
@@ -67,7 +68,7 @@ export const jobName = (j: LikelyJob) => `${j.job_number} (${day(j.job_date)}, $
 /** The words added to a question that bills a job. Empty when nothing was found. */
 export function billingQuestionNote(lookup: Lookup<HandMadeBill>): string {
   if (lookup.state === 'off') return '';
-  if (lookup.state === 'checking') return ' Checking whether this work is already billed…';
+  if (lookup.state === 'checking') return ` ${CHECKING}`;
   if (lookup.state === 'failed') return ` ${NOT_CHECKED}`;
   return lookup.rows.length === 0 ? '' : ` This work may already be on a hand-made invoice: ${lookup.rows.map(billName).join(', ')}. Check before you bill it again.`;
 }

@@ -25,7 +25,7 @@ function held() {
 const onConfirm = vi.fn();
 const question = (jobId: string, open = true) => (
   <BillJobConfirmModal jobId={jobId} open={open} onClose={vi.fn()} onConfirm={onConfirm} title="Create Invoice" message="Bill it?" confirmLabel="Create" />);
-const note = (jobId: string, status = 'completed') => <MemoryRouter><HandMadeBillNote jobId={jobId} status={status} /></MemoryRouter>;
+const note = (jobId: string, status = 'completed', loads = 1) => <MemoryRouter><HandMadeBillNote jobId={jobId} status={status} loads={loads} /></MemoryRouter>;
 const typed = (props: Partial<Parameters<typeof LikelyJobsNote>[0]> = {}) => (
   <LikelyJobsNote on fieldIds={['f2', 'f1', 'f2']} productIds={['p1', null]} invoiceDate="2027-01-02" {...props} />);
 
@@ -74,7 +74,16 @@ describe('the note on a job', () => {
     answers([bill(1), bill(2), HIDDEN, bill(4), bill(5)]); render(note('a'));
     expect(await screen.findByRole('link', { name: /INV-1/ })).toHaveAttribute('href', '/invoices/field-app/inv-1');
     expect(screen.getAllByRole('link')).toHaveLength(4);
-    expect(screen.getByRole('status')).toHaveTextContent(/an invoice you cannot open, INV-4 .*, INV-5 [^,]*\. Make sure it is billed only once\./);
+    expect(screen.getByRole('status')).toHaveTextContent('an invoice you cannot open, INV-4 (draft, Jan 2, 2027), INV-5 (draft, Jan 2, 2027). Make sure it is billed only once.');
+  });
+  it('asks again when the page loads the job again, and drops what it said before', async () => {
+    const give = held(); const { rerender } = render(note('a'));
+    await act(async () => { give[0]([bill(1)]); });
+    expect(screen.getByText(/INV-1/)).toBeInTheDocument();
+    rerender(note('a', 'completed', 2));
+    expect(screen.queryByText(/INV-1/)).toBeNull();
+    await act(async () => { give[1]([bill(2)]); });
+    expect(screen.getByText(/INV-2/)).toBeInTheDocument();
   });
   it('gives no link to someone whose Field Invoices page is off', async () => {
     who.deniedPages = ['field-invoices']; answers([bill(1)]); render(note('a'));
@@ -94,7 +103,33 @@ describe('the note on a job', () => {
   });
 });
 
+describe('a slow check', () => {
+  it.each([['a job', () => note('a')], ['an invoice typed by hand', () => typed()]])('is said on %s once it takes two seconds', (_where, page) => {
+    vi.useFakeTimers();
+    try {
+      held(); render(page());
+      expect(screen.queryByRole('status')).toBeNull();
+      act(() => { vi.advanceTimersByTime(2000); });
+      expect(screen.getByRole('status')).toHaveTextContent('Checking whether this work is already billed');
+    } finally { vi.useRealTimers(); }
+  });
+});
+
 describe('the note on an invoice typed by hand', () => {
+  it('says so when it could not check, and nothing when nothing was found', async () => {
+    mockRpc.mockResolvedValueOnce({ data: null, error: new Error('down') }); const first = render(typed());
+    expect(await screen.findByRole('status')).toHaveTextContent('Could not check'); first.unmount();
+    answers([]); render(typed());
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+  it('drops a late answer for a date that was changed', async () => {
+    const give = held(); const { rerender } = render(typed()); rerender(typed({ invoiceDate: '2027-01-03' }));
+    await act(async () => { give[1]([job(2, false)]); });
+    await act(async () => { give[0]([job(1, true)]); });
+    expect(screen.getByRole('status')).toHaveTextContent('J-2');
+    expect(screen.getByRole('status')).not.toHaveTextContent('J-1');
+  });
   it('asks with what is typed and names the jobs', async () => {
     answers([job(1, true), job(2, false)]); render(typed());
     expect(await screen.findByRole('status')).toHaveTextContent('J-1 (Jan 2, 2027, already billed), J-2 (Jan 2, 2027, not billed yet). Make sure');
@@ -106,7 +141,8 @@ describe('the note on an invoice typed by hand', () => {
     rerender(typed({ invoiceDate: '2027-01-03' })); rerender(typed({ invoiceDate: '2027-01-03', productIds: ['p2'] })); rerender(typed({ invoiceDate: '2027-01-03', productIds: ['p2'], fieldIds: ['f3'] }));
     expect(mockRpc).toHaveBeenCalledTimes(4);
   });
-  it('does not ask with no field, no date, or when it is off', () => {
+  it('does not ask with no field, no date, a year half typed, or when it is off', () => {
+    render(typed({ invoiceDate: '0202-01-02' }));
     render(typed({ fieldIds: [] })); render(typed({ invoiceDate: '' })); render(typed({ on: false }));
     expect(mockRpc).not.toHaveBeenCalled();
   });

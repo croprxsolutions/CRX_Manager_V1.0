@@ -109,6 +109,15 @@ describe('UnbilledApplicationsPanel transfer intent recovery', () => {
     mockFrom.mockImplementation((table: string) => queryResult(table === 'jobs' ? [completedJob] : []));
   });
 
+  it('names a hand-made invoice for the same work in the question, for that job', async () => {
+    mockBills.mockResolvedValue({ data: [{ invoice_id: 'hand-1', invoice_number: 'INV-HAND', invoice_date: '2027-01-02', status: 'draft' }], error: null });
+    render(<UnbilledApplicationsPanel />);
+    await screen.findByText('J-TRANSFER-4004');
+    fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
+    await waitFor(() => expect(screen.getByRole('alertdialog', { name: 'Create Invoice' })).toHaveTextContent('INV-HAND'));
+    expect(mockBills.mock.calls).toEqual([['get_hand_made_bills_for_job', { p_job_id: completedJob.id }]]);
+  });
+
   it('allows the cutover refusal to retry immediately with the same request key', async () => {
     mockRpc.mockResolvedValue({
       data: null,

@@ -11,7 +11,8 @@
 --     field with the bill, when the bill is dated from 14 days before the work to 60 days after it, or 180 when they share a product.
 --   It changes no row, table, policy, trigger or existing function, and refuses no save.
 -- ACCESS: an active admin or sales rep with Job Schedule or Field Invoices; signed in only. For an invoice the rep may not open
---   (invoices_select) the answer says only that there is one: no id, number, date or state, as Split Billing already does.
+--   (invoices_select) the answer says only that there is one: no id, number, date or state, as Split Billing already does. That one
+--   is matched by field and season, never by its date or products, so moving a job's date cannot work them out.
 -- caller-analysis: get_hand_made_bills_for_job :: new; JobDetail.tsx and UnbilledApplicationsPanel.tsx (the screen change that follows)
 -- caller-analysis: get_jobs_like_hand_made_invoice :: new; FieldApplicationInvoice.tsx (the screen change that follows)
 -- ROLLBACK (its own reviewed migration, after the screens are reverted): scripts/smoke/hand-made-bill-warning-reverse.sql
@@ -36,18 +37,20 @@ RETURNS SETOF uuid LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public
 AS $function$
   SELECT j.id
     FROM public.jobs j
-    -- The work's days: the planned day and the day it was finished (today while in progress), whichever way round they are.
-    CROSS JOIN LATERAL (SELECT (COALESCE(j.field_work_done_at, j.completed_at, CASE WHEN j.status = 'in_progress' THEN now() END)
+    -- The work's days: the planned day and the day it was finished, whichever way round they are. In progress means today, even
+    -- when the field work is already marked done and waits for review.
+    CROSS JOIN LATERAL (SELECT (CASE WHEN j.status = 'in_progress' THEN now() ELSE COALESCE(j.field_work_done_at, j.completed_at) END
                                 AT TIME ZONE 'America/Chicago')::date AS done_on) d
    WHERE (p_job_id IS NULL OR j.id = p_job_id)
      AND j.deleted_at IS NULL
      AND j.status IN ('in_progress', 'completed', 'invoiced')
      AND j.field_ended_unsprayed_at IS NULL
      AND EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = j.id AND jf.field_id = ANY (p_field_ids))
-     AND p_invoice_date BETWEEN LEAST(j.job_date, d.done_on) - 14
+     -- No date: an invoice the caller may not open. Its season decides, in get_hand_made_bills_for_job.
+     AND (p_invoice_date IS NULL OR p_invoice_date BETWEEN LEAST(j.job_date, d.done_on) - 14
          AND GREATEST(j.job_date, d.done_on) + CASE WHEN EXISTS (
                SELECT 1 FROM public.job_chemicals c WHERE c.job_id = j.id AND c.product_id = ANY (p_product_ids)
-                  AND c.customer_supplied IS NOT TRUE) THEN 180 ELSE 60 END;
+                  AND c.customer_supplied IS NOT TRUE) THEN 180 ELSE 60 END);
 $function$;
 COMMENT ON FUNCTION public._jobs_like_field_bill(uuid[], uuid[], date, uuid) IS
   'Private: the jobs that look like the work a field bill covers (shared field, dates close, longer when a product is shared). The one rule of both hand-made bill lookups.';
@@ -95,10 +98,11 @@ BEGIN
      WHERE i.invoice_type = 'field_application' AND i.job_id IS NULL AND i.blend_ticket_id IS NULL
        AND i.deleted_at IS NULL AND i.status NOT IN ('voided', 'cancelled')
        AND EXISTS (SELECT 1 FROM public.invoice_items ii WHERE ii.invoice_id = i.id)
+       AND (o.may_open OR i.season = (SELECT COALESCE(j.season, public.current_season()) FROM public.jobs j WHERE j.id = p_job_id))
        AND EXISTS (SELECT 1 FROM public._jobs_like_field_bill(
              ARRAY(SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id = p_job_id),
              ARRAY(SELECT ii.product_id FROM public.invoice_items ii WHERE ii.invoice_id = i.id AND ii.product_id IS NOT NULL),
-             i.invoice_date, p_job_id))
+             CASE WHEN o.may_open THEN i.invoice_date END, p_job_id))
   ), '[]'::jsonb);
 END;
 $function$;

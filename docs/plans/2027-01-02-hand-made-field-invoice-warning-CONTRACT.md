@@ -39,7 +39,7 @@ One migration: two read-only functions over one private rule. `SECURITY DEFINER`
 - `get_hand_made_bills_for_job(p_job_id uuid)`: each match's id, number, date and state. For one the caller may not open, only that there is one.
 - `get_jobs_like_hand_made_invoice(p_field_ids uuid[], p_product_ids uuid[], p_invoice_date date)`: each match's job id, number, date, state and `billed`. It takes what is typed, so it works before the first Save. `billed` means a live invoice of the job or of its blend ticket, not the job's status.
 
-A rep may not read another rep's invoice, so the answer says only "an invoice you cannot open", as Split Billing already does. No amount, customer or line is returned to anyone.
+A rep may not read another rep's invoice, so the answer says only "an invoice you cannot open", as Split Billing already does. No amount, customer or line is returned to anyone. Such an invoice is matched by field and season, never by its date or products: otherwise moving the job's date until the warning goes away would show the date. The price is a vaguer warning, all season.
 
 Undo: revert the screens, then drop the functions. Nothing stored depends on them.
 
@@ -60,6 +60,7 @@ Undo: revert the screens, then drop the functions. Nothing stored depends on the
 - A job on part of a grouped field and an invoice on the whole group: only the same field matches.
 - A job sprayed more than 14 days before its planned day, or completed before the finish time was kept (2026-12): judged by the days the job does have.
 - A tank-stock job's shared product is read from the recipe, not from what the tanks used. It only moves the 60 or 180 day limit.
+- A Split Billing invoice saves its fields by name only. Two farms with a field of the same name in one split are both named; a name given to another field of the split since then can miss one.
 - The Split Billing page with no job picked shows no note while typing. The job's own warning still finds that bill.
 
 ## Proof cases
@@ -71,7 +72,7 @@ Database, on a real migrated database as the real caller:
 3. When the invoice is voided, cancelled, deleted, empty, or came from a job or blend ticket, then it is not named. Every live state is.
 4. When the field differs, or the date is a day outside the range, then it is not named. The first and last day are, with and without a shared product.
 5. When the job is planned, cancelled, deleted or never sprayed, then it is not named. A job finished long after its planned day counts from both days.
-6. When another rep made the invoice, then the rep learns only that there is one, unless they are its salesman. The row rules give the same answer.
+6. When another rep made the invoice, then the rep learns only that there is one, unless they are its salesman. The row rules give the same answer. Changing the job's dates or products never changes what the rep is told.
 7. When a driver, applicator, office login, deactivated user, rep with both pages off or signed-out caller asks, then it is refused.
 8. When several fields and products are shared, then an invoice or job is named once. A job its blend ticket billed says so.
 9. When there are 4,000 jobs and 4,000 invoices, then each answers in under 3 seconds.
@@ -98,3 +99,5 @@ Astra (`gpt-6.3-astra`, high), 2027-01-02, cold: 63 points. Settled against the 
 - **Corrected later:** the answer to point 36 was wrong. The double-bill flags never name a hand-made invoice, so another rep's invoice now gives no number, date or state. Found by the access review before the first commit.
 
 Luna, 2027-01-02, round 1: one MED, refuted. Where a grouped bill cannot say which payer has the field (no shares, or a split whose field was renamed since), every invoice of the group is named. That is meant: this only warns, it says "may", and staff can open the invoice and then bill the job. Naming none would hide a real double bill.
+
+Sol, 2027-01-02, round 1: one HIGH, two MED, two LOW. Fixed: the match for an invoice the rep may not open (HIGH), a job marked done but still in progress (MED), and a live check that could pass without checking anything (both LOW). Split Billing's field names (MED) are listed under Not covered.

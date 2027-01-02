@@ -3,8 +3,9 @@
 -- ----------------------------------------------------------------------------
 -- Writes nothing. As the signed-in role (authenticated) with real profiles:
 --   A  an active admin: for the newest 50 jobs, every invoice named is a live field invoice with no job and no blend ticket;
---      and its fields, products and date name that job back;
---   B  an active driver or applicator and an unknown id: refused; signed out (anon): no EXECUTE.
+--      and its fields, products and date name that job back; each job that can match is found by its own fields and planned day; and
+--      an ungrouped hand-made invoice on a job's field and planned day is named;
+--   B  an active driver or applicator and an unknown id: both lookups refuse by permission; signed out (anon): no EXECUTE.
 -- HOW TO RUN: npm run smoke:live -- --spec hand_made_bill_warning (one statement; ends in SMOKE_PASS_ROLLBACK).
 -- ============================================================================
 DO $smoke$
@@ -20,6 +21,7 @@ DECLARE
   v_invoice public.invoices%ROWTYPE;
   v_fails text := '';
   v_seen int := 0;
+  v_found int := 0;
 BEGIN
   IF to_regprocedure('public.get_hand_made_bills_for_job(uuid)') IS NULL THEN
     RAISE EXCEPTION 'SMOKE_PREREQ: 20270510150000_hand_made_bill_warning is not applied';
@@ -28,10 +30,25 @@ BEGIN
   IF v_admin IS NULL THEN RAISE EXCEPTION 'SMOKE_SETUP: needs an active admin'; END IF;
   PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
-  FOR v_job IN SELECT id FROM public.jobs WHERE deleted_at IS NULL ORDER BY job_date DESC, id LIMIT 50 LOOP
+  FOR v_job IN SELECT j.id, j.job_date, ARRAY(SELECT jf.field_id FROM public.job_fields jf WHERE jf.job_id = j.id) AS fields FROM public.jobs j
+                WHERE j.deleted_at IS NULL AND j.status IN ('in_progress', 'completed', 'invoiced') AND j.field_ended_unsprayed_at IS NULL
+                  AND j.job_date IS NOT NULL AND EXISTS (SELECT 1 FROM public.job_fields jf WHERE jf.job_id = j.id)
+                ORDER BY j.job_date DESC, j.id LIMIT 50 LOOP
     SET LOCAL ROLE authenticated;
     v_bills := public.get_hand_made_bills_for_job(v_job.id);
+    v_jobs := public.get_jobs_like_hand_made_invoice(v_job.fields, '{}', v_job.job_date);
     RESET ROLE;
+    v_found := v_found + 1;
+    IF NOT v_jobs @> jsonb_build_array(jsonb_build_object('job_id', v_job.id)) THEN
+      v_fails := v_fails || ' [A: a job is not found by its own fields and day]';
+    END IF;
+    IF EXISTS (SELECT 1 FROM public.field_app_locations l JOIN public.invoices i ON i.id = l.invoice_id
+                WHERE l.field_id = ANY (v_job.fields) AND i.invoice_group_id IS NULL AND i.invoice_date = v_job.job_date
+                  AND i.invoice_type = 'field_application' AND i.job_id IS NULL AND i.blend_ticket_id IS NULL AND i.deleted_at IS NULL
+                  AND i.status NOT IN ('voided', 'cancelled') AND EXISTS (SELECT 1 FROM public.invoice_items ii WHERE ii.invoice_id = i.id)
+                  AND NOT v_bills @> jsonb_build_array(jsonb_build_object('invoice_id', i.id))) THEN
+      v_fails := v_fails || ' [A: a hand-made invoice on the same field and day is not named]';
+    END IF;
     FOR v_bill IN SELECT * FROM jsonb_array_elements(v_bills) LOOP
       v_seen := v_seen + 1;
       SELECT * INTO v_invoice FROM public.invoices WHERE id = (v_bill ->> 'invoice_id')::uuid;
@@ -57,7 +74,16 @@ BEGIN
       SET LOCAL ROLE authenticated;
       PERFORM public.get_hand_made_bills_for_job(gen_random_uuid());
       v_fails := v_fails || ' [B: answered someone who is not office]';
-    EXCEPTION WHEN raise_exception THEN NULL;
+    EXCEPTION WHEN raise_exception OR insufficient_privilege THEN
+      IF SQLERRM NOT LIKE 'Permission denied%' THEN v_fails := v_fails || ' [B: refused for another reason]'; END IF;
+    END;
+    RESET ROLE;
+    BEGIN
+      SET LOCAL ROLE authenticated;
+      PERFORM public.get_jobs_like_hand_made_invoice(ARRAY[gen_random_uuid()], NULL, NULL);
+      v_fails := v_fails || ' [B: answered someone who is not office]';
+    EXCEPTION WHEN raise_exception OR insufficient_privilege THEN
+      IF SQLERRM NOT LIKE 'Permission denied%' THEN v_fails := v_fails || ' [B: refused for another reason]'; END IF;
     END;
     RESET ROLE;
   END LOOP;
@@ -66,6 +92,6 @@ BEGIN
     v_fails := v_fails || ' [B: signed-out visitors may call it]';
   END IF;
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
-  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: % named invoice(s) checked', v_seen;
+  RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: % job(s) and % named invoice(s) checked', v_found, v_seen;
 END
 $smoke$;

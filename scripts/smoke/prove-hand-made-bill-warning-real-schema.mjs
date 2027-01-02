@@ -177,6 +177,8 @@ function main() {
     assert.deepEqual([-30, -29].map((on) => jobsNamed([NORTH], [], on).length), [1, 0]);
     clear();
     job([NORTH], { planned: -200, status: 'in_progress' }); assert.equal(jobsNamed([NORTH], [], 0).length, 1, 'work still going counts up to today'); clear();
+    const waiting = job([NORTH], { planned: -100, status: 'in_progress', changes: `field_work_done_at = (${day(-90)} + time '12:00') AT TIME ZONE 'America/Chicago'` });
+    assert.deepEqual([jobsNamed([NORTH], [], 0), jobsNamed([NORTH], [], 61)], [[waiting], []], 'marked done but not reviewed still counts up to today'); clear();
     for (const [status, seen] of [['scheduled', 0], ['in_progress', 1], ['completed', 1], ['cancelled', 0], ['invoiced', 1]]) { job([NORTH], { status }); assert.equal(jobsNamed([NORTH], [MIX]).length, seen, status); clear(); }
     for (const changes of ['deleted_at = now()', 'field_ended_unsprayed_at = now()']) { const J = job([NORTH], { changes }); bill([NORTH]); assert.deepEqual([named(J), jobsNamed([NORTH], [MIX])], [[], []]); clear(); }
     say('5 WHICH JOBS: the dates run from the planned day to the day finished, Central time; planned, cancelled, deleted and never-sprayed jobs are left out');
@@ -194,6 +196,19 @@ function main() {
       assert.equal(reads, `n${look(uid).filter(Array.isArray).length}`, 'an invoice is named exactly when its row can be read');
     }
     say("6 ANOTHER REP'S INVOICE: the rep learns only that there is one, unless they are its salesman; the same answer the row rules give");
+    {
+      const K = job([OTHER], { status: 'in_progress' }); bill([OTHER], { by: REP2 });
+      const told = [];
+      for (const planned of [-400, -75, -15, 0, 14, 15, 60, 61, 181, 400]) for (const product of [MIX, OIL]) for (const status of ['in_progress', 'completed']) {
+        fixture(`UPDATE public.jobs SET job_date = ${day(planned)}, status = '${status}', completed_at = CASE WHEN '${status}' = 'completed' THEN ${day(planned)}::timestamptz END WHERE id = '${K}';
+          UPDATE public.job_chemicals SET product_id = '${product}' WHERE job_id = '${K}';`);
+        told.push(answer(REP, billsCall(K)));
+      }
+      for (const t2 of told) assert.deepEqual(t2, [hidden]);
+      assert.deepEqual(named(K), [], 'the admin, who may open it, still gets the date rule');
+      fixture(`UPDATE public.jobs SET season = 2026 WHERE id = '${K}';`); assert.deepEqual(answer(REP, billsCall(K)), [], 'another season never');
+      say(`6b NOTHING TO WORK OUT: ${told.length} changes of a job's dates, state and product never change what the rep is told of a hidden invoice; another season names none`);
+    }
     for (const call of [billsCall(J), jobsCall([NORTH], [MIX])]) {
       for (const uid of [ADMIN, REP, HALF_REP]) assert.equal(refusal(uid, call), 'answered');
       for (const uid of [USERS.driver, USERS.applicator, OFFICE, GONE, id('77')]) assert.match(refusal(uid, call), /Permission denied/);
@@ -231,10 +246,12 @@ function main() {
       INSERT INTO public.field_app_locations (invoice_id, field_id) SELECT ('7c7d0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, CASE WHEN n % 20 = 0 THEN '${NORTH}' ELSE '${OTHER}' END::uuid FROM generate_series(1, 4000) n;`);
     root('ANALYZE public.jobs, public.job_fields, public.invoices, public.invoice_items, public.field_app_locations;');
     const t0 = Date.now(); const a = answer(ADMIN, billsCall('7c7b0000-0000-4000-8000-000000000020')); const t1 = Date.now(); const b = answer(ADMIN, jobsCall([NORTH], [MIX])); const t2 = Date.now();
+    const c = answer(REP, billsCall('7c7b0000-0000-4000-8000-000000000020')); const t3 = Date.now();
+    assert.ok(c.length > 0 && t3 - t2 < 3000, `rep ${t3 - t2} ms`);
     assert.ok(a.length > 0 && b.length > 0);
     assert.ok(t1 - t0 < 3000 && t2 - t1 < 3000, `${t1 - t0} ms, ${t2 - t1} ms`);
     clear();
-    say(`9 SIZE: with 4,000 jobs and 4,000 invoices the answers took ${t1 - t0} ms and ${t2 - t1} ms, starting psql included`);
+    say(`9 SIZE: with 4,000 jobs and 4,000 invoices the answers took ${t1 - t0} ms, ${t2 - t1} ms and, for a rep who may open none, ${t3 - t2} ms, starting psql included`);
   }
   {
     const live = readFileSync(path.join(SMOKE, 'smoke-hand-made-bill-warning.sql'), 'utf8');

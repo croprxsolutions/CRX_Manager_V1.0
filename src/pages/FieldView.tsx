@@ -213,6 +213,22 @@ function readCompletion(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldA
   return { fields };
 }
 
+/** What Complete Job sends: blanks as null, and the acres as confirmed. */
+function appliedInfoOf(form: CompleteForm, fields: ReturnType<typeof readCompletion>['fields']) {
+  return {
+    wind_speed: form.wind_speed || null,
+    wind_direction: form.wind_direction || null,
+    temperature: form.temperature || null,
+    humidity: form.humidity || null,
+    actual_gallons_applied: form.actual_gallons_applied || null,
+    notes: form.notes || null,
+    field_acres: fields,
+    // The crew checked every field's acres in the form and the confirm box (#3806): a rep on another person's
+    // booking is refused without it.
+    ...(fields?.length ? { acres_confirmed: true } : {}),
+  };
+}
+
 /** The confirm box's words: the acres being confirmed and what completing does, after a warning when the bill cannot follow the acres sprayed. */
 function completeConfirm(card: CompletionCard | null, detail: CardDetail | undefined, fieldAcres: CompleteForm['fieldAcres'], isOnline: boolean) {
   const does = isOnline
@@ -824,18 +840,7 @@ export default function FieldView() {
       return;
     }
 
-    const appliedInfo = {
-      wind_speed: completeForm.wind_speed || null,
-      wind_direction: completeForm.wind_direction || null,
-      temperature: completeForm.temperature || null,
-      humidity: completeForm.humidity || null,
-      actual_gallons_applied: completeForm.actual_gallons_applied || null,
-      notes: completeForm.notes || null,
-      field_acres: acreage.fields,
-      // The crew checked every field's acres in the form and the confirm box (#3806): a rep on another person's
-      // booking is refused without it.
-      ...(acreage.fields && acreage.fields.length > 0 ? { acres_confirmed: true } : {}),
-    };
+    const appliedInfo = appliedInfoOf(completeForm, acreage.fields);
     const completeScope = card.job_id;
     const rpcParams = {
       p_job_id: card.job_id,

@@ -69,33 +69,31 @@ export async function generateYearEndSummaryPdf(
   const showYoY = options?.show_yoy_comparison ?? true;
 
   let y = 0;
-  let pageNum = 0;
 
-  // ── Page footer callback ───────────────────────────────────────────
-  const drawPageFooter = () => {
-    try {
-      pageNum++;
-      const footerY = pageH - 20;
+  // ── Footer, drawn once per page after the last section ─────────────
+  const drawPageFooters = () => {
+    const pages = doc.getNumberOfPages();
+    const generated = new Date().toLocaleDateString();
+    const footerY = pageH - 20;
+    for (let page = 1; page <= pages; page += 1) {
+      doc.setPage(page);
       doc.setDrawColor(200, 200, 200);
       doc.line(margin, footerY - 6, pageW - margin, footerY - 6);
+      doc.setFont('helvetica', 'normal');
       doc.setFontSize(7);
       doc.setTextColor(160, 160, 160);
       doc.text(
-        `${COMPANY_LEGAL_NAME}  •  Season Summary generated ${new Date().toLocaleDateString()}  •  Page ${pageNum}`,
+        `${COMPANY_LEGAL_NAME}  •  Season Summary generated ${generated}  •  Page ${page} of ${pages}`,
         pageW / 2,
         footerY,
         { align: 'center' },
       );
-    } catch (e) {
-      // eslint-disable-next-line no-console
-      console.error('yearEndSummaryPdf: drawPageFooter failed', e);
     }
   };
 
   // ── Check page space & add new page if needed ──────────────────────
   const ensureSpace = (needed: number) => {
     if (y + needed > pageH - 50) {
-      drawPageFooter();
       doc.addPage();
       y = margin;
     }
@@ -310,7 +308,6 @@ export async function generateYearEndSummaryPdf(
           console.error('yearEndSummaryPdf: didParseCell failed', e);
         }
       },
-      didDrawPage: drawPageFooter,
     });
 
     y = (doc as JsPDFWithAutoTable).lastAutoTable.finalY + 15;
@@ -385,7 +382,6 @@ export async function generateYearEndSummaryPdf(
             5: { cellWidth: 70, halign: 'right', fontStyle: 'bold' },
           },
           alternateRowStyles: { fillColor: ALT_ROW_BG },
-          didDrawPage: drawPageFooter,
         });
 
         y = (doc as JsPDFWithAutoTable).lastAutoTable.finalY + 6;
@@ -513,29 +509,31 @@ export async function generateYearEndSummaryPdf(
         7: { cellWidth: 40, halign: 'center', textColor: RED, fontStyle: 'bold', fontSize: 7 },
       },
       alternateRowStyles: { fillColor: ALT_ROW_BG },
-      didDrawPage: drawPageFooter,
     });
 
     y = (doc as JsPDFWithAutoTable).lastAutoTable.finalY + 10;
 
-    // Totals row
+    // Totals: one line each, so no label sits on an amount
+    ensureSpace(opening > 0 ? 58 : 44);
     doc.setDrawColor(200, 200, 200);
     doc.line(pageW - margin - 200, y, pageW - margin, y);
     y += 14;
     doc.setFontSize(9);
     doc.setFont('helvetica', 'bold');
     doc.setTextColor(...CHARCOAL);
+    const totalLine = (label: string, cents: number, color = CHARCOAL) => {
+      doc.setTextColor(...CHARCOAL);
+      doc.text(label, pageW - margin - 200, y);
+      doc.setTextColor(...color);
+      doc.text(fmt(cents), pageW - margin, y, { align: 'right' });
+    };
     if (opening > 0) {
-      doc.text('Opening Balance:', pageW - margin - 200, y);
-      doc.text(fmt(opening), pageW - margin - 70, y, { align: 'right' });
+      totalLine('Opening Balance:', opening);
       y += 14;
     }
-    doc.text('Total Invoiced:', pageW - margin - 200, y);
-    doc.text(fmt(fin.total_invoiced_cents), pageW - margin - 70, y, { align: 'right' });
-    doc.text('Balance:', pageW - margin - 55, y);
-    const balColor = fin.outstanding_balance_cents > 0 ? RED : CRX_GREEN;
-    doc.setTextColor(...balColor);
-    doc.text(fmt(fin.outstanding_balance_cents), pageW - margin, y, { align: 'right' });
+    totalLine('Total Invoiced:', fin.total_invoiced_cents);
+    y += 14;
+    totalLine('Balance due:', fin.outstanding_balance_cents, fin.outstanding_balance_cents > 0 ? RED : CRX_GREEN);
 
     y += 20;
   }
@@ -608,14 +606,13 @@ export async function generateYearEndSummaryPdf(
       },
       columnStyles: shareColStyles,
       alternateRowStyles: { fillColor: ALT_ROW_BG },
-      didDrawPage: drawPageFooter,
     });
 
     y = (doc as JsPDFWithAutoTable).lastAutoTable.finalY + 15;
   }
 
-  // ── Final page footer ──────────────────────────────────────────────
-  drawPageFooter();
+  // ── Page footers ──────────────────────────────────────────────
+  drawPageFooters();
 
   return doc;
 }

@@ -36,7 +36,7 @@ Another pass on the same field can match too. The warning shows numbers and date
 
 One migration: two read-only functions over one private rule. `SECURITY DEFINER`, `STABLE`, `search_path = public, pg_temp`. An active admin or sales rep with Job Schedule or Field Invoices; signed in only; no anon or service grant.
 
-- `get_hand_made_bills_for_job(p_job_id uuid)`: each match's id, number, date and state. For one the caller may not open, only that there is one.
+- `get_hand_made_bills_for_job(p_job_id uuid)`: each match's id, number, date and state. For those the caller may not open, one entry that says only that there is one.
 - `get_jobs_like_hand_made_invoice(p_field_ids uuid[], p_product_ids uuid[], p_invoice_date date)`: each match's job id, number, date, state and `billed`. It takes what is typed, so it works before the first Save. `billed` means a live invoice of the job or of its blend ticket, not the job's status.
 
 A rep may not read another rep's invoice, so the answer says only "an invoice you cannot open", as Split Billing already does. No amount, customer or line is returned to anyone. Such an invoice is matched by field and season, never by its date or products: otherwise moving the job's date until the warning goes away would show the date. The price is a vaguer warning, all season.
@@ -72,7 +72,7 @@ Database, on a real migrated database as the real caller:
 3. When the invoice is voided, cancelled, deleted, empty, or came from a job or blend ticket, then it is not named. Every live state is.
 4. When the field differs, or the date is a day outside the range, then it is not named. The first and last day are, with and without a shared product.
 5. When the job is planned, cancelled, deleted or never sprayed, then it is not named. A job finished long after its planned day counts from both days.
-6. When another rep made the invoice, then the rep learns only that there is one, unless they are its salesman. The row rules give the same answer. Changing the job's dates or products never changes what the rep is told.
+6. When another rep made the invoice, then the rep learns only that there is one, not how many, unless they are its salesman. The row rules give the same answer. Changing the job's dates or products never changes what the rep is told.
 7. When a driver, applicator, office login, deactivated user, rep with both pages off or signed-out caller asks, then it is refused.
 8. When several fields and products are shared, then an invoice or job is named once. A job its blend ticket billed says so.
 9. When there are 4,000 jobs and 4,000 invoices, then each answers in under 3 seconds.
@@ -101,3 +101,5 @@ Astra (`gpt-6.3-astra`, high), 2027-01-02, cold: 63 points. Settled against the 
 Luna, 2027-01-02, round 1: one MED, refuted. Where a grouped bill cannot say which payer has the field (no shares, or a split whose field was renamed since), every invoice of the group is named. That is meant: this only warns, it says "may", and staff can open the invoice and then bill the job. Naming none would hide a real double bill.
 
 Sol, 2027-01-02, round 1: one HIGH, two MED, two LOW. Fixed: the match for an invoice the rep may not open (HIGH), a job marked done but still in progress (MED), and a live check that could pass without checking anything (both LOW). Split Billing's field names (MED) are listed under Not covered.
+
+Sol, 2027-01-02, round 2: one HIGH, one MED, five LOW, all fixed. Hidden invoices now give one entry together, so a rep cannot count them (HIGH). The list limit is 5,000, not 500, so a large invoice is still checked (MED). The LOWs tightened the proof and the live check. Live has no spray job yet, so there the live check says ACCESS ONLY rather than claiming that it compared anything.

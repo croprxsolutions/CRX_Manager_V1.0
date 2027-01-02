@@ -11,8 +11,8 @@
 --     field with the bill, when the bill is dated from 14 days before the work to 60 days after it, or 180 when they share a product.
 --   It changes no row, table, policy, trigger or existing function, and refuses no save.
 -- ACCESS: an active admin or sales rep with Job Schedule or Field Invoices; signed in only. For an invoice the rep may not open
---   (invoices_select) the answer says only that there is one: no id, number, date or state, as Split Billing already does. That one
---   is matched by field and season, never by its date or products, so moving a job's date cannot work them out.
+--   (invoices_select) the answer says only that there is one: no id, number, date, state or how many, as Split Billing already does.
+--   It is matched by field and season, never by its date or products, so moving a job's date cannot work them out.
 -- caller-analysis: get_hand_made_bills_for_job :: new; JobDetail.tsx and UnbilledApplicationsPanel.tsx (the screen change that follows)
 -- caller-analysis: get_jobs_like_hand_made_invoice :: new; FieldApplicationInvoice.tsx (the screen change that follows)
 -- ROLLBACK (its own reviewed migration, after the screens are reverted): scripts/smoke/hand-made-bill-warning-reverse.sql
@@ -89,10 +89,11 @@ BEGIN
                    JOIN public.fields f ON f.id = g.field_id WHERE g.invoice_group_id = l.invoice_group_id)) IS NOT TRUE
            ELSE true END
     )
-    SELECT jsonb_agg(CASE WHEN o.may_open
-               THEN jsonb_build_object('invoice_id', i.id, 'invoice_number', i.invoice_number, 'invoice_date', i.invoice_date, 'status', i.status)
-               ELSE jsonb_build_object('invoice_id', NULL, 'invoice_number', NULL, 'invoice_date', NULL, 'status', NULL) END
-             ORDER BY o.may_open DESC, CASE WHEN o.may_open THEN i.invoice_date END, CASE WHEN o.may_open THEN i.invoice_number END)
+    -- Those the caller may open, then one empty entry for all the others together.
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('invoice_id', i.id, 'invoice_number', i.invoice_number, 'invoice_date', i.invoice_date, 'status', i.status)
+                              ORDER BY i.invoice_date, i.invoice_number) FILTER (WHERE o.may_open), '[]'::jsonb)
+           || CASE WHEN bool_or(NOT o.may_open)
+                THEN '[{"invoice_id": null, "invoice_number": null, "invoice_date": null, "status": null}]'::jsonb ELSE '[]'::jsonb END
       FROM touched t JOIN public.invoices i ON i.id = t.id
       CROSS JOIN LATERAL (SELECT (v_all OR i.created_by = v_actor OR i.salesman_id = v_actor) IS TRUE AS may_open) o
      WHERE i.invoice_type = 'field_application' AND i.job_id IS NULL AND i.blend_ticket_id IS NULL
@@ -107,7 +108,7 @@ BEGIN
 END;
 $function$;
 COMMENT ON FUNCTION public.get_hand_made_bills_for_job(uuid) IS
-  'Read-only, active admin or sales rep: live field invoices typed by hand that look like this job''s work. Every value is null for one the caller may not open. Advice only.';
+  'Read-only, active admin or sales rep: live field invoices typed by hand that look like this job''s work. One entry with every value null stands for all those the caller may not open. Advice only.';
 
 CREATE FUNCTION public.get_jobs_like_hand_made_invoice(p_field_ids uuid[], p_product_ids uuid[], p_invoice_date date)
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = public, pg_temp
@@ -115,8 +116,8 @@ AS $function$
 BEGIN
   PERFORM public.require_admin_or_sales_rep();
   PERFORM public.require_my_page(ARRAY['jobs', 'field-invoices']);
-  IF cardinality(p_field_ids) > 500 OR cardinality(p_product_ids) > 500 THEN
-    RAISE EXCEPTION 'HAND_MADE_BILL_TOO_MANY: at most 500 fields and 500 products at a time' USING ERRCODE = 'invalid_parameter_value';
+  IF cardinality(p_field_ids) > 5000 OR cardinality(p_product_ids) > 5000 THEN
+    RAISE EXCEPTION 'HAND_MADE_BILL_TOO_MANY: at most 5000 fields and 5000 products at a time' USING ERRCODE = 'invalid_parameter_value';
   END IF;
   RETURN COALESCE((
     SELECT jsonb_agg(jsonb_build_object('job_id', j.id, 'job_number', j.job_number, 'job_date', j.job_date, 'status', j.status,

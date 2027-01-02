@@ -4,8 +4,9 @@
 -- Writes nothing. As the signed-in role (authenticated) with real profiles:
 --   A  an active admin: for the newest 50 jobs, every invoice named is a live field invoice with no job and no blend ticket;
 --      and its fields, products and date name that job back; each job that can match is found by its own fields and planned day; and
---      an ungrouped hand-made invoice on a job's field and planned day is named;
---   B  an active driver or applicator and an unknown id: both lookups refuse by permission; signed out (anon): no EXECUTE.
+--      an ungrouped hand-made invoice on a job's field and planned day is named; an unknown job or field gives an empty answer. With
+--      no job that can match (live has none until field work is in use) it says ACCESS ONLY;
+--   B  an active driver, an active applicator and an unknown id: both lookups refuse by permission; signed out (anon): no EXECUTE.
 -- HOW TO RUN: npm run smoke:live -- --spec hand_made_bill_warning (one statement; ends in SMOKE_PASS_ROLLBACK).
 -- ============================================================================
 DO $smoke$
@@ -66,7 +67,15 @@ BEGIN
       END IF;
     END LOOP;
   END LOOP;
-  FOR v_who IN (SELECT id FROM public.profiles WHERE role IN ('driver', 'applicator') AND is_active = true ORDER BY id LIMIT 2)
+  SET LOCAL ROLE authenticated;
+  v_bills := public.get_hand_made_bills_for_job(gen_random_uuid());
+  v_jobs := public.get_jobs_like_hand_made_invoice(ARRAY[gen_random_uuid()], NULL, NULL);
+  RESET ROLE;
+  IF v_bills IS DISTINCT FROM '[]'::jsonb OR v_jobs IS DISTINCT FROM '[]'::jsonb THEN
+    v_fails := v_fails || ' [A: an unknown job or field did not give an empty answer]';
+  END IF;
+  FOR v_who IN (SELECT id FROM public.profiles WHERE role = 'driver' AND is_active = true ORDER BY id LIMIT 1)
+               UNION ALL (SELECT id FROM public.profiles WHERE role = 'applicator' AND is_active = true ORDER BY id LIMIT 1)
                UNION ALL SELECT gen_random_uuid() LOOP
     PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', v_who, 'role', 'authenticated')::text, true);
     PERFORM set_config('request.jwt.claim.sub', v_who::text, true);
@@ -92,6 +101,9 @@ BEGIN
     v_fails := v_fails || ' [B: signed-out visitors may call it]';
   END IF;
   IF v_fails <> '' THEN RAISE EXCEPTION 'SMOKE_FAIL:%', v_fails; END IF;
+  IF v_found = 0 THEN
+    RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: ACCESS ONLY. No job here can match yet, so matching was not checked; the prover covers it';
+  END IF;
   RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK: % job(s) and % named invoice(s) checked', v_found, v_seen;
 END
 $smoke$;

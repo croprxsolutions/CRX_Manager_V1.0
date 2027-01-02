@@ -3,7 +3,7 @@
  * Real-schema proof for 20270510150000_hand_made_bill_warning.sql.
  * Contract: docs/plans/2027-01-02-hand-made-field-invoice-warning-CONTRACT.md, database proof cases.
  *
- * Replays every migration before the candidate in a network-disabled PostgreSQL container, saves hand-made invoices and bills jobs
+ * Restores the baseline and replays the migrations after it, up to the candidate (not the parked or ledger-only ones), in a network-disabled PostgreSQL container, saves hand-made invoices and bills jobs
  * through the real functions, and asks both lookups as the signed-in API role in a read-only transaction. Invented data only.
  *
  * Run: node scripts/smoke/prove-hand-made-bill-warning-real-schema.mjs   (needs Docker; never touches live)
@@ -28,7 +28,7 @@ const state = (s) => `status = '${s}'${['draft', 'unposted', 'cancelled'].includ
 const root = (sql) => psql(sql, { user: 'supabase_admin' });
 const fixture = (sql) => root(`BEGIN; SET LOCAL session_replication_role = replica; ${sql} COMMIT;`);
 const today = () => scalar("SELECT (now() AT TIME ZONE 'America/Chicago')::date;");
-let DAY;
+let DAY; let SEASON;
 const day = (n) => `(DATE '${DAY}' + (${n}))`;
 
 function seed() {
@@ -55,7 +55,7 @@ let serial = 0;
 function job(fields, { products = [MIX], planned = 0, status = 'completed', supplied = false, changes = '' } = {}) {
   const J = id(`f${String(++serial).padStart(4, '0')}`);
   fixture(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, total_acres, carrier_rate_gpa, season, stock_path)
-      VALUES ('${J}', 'PROVER-${serial}', '${FARM_A}', ${day(planned)}, '${status}', '${ADMIN}', 40, 10, 2027, 'at_completion');
+      VALUES ('${J}', 'PROVER-${serial}', '${FARM_A}', ${day(planned)}, '${status}', '${ADMIN}', 40, 10, ${SEASON}, 'at_completion');
     ${fields.map((f, i) => `INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${J}', '${f}', 40, ${i});`).join('\n')}
     ${products.map((p, i) => `INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
       VALUES ('${J}', '${p}', 5, 'gal', 0.125, 'gal', 3000, 500, ${i}, ${supplied});`).join('\n')}
@@ -100,7 +100,7 @@ const bodies = () => scalar(`SELECT md5(string_agg(p.oid::regprocedure::text || 
 
 function main() {
   buildContainer({ stopBefore: CANDIDATE });
-  seed(); DAY = today();
+  seed(); DAY = today(); SEASON = Number(scalar('SELECT public.current_season();'));
   const before = bodies();
   applyAsOneMessage(FILE);
   assert.match(applyAsOneMessage(FILE, { allowFailure: true }).stderr, /already applied/);
@@ -197,17 +197,17 @@ function main() {
     }
     say("6 ANOTHER REP'S INVOICE: the rep learns only that there is one, unless they are its salesman; the same answer the row rules give");
     {
-      const K = job([OTHER], { status: 'in_progress' }); bill([OTHER], { by: REP2 });
+      const K = job([OTHER], { status: 'in_progress' }); bill([OTHER], { by: REP2 }); bill([OTHER], { by: REP2 }); bill([OTHER], { by: ADMIN });
       const told = [];
       for (const planned of [-400, -75, -15, 0, 14, 15, 60, 61, 181, 400]) for (const product of [MIX, OIL]) for (const status of ['in_progress', 'completed']) {
         fixture(`UPDATE public.jobs SET job_date = ${day(planned)}, status = '${status}', completed_at = CASE WHEN '${status}' = 'completed' THEN ${day(planned)}::timestamptz END WHERE id = '${K}';
           UPDATE public.job_chemicals SET product_id = '${product}' WHERE job_id = '${K}';`);
         told.push(answer(REP, billsCall(K)));
       }
-      for (const t2 of told) assert.deepEqual(t2, [hidden]);
+      for (const t2 of told) assert.deepEqual(t2, [hidden], 'three hidden invoices are one entry');
       assert.deepEqual(named(K), [], 'the admin, who may open it, still gets the date rule');
-      fixture(`UPDATE public.jobs SET season = 2026 WHERE id = '${K}';`); assert.deepEqual(answer(REP, billsCall(K)), [], 'another season never');
-      say(`6b NOTHING TO WORK OUT: ${told.length} changes of a job's dates, state and product never change what the rep is told of a hidden invoice; another season names none`);
+      fixture(`UPDATE public.jobs SET season = ${SEASON - 1} WHERE id = '${K}';`); assert.deepEqual(answer(REP, billsCall(K)), [], 'another season never');
+      say(`6b NOTHING TO WORK OUT: ${told.length} changes of a job's dates, state and product never change what the rep is told of three hidden invoices, which is only that there is one; another season names none`);
     }
     for (const call of [billsCall(J), jobsCall([NORTH], [MIX])]) {
       for (const uid of [ADMIN, REP, HALF_REP]) assert.equal(refusal(uid, call), 'answered');
@@ -220,7 +220,7 @@ function main() {
     say('7 ACCESS: admin, and a rep with either page; refused for driver, applicator, office, deactivated, unknown, a rep with both pages off, and signed out');
     assert.deepEqual([answer(ADMIN, 'public.get_hand_made_bills_for_job(NULL)'), answer(ADMIN, billsCall(id('98'))), answer(ADMIN, 'public.get_jobs_like_hand_made_invoice(NULL,NULL,NULL)'), answer(ADMIN, jobsCall([], [MIX]))], [[], [], [], []]);
     assert.deepEqual(jobsNamed([NORTH, NORTH], [MIX, MIX], null), [J], 'no date means today, and a repeat counts once');
-    assert.match(refusal(ADMIN, jobsCall(Array(501).fill(NORTH), [MIX])), /HAND_MADE_BILL_TOO_MANY/); assert.equal(refusal(ADMIN, jobsCall(Array(500).fill(NORTH), [MIX])), 'answered');
+    assert.match(refusal(ADMIN, jobsCall(Array(5001).fill(NORTH), [MIX])), /HAND_MADE_BILL_TOO_MANY/); assert.equal(refusal(ADMIN, jobsCall(Array(5000).fill(NORTH), [MIX])), 'answered');
     clear();
   }
   {
@@ -237,10 +237,10 @@ function main() {
   {
     // 4,000 jobs and 4,000 hand-made invoices, a busy 200 of each on one field.
     fixture(`INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, created_by, season, stock_path)
-        SELECT ('7c7b0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'BIG-' || n, '${FARM_A}', ${day(0)} - (n % 300), 'completed', '${ADMIN}', 2027, 'at_completion' FROM generate_series(1, 4000) n;
+        SELECT ('7c7b0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'BIG-' || n, '${FARM_A}', ${day(0)} - (n % 300), 'completed', '${ADMIN}', ${SEASON}, 'at_completion' FROM generate_series(1, 4000) n;
       INSERT INTO public.job_fields (job_id, field_id, acres_to_treat) SELECT ('7c7b0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, CASE WHEN n % 20 = 0 THEN '${NORTH}' ELSE '${OTHER}' END::uuid, 40 FROM generate_series(1, 4000) n;
       INSERT INTO public.invoices (id, invoice_number, customer_id, invoice_type, status, invoice_date, season, created_by)
-        SELECT ('7c7d0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'BIGINV-' || n, '${FARM_A}', 'field_application', 'draft', ${day(0)} - (n % 300), 2027, '${ADMIN}' FROM generate_series(1, 4000) n;
+        SELECT ('7c7d0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, 'BIGINV-' || n, '${FARM_A}', 'field_application', 'draft', ${day(0)} - (n % 300), ${SEASON}, '${ADMIN}' FROM generate_series(1, 4000) n;
       INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents)
         SELECT ('7c7d0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, '${MIX}', 'x', 1, 1, 1 FROM generate_series(1, 4000) n;
       INSERT INTO public.field_app_locations (invoice_id, field_id) SELECT ('7c7d0000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid, CASE WHEN n % 20 = 0 THEN '${NORTH}' ELSE '${OTHER}' END::uuid FROM generate_series(1, 4000) n;`);
@@ -248,15 +248,19 @@ function main() {
     const t0 = Date.now(); const a = answer(ADMIN, billsCall('7c7b0000-0000-4000-8000-000000000020')); const t1 = Date.now(); const b = answer(ADMIN, jobsCall([NORTH], [MIX])); const t2 = Date.now();
     const c = answer(REP, billsCall('7c7b0000-0000-4000-8000-000000000020')); const t3 = Date.now();
     assert.ok(c.length > 0 && t3 - t2 < 3000, `rep ${t3 - t2} ms`);
+    const crowded = [[ADMIN, billsCall('7c7b0000-0000-4000-8000-000000000001')], [REP, billsCall('7c7b0000-0000-4000-8000-000000000001')], [ADMIN, jobsCall([OTHER], [MIX])]].map(([uid, call]) => {
+      const from = Date.now(); assert.ok(answer(uid, call).length > 0); const ms = Date.now() - from; assert.ok(ms < 3000, `crowded field: ${ms} ms`); return ms;
+    });
     assert.ok(a.length > 0 && b.length > 0);
     assert.ok(t1 - t0 < 3000 && t2 - t1 < 3000, `${t1 - t0} ms, ${t2 - t1} ms`);
     clear();
-    say(`9 SIZE: with 4,000 jobs and 4,000 invoices the answers took ${t1 - t0} ms, ${t2 - t1} ms and, for a rep who may open none, ${t3 - t2} ms, starting psql included`);
+    say(`9 SIZE: with 4,000 jobs and 4,000 invoices the answers took ${t1 - t0} ms, ${t2 - t1} ms and, for a rep who may open none, ${t3 - t2} ms; on a field with 3,800 of each, ${crowded.join(', ')} ms, starting psql included`);
   }
   {
     const live = readFileSync(path.join(SMOKE, 'smoke-hand-made-bill-warning.sql'), 'utf8');
+    assert.match(psql(live, { allowFailure: true }).stderr, /SMOKE_PASS_ROLLBACK: ACCESS ONLY/);
     job([NORTH]); bill([NORTH]);
-    assert.match(psql(live, { allowFailure: true }).stderr, /SMOKE_PASS_ROLLBACK/);
+    assert.match(psql(live, { allowFailure: true }).stderr, /SMOKE_PASS_ROLLBACK: 1 job\(s\) and 1 named/);
     psql(`BEGIN; ${readFileSync(path.join(SMOKE, 'hand-made-bill-warning-reverse.sql'), 'utf8')} COMMIT;`);
     assert.equal(scalar("SELECT count(*) FROM pg_proc WHERE proname IN ('_jobs_like_field_bill','get_hand_made_bills_for_job','get_jobs_like_hand_made_invoice');"), '0');
     assert.equal(bodies(), before);

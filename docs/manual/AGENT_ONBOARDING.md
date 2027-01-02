@@ -88,7 +88,7 @@ If a guard blocks you, the correct response is to **fix the underlying problem t
 | Wrote or changed a migration | Migration Review and Ship | Specialist review and apply proofs. Dev and staging migrations run through CI after merge. A live apply belongs to Claude and follows the Ship gates. |
 | Preparing a Codex push | Codex Review and Ship | Review the whole committed branch against its current PR base with Luna at extra-high effort. A qualifying Sol proof can cover a Sol-list push under Ship's rules. |
 | Ordinary qualifying code | Ship | Terra final review under the workflow's off-list rules. |
-| A change on the Sol list | Ship | At most two Luna rounds, then Sol at high effort before opening the PR. The exact paths and when Sol must run again are linked in Ship. |
+| A change on the Sol list | Ship | One Luna round (a second only after big fixes), then Sol at high effort before opening the PR. The exact paths and when Sol must run again are linked in Ship. |
 | Whole-project or live health check | Audit or Spot Check Prod | Point-in-time health report. |
 | Foundation-wide review | Codex Gauntlet or Review Workflow | Wide review that complements review of a specific change. |
 | Compare Claude and Codex findings | Agent Pair Review | Reconciles evidence and verdicts. |

@@ -2573,7 +2573,7 @@ not json
     assert.deepEqual(nextSolRound(reruns, [h1, h2, h3], h3), { round: 3, counted: 3 }, "rounds: a new head is the next round");
     assert.deepEqual(nextSolRound(reruns, [h1, h2], h2), { round: 2, counted: 2 }, "rounds: rerunning an already-reviewed head keeps its round");
     assert.deepEqual(nextSolRound("", [h1], h1), { round: 1, counted: 1 }, "rounds: the first run is round 1");
-    assert.equal(solRoundLine({ round: 2, counted: 2, prNumber: 1524 }), "Sol round 2 on PR #1524 (counted round 2 unless it ends clean; counted round 6 needs Mason).", "rounds: plain line");
+    assert.equal(solRoundLine({ round: 2, counted: 2, prNumber: 1524 }), "Sol round 2 on PR #1524 (counted round 2 unless it ends clean; counted round 3 needs a root-cause step, counted round 4 needs Mason).", "rounds: plain line");
     assert.match(solRoundLine({ round: 3, counted: 1, prNumber: null }), /^Sol round 3 on this branch \(no PR yet\) \(counted round 1 .*ask Mason the business trade-off/, "rounds: the third real round points at the stop rule, clean rounds or not");
     // A round that ended clean does not count; every other ending does (Mason, 2027-01-01).
     {
@@ -2620,8 +2620,8 @@ not json
           const rounds = nextSolRound(ledgerOf(...runs), shas, next);
           return { ...rounds, ...solRoundGate({ ...rounds, prNumber: 1653, decisionLog: "", today: "2026-11-09" }) };
         };
-        const fifth = stop([a, "clean"], [b, "clean"], [c, "clean"], [d, "blockers"], [e, "blockers"], [f, "blockers"], [g]);
-        assert.deepEqual([fifth.round, fifth.counted, fifth.refuse], [8, 5, false], "clean rounds: three clean and four others leave a fifth counted round");
+        const second = stop([a, "clean"], [b, "clean"], [c, "clean"], [d, "clean"], [e, "clean"], [f, "clean"], [g]);
+        assert.deepEqual([second.round, second.counted, second.refuse], [8, 2, false], "clean rounds: six clean and one other leave a second counted round");
         const sixth = stop([a, "clean"], [b, "clean"], [c, "blockers"], [d, "blockers"], [e, "blockers"], [f, "blockers"], [g]);
         assert.deepEqual([sixth.round, sixth.counted, sixth.refuse], [8, 6, true], "clean rounds: the sixth counted round still refuses");
         assert.match(sixth.message, /Sol round 8 on PR #1653 and counted round 6 \(a round that ended clean does not count\), so no Sol tokens were spent/, "clean rounds: the stop names both numbers");
@@ -2641,8 +2641,31 @@ not json
       assert.ok(body.includes("const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });\n  if (blocked) recordSolRound(ledger, headBefore, gatePr, runToken, \"blockers\");"), "clean rounds: a blocked run records blockers");
       assert.equal(body.split("recordSolRound(").length - 1, 3, "clean rounds: run() records nowhere else");
     }
-    // Hard stop from round 6 (Mason, 2026-12-09; round 5 from 2026-11-09, after PR 1653 reached round 8).
+    // Hard stop from round 4 (Mason, 2027-01-02; round 6 from 2026-12-09, round 5 from 2026-11-09, after PR 1653 reached round 8).
     const today = "2026-11-09";
+    // Two rounds not clean: the third needs a named root cause, the fourth needs Mason (Mason, 2027-01-02).
+    {
+      const gate = (counted, extra = {}) => solRoundGate({ round: counted + 3, counted, prNumber: 1653, decisionLog: "", today, ...extra });
+      for (const counted of [1, 2]) assert.deepEqual(gate(counted), { refuse: false, message: null }, `root cause: counted round ${counted} runs freely`);
+      const third = gate(3);
+      assert.equal(third.refuse, true, "root cause: counted round 3 refuses without the flag");
+      assert.match(third.message, /^SOL ROOT-CAUSE STOP: 2 Sol rounds .*no Sol tokens were spent.*Step 3C.*--after-root-cause .*counted round 4 needs Mason/, "root cause: says what to do next");
+      assert.deepEqual(gate(3, { rootCause: "two places round the same line" }), { refuse: false, message: null }, "root cause: the flag allows counted round 3");
+      const dry = gate(3, { dryRun: true });
+      assert.deepEqual([dry.refuse, /ROOT-CAUSE STOP/.test(dry.message)], [false, true], "root cause: a dry run reports, never refuses");
+      for (const counted of [4, 5]) {
+        const stop = gate(counted, { rootCause: "again" });
+        assert.deepEqual([stop.refuse, /ask Mason/.test(stop.message)], [true, true], `root cause: the flag never replaces Mason at counted round ${counted}`);
+      }
+      assert.equal(gate(2, { rootCause: "early" }).refuse, true, "root cause: the flag is refused before the stop asks for it");
+      const mason = `## ${today} — PR #1653 Sol round 4\n\n**Decision (Mason, ${today}):** go on.\n`;
+      for (const counted of [3, 4]) assert.equal(gate(counted, { decisionLog: mason }).refuse, false, `root cause: Mason's own entry allows counted round ${counted}`);
+      assert.equal(parseArgs(["--after-root-cause", " one line "]).rootCause, "one line", "root cause: the flag parses");
+      assert.equal(parseArgs([]).rootCause, null, "root cause: off by default");
+      for (const argv of [["--after-root-cause"], ["--after-root-cause", " "], ["--after-root-cause", "--dry-run"]]) assert.throws(() => parseArgs(argv), /needs the root cause/, "root cause: a reason is required");
+      const source = readFileSync(fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url)), "utf8");
+      assert.equal(source.split("rootCause: options.rootCause").length - 1, 2, "root cause: both the dry run and the full run pass the flag to the gate");
+    }
     const logWith = (heading, body) => `# Decision Log\n\n## ${heading}\n\n${body}\n\n## 2026-11-01 — older\n\nPR #1653 old note.\n`;
     const named = logWith("2026-11-09 — Rounding stays per line on #1653", "**Decision (Mason):** keep it.");
     const r5 = solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Something else", "No PR here."), today });
@@ -2815,7 +2838,7 @@ not json
       assert.equal(solRoundGate({ round: 6, prNumber: find({ ancestor: false }) ?? undefined, decisionLog: named, today }).refuse, true, "branch PR: an unverified PR leaves the stop in place");
       assert.match(solRoundStatusLine({ round: 6, prNumber: find(), decisionLog: named, today }), /round 6 on PR #3947 .*: found\)\.$/, "branch PR: the status line names the PR");
     }
-    assert.deepEqual(solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 5 proceeds");
+    assert.deepEqual(solRoundGate({ round: 2, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 2 proceeds");
     // #3150: lines appended under an older entry did not count, and the stop did not say so.
     assert.match(r5.message, /under an older entry.*does not count/, "round stop: says appending to an older entry does not count");
     assert.match(r5.message, /docs\/manual\/decision-log\.d\/2026-11-09-pr1653-sol-round6.md/, "round stop: names the new file");
@@ -2836,7 +2859,7 @@ not json
       assert.equal(Number(status.match(/would be round (\d+) on PR #1916/)?.[1]), round, "round line: prints the round the stop uses");
       assert.equal(Number(gate.message.match(/Sol round (\d+) on PR #1916/)?.[1]), round, "round line: the stop names the same round");
       assert.equal(round, 6, "round line: pre-PR runs count");
-      assert.match(status, /counted rounds 1-5 run freely; from counted round 6 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
+      assert.match(status, /counted rounds 1-2 run freely; counted round 3 needs --after-root-cause; from counted round 4 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
       assert.match(solRoundStatusLine({ round, prNumber: 1916, decisionLog: logWith("2026-11-09 — X", "**Decision (Mason):** #1916"), today }), /: found\)\.$/, "round line: says when the unlock is present");
       assert.match(solRoundStatusLine({ round: 1, prNumber: null, decisionLog: "", today }), /round 1 on this branch \(no PR yet\)/, "round line: no PR yet");
     }

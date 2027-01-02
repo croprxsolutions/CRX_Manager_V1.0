@@ -42,7 +42,7 @@
 > retried. An interrupted review or a failed save of its verdict leaves its slots in place. Check the recorded process
 > and compare the review result with the counter before recovering the slots.
 > **Sol-list changes (Mason, 2026-12-09):** when the diff touches a Sol-list path (`docs/reference/sol-required-paths.md`, the
-> merge guard's `solRiskPathProblem`), the cap is 2 (`SOL_LIST_LUNA_ROUND_LIMIT`) and the stop sends the author to Sol; no
+> merge guard's `solRiskPathProblem`), the cap is 2 (`SOL_LIST_LUNA_ROUND_LIMIT`; `ship.md` Step 6 normally uses one) and the stop sends the author to Sol; no
 > `--after-*` flag lifts it. Other SQL or money-named files off that list keep the six-round cap (Mason, 2026-12-10).
 >
 > **Luna runs code health first (Mason, 2026-11-06).** When the reviewed diff touches `src/`, `scripts/luna-review.mjs`
@@ -228,7 +228,7 @@
 > runs `scripts/check-doc-drift.mjs` (about a second) against the reviewed base and refuses on any `FAIL`, so a stale
 > "Last verified" stamp is fixed before Sol instead of voiding its proof (PR #1650, the sixth time).
 > **Sol round hard stop (Mason, 2026-11-09).** Every full run prints "Sol round N" and its counted round (ledger `sol-rounds.jsonl`, counted
-> per branch commit; a round that ended clean does not count since 2027-01-01); from the third run it adds the AGENTS.md stop-rule reminder. From counted round 6 (round 5 until 2026-12-09) the run refuses with no Codex call
+> per branch commit; a round that ended clean does not count since 2027-01-01); from the third run it adds the AGENTS.md stop-rule reminder. At counted round 3 (Mason, 2027-01-02) the run refuses with no Codex call unless `--after-root-cause "<cause>"` is passed; it takes the caller's word that `codex-review` Step 3C was done. From counted round 4 (round 6 until 2027-01-02, round 5 until 2026-12-09) the run refuses with no Codex call
 > and nothing recorded (`solRoundGate()`), unless the decision log at the reviewed head (`docs/manual/DECISION_LOG.md` or any `docs/manual/decision-log.d/*.md`, each file read on its own; `decisionLogAt()`) has an entry whose
 > heading carries a real date of today (Central) or later, with a `**Decision` line naming Mason, that names the PR as `#<n>`. So: ask Mason the business
 > trade-off, record his answer naming the PR as a new `decision-log.d/` file, commit, re-run. **Before a PR exists (Mason, 2026-12-11, #3330)**

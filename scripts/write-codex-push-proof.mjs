@@ -2335,7 +2335,7 @@ export function nextSolRound(ledgerText, branchCommits, headSha) {
 // round is the real number of the run; counted is where it stands against the stop below.
 export function solRoundLine({ round, counted, prNumber }) {
   const where = Number.isInteger(prNumber) ? `PR #${prNumber}` : "this branch (no PR yet)";
-  const line = `Sol round ${round} on ${where} (counted round ${counted} unless it ends clean; counted round ${SOL_ROUND_HARD_STOP} needs Mason).`;
+  const line = `Sol round ${round} on ${where} (counted round ${counted} unless it ends clean; counted round ${SOL_ROOT_CAUSE_ROUND} needs a root-cause step, counted round ${SOL_ROUND_HARD_STOP} needs Mason).`;
   return round >= 3
     ? `${line} If the same mechanism (lock, timer, guard, rounding rule) keeps coming back, stop and ask Mason the business trade-off that would delete it (AGENTS.md, Operating Contract).`
     : line;
@@ -2343,12 +2343,16 @@ export function solRoundLine({ round, counted, prNumber }) {
 
 // ── Sol round hard stop (Mason, 2026-11-09) ─────────────────────────────────
 // PR 1653 reached Sol round 8 while the round-3 line above only warned. From
-// counted round 6 (round 5 until Mason's 2026-12-09 "max 5 Sol rounds"; rounds that ended clean stopped counting
-// 2027-01-01) a full Sol run refuses, spending nothing, until the decision log on the
+// counted round 4 (Mason, 2027-01-02; round 6 from 2026-12-09, round 5 before; rounds that ended clean stopped
+// counting 2027-01-01) a full Sol run refuses, spending nothing, until the decision log on the
 // reviewed head (DECISION_LOG.md or a decision-log.d/ file) has an entry dated today
 // (Central) or later that names the PR.
 // --dry-run reports the refusal but still exits 0; carries never count rounds.
-export const SOL_ROUND_HARD_STOP = 6;
+export const SOL_ROUND_HARD_STOP = 4;
+// Two rounds that did not end clean mean patching is not working (Mason, 2027-01-02): 45 of 311 pull requests used 45%
+// of all Sol runs. The next run refuses, spending nothing, until Astra has named the root cause and the caller says so
+// with --after-root-cause "<root cause>". The tool takes the caller's word, like luna-review's --after-* flags.
+export const SOL_ROOT_CAUSE_ROUND = 3;
 // The stop prints a fill-in template; pasted unfilled it must not unlock the round.
 const DECISION_PLACEHOLDER = "<what Mason decided>";
 
@@ -2476,11 +2480,23 @@ export function verifiedBranchPr({ gh, isAncestor, owner, name, branch, baseRef,
 // { refuse, message }: refuse is never true for a dry run; message is null when the round may run.
 // counted decides; round only names the run (left out, every round counts).
 // preprIssue (from verifiedPreprIssue) counts only while there is no PR, and only for the entry naming it with `branch`.
-export function solRoundGate({ round, counted = round, prNumber, decisionLog, today, dryRun = false, preprIssue = null, branch = "" }) {
+export function solRoundGate({ round, counted = round, prNumber, decisionLog, today, dryRun = false, preprIssue = null, branch = "", rootCause = null }) {
   const unlocked = Number.isInteger(prNumber)
     ? decisionLogNamesPr(decisionLog, prNumber, today)
     : Number.isInteger(preprIssue) && decisionLogIssuesForBranch(decisionLog, branch, today).includes(preprIssue);
-  if (counted < SOL_ROUND_HARD_STOP || unlocked) return { refuse: false, message: null };
+  if (rootCause && counted < SOL_ROOT_CAUSE_ROUND) {
+    return { refuse: !dryRun, message: `--after-root-cause is only accepted from counted round ${SOL_ROOT_CAUSE_ROUND}; this would be counted round ${counted}. Re-run without it. No Sol tokens were spent.` };
+  }
+  if (counted < SOL_ROOT_CAUSE_ROUND || unlocked || (counted < SOL_ROUND_HARD_STOP && rootCause)) return { refuse: false, message: null };
+  if (counted < SOL_ROUND_HARD_STOP) {
+    return {
+      refuse: !dryRun,
+      message:
+        `SOL ROOT-CAUSE STOP: ${counted - 1} Sol rounds on this branch did not end clean, so no Sol tokens were spent. Stop patching. ` +
+        "Have Astra name the root cause (codex-review Step 3C), fix that and everything else it breaks in one commit, then re-run with " +
+        `--after-root-cause "<the root cause in one line>". Never pass it without doing the step. If this round does not end clean either, counted round ${SOL_ROUND_HARD_STOP} needs Mason.`,
+    };
+  }
   const pr = Number.isInteger(prNumber) ? `#${prNumber}` : null;
   const message =
     `SOL ROUND STOP: this would be Sol round ${round} on ${pr ? `PR ${pr}` : "this branch"} and counted round ${counted} (a round that ended clean does not count), so no Sol tokens were spent. ` +
@@ -2512,7 +2528,7 @@ export function solRoundStatusLine({ round, counted = round, prNumber, decisionL
   const found = hasPr
     ? decisionLogNamesPr(decisionLog, prNumber, today)
     : Number.isInteger(preprIssue) && decisionLogIssuesForBranch(decisionLog, branch, today).includes(preprIssue);
-  return `Sol round: this would be round ${round} on ${where} and counted round ${counted} unless it ends clean (counted rounds 1-${SOL_ROUND_HARD_STOP - 1} run freely; ` +
+  return `Sol round: this would be round ${round} on ${where} and counted round ${counted} unless it ends clean (counted rounds 1-${SOL_ROOT_CAUSE_ROUND - 1} run freely; counted round ${SOL_ROOT_CAUSE_ROUND} needs --after-root-cause; ` +
     `from counted round ${SOL_ROUND_HARD_STOP} a decision-log entry dated ${today} or later must name ` +
     `${hasPr ? "this PR" : "this PR, or before it opens an open issue and this branch"}: ${found ? "found" : "none yet"}).`;
 }
@@ -2620,7 +2636,7 @@ function solRoundPr(root, preflight, headSha, target) {
   }) ?? undefined;
 }
 
-// The pre-PR unlock's facts; GitHub is asked only at counted round 6+ with no PR at the head.
+// The pre-PR unlock's facts; GitHub is asked only at counted round 4+ with no PR at the head.
 function preprUnlockFacts(root, { counted, prNumber, decisionLog, today, headSha }) {
   if (counted < SOL_ROUND_HARD_STOP || Number.isInteger(prNumber)) return { branch: "", preprIssue: null };
   const branch = runGit(["symbolic-ref", "--short", "-q", "HEAD"], { cwd: root });
@@ -3763,12 +3779,16 @@ export function parseArgs(argv) {
   // dies on the clock is indistinguishable from a run that had nothing to say, so
   // the cap must sit well clear of a normal review, not just above the last one.
   // 1200s is ~2.3x the measured worst case and still leaves a hung run bounded.
-  const parsed = { dryRun: false, help: false, carryForward: false, carryRestamp: false, carryPostApply: false, carryOwnerAccepted: false, timeoutSec: DEFAULT_TIMEOUT_SEC };
+  const parsed = { dryRun: false, help: false, carryForward: false, carryRestamp: false, carryPostApply: false, carryOwnerAccepted: false, rootCause: null, timeoutSec: DEFAULT_TIMEOUT_SEC };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--timeout") {
       const n = Number(argv[++i]);
       if (Number.isFinite(n) && n > 0) parsed.timeoutSec = n;
+    } else if (arg === "--after-root-cause") {
+      const reason = String(argv[++i] ?? "").trim();
+      if (!reason || reason.startsWith("--")) throw new Error("--after-root-cause needs the root cause in one line, in quotes.");
+      parsed.rootCause = reason;
     } else if (arg === "--dry-run") {
       parsed.dryRun = true;
     } else if (arg === "--carry-forward") {
@@ -3805,6 +3825,8 @@ function usage() {
     `  --timeout <sec>  Max seconds for the Codex review (default ${DEFAULT_TIMEOUT_SEC}). A timeout writes no`,
     "                   proof; it means the review was cut off, not that it found problems.",
     "  --dry-run        Resolve the binary and print the command; do not run Codex.",
+    "  --after-root-cause \"<cause>\"  Required at the third round that is not clean: Astra has named the",
+    "                   root cause (codex-review Step 3C) and this head fixes it.",
     "  --carry-forward  hotfix/ and release/ only: after merging origin/main into an already-reviewed",
     "                   branch, keep that clean review instead of paying for a full one: carries with",
     "                   no model call only when nothing needs a look (--dry-run says which); shared",
@@ -4070,7 +4092,7 @@ export function run(argv = process.argv.slice(2)) {
     process.stdout.write(`[dry-run] Would be: ${solRoundLine({ round, counted, prNumber })}\n`);
     const lateDates = futureDecisionLogDates(runGit(["diff", "-U0", reviewBase, head, "--", DECISION_LOG_PATH, `${DECISION_LOG_DIR}/`], { cwd: root }), today);
     if (lateDates) process.stdout.write(`[dry-run] Would REFUSE: ${lateDates}\n`);
-    const gate = solRoundGate({ round, counted, prNumber, decisionLog, today, dryRun: true, ...prepr });
+    const gate = solRoundGate({ round, counted, prNumber, decisionLog, today, dryRun: true, rootCause: options.rootCause, ...prepr });
     if (gate.message) process.stdout.write(`[dry-run] Would REFUSE: ${gate.message}\n`);
     return 0;
   }
@@ -4156,7 +4178,7 @@ export function run(argv = process.argv.slice(2)) {
   // closed meanwhile is seen (Sol MED).
   const gatePr = Number.isInteger(preflight.facts?.pr?.number) ? roundPr : solRoundPr(root, preflight, headBefore, target);
   const gatePrepr = prepr.preprIssue === null && gatePr === roundPr ? prepr : preprUnlockFacts(root, { counted, prNumber: gatePr, decisionLog, today, headSha: headBefore });
-  const roundGate = solRoundGate({ round, counted, prNumber: gatePr, decisionLog, today, ...gatePrepr });
+  const roundGate = solRoundGate({ round, counted, prNumber: gatePr, decisionLog, today, rootCause: options.rootCause, ...gatePrepr });
   if (roundGate.refuse) {
     process.stderr.write(`${roundGate.message}\n`);
     return 1;
@@ -4175,6 +4197,7 @@ export function run(argv = process.argv.slice(2)) {
     return 1;
   }
   process.stdout.write(`${solRoundLine({ round, counted, prNumber: gatePr })}\n`);
+  if (options.rootCause) process.stdout.write(`Root cause given: ${options.rootCause}\n`);
   recordSolRound(ledger, headBefore, gatePr, runToken);
   let reviewWorkspace;
   let result;

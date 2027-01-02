@@ -559,7 +559,7 @@ if (part(4)) {
   assert.equal(three.spawned, 2);
   assert.deepEqual(three.exits, [EXIT_FINDINGS, EXIT_FINDINGS, EXIT_FINDINGS]);
   assert.match(three.printed, /Sol-list change \("supabase\/migrations\/x\.sql" is in a path that always needs Sol/);
-  assert.match(three.printed, /run Sol \(\/codex-review Step 3B\)[\s\S]*the sixth Sol round that did not end clean needs Mason's decision/);
+  assert.match(three.printed, /run Sol \(\/codex-review Step 3B\)[\s\S]*after two rounds that did not end clean, Astra names the root cause first \(Step 3C\), and after three Mason decides/);
   assert.match(three.printed, /LUNA RESULT: STOPPED after 2 whole-branch Luna rounds on this branch \(exit 1\)\. Codex was not called\./);
   const replanned = lunaRoundsOn("src/lib/invoiceMath.ts", JSON.stringify({ "feature luna-rounds": 2 }),
     [["--after-new-approach", "Mason: block, not warn"]]);

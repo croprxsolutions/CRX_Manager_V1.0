@@ -56,10 +56,20 @@ function filedNumberText(label: string, value: unknown, unit: string | null, pri
   return Number.isFinite(n) ? print(n) : `${[label, 'filed as', `"${text}"`, unit].filter(Boolean).join(' ')}, not a measured number`;
 }
 
+/** Older records can hold a rate that is not per acre ("oz/cwt"): its own unit prints, never "/ac" after it. */
+function filedRate(n: number, unit: string | null): string {
+  if (!unit) return `rate ${formatRatePerAcre(n, unit)} (unit not filed)`;
+  return /\/|\bper\b/i.test(unit) ? `rate ${plainAmount(n)} ${unit}` : `rate ${formatRatePerAcre(n, unit)}`;
+}
+
+/** The PDF font has no thirds, eighths or prime marks: one of them garbles the whole line. */
+const PDF_SYMBOLS: Record<string, string> = { '⅓': '1/3', '⅔': '2/3', '⅛': '1/8', '⅜': '3/8', '⅝': '5/8', '⅞': '7/8', '′': "'", '″': '"' };
+const pdfSymbols = (text: string) => text.replace(/[⅓⅔⅛⅜⅝⅞′″]/g, (c) => PDF_SYMBOLS[c]);
+
 /** A product as the files print it: amount, rate per acre, EPA number and restricted-use mark, all as filed. */
 function fileProductText(p: ApplicationProduct): string {
-  const amount = filedNumberText('amount', p.quantity, p.unit, (n) => [plainAmount(n), p.unit].filter(Boolean).join(' ')) || 'amount not known';
-  const rate = filedNumberText('rate', p.rate_per_acre, p.rate_unit, (n) => `rate ${formatRatePerAcre(n, p.rate_unit)}`);
+  const amount = filedNumberText('amount', p.quantity, p.unit, (n) => `${plainAmount(n)} ${p.unit || '(unit not filed)'}`) || 'amount not known';
+  const rate = filedNumberText('rate', p.rate_per_acre, p.rate_unit, (n) => filedRate(n, p.rate_unit));
   return `${filedProductText(p, [amount, rate].filter(Boolean).join(', '))}${p.is_rup ? ' [Restricted use]' : ''}`;
 }
 
@@ -68,13 +78,19 @@ function formatProducts(products: ApplicationProduct[]): string {
   return products.map(fileProductText).join(', ');
 }
 
+/** One product per line in the PDF, its mark never split over two lines. */
+function pdfProducts(products: ApplicationProduct[]): string {
+  if (!products || !Array.isArray(products)) return '';
+  return products.map((p) => fileProductText(p).replace('[Restricted use]', '[Restricted\u00A0use]')).join('\n');
+}
+
 /** '' when nothing is known. On a record with several fields the county list already carries each state, and field_state is empty. */
 function countyAndState(row: Record<string, unknown>): string {
   return [row.field_county, row.field_state].filter(Boolean).join(', ');
 }
 
 function volumeWithUnit(row: LogbookRow): string {
-  return row.total_volume == null ? '' : `${plainAmount(row.total_volume)} ${row.total_volume_unit || ''}`.trim();
+  return row.total_volume == null ? '' : `${plainAmount(row.total_volume)} ${row.total_volume_unit || '(unit not filed)'}`;
 }
 
 /** A row as the PDF prints it. The legal description goes under the field name, because the page has no room for one more column. */
@@ -82,7 +98,7 @@ function pdfRow(row: LogbookRow) {
   return {
     ...row,
     record_number: markedRecordNumber(row),
-    field_name: [row.field_name, row.field_legal_description && `Legal: ${row.field_legal_description}`].filter(Boolean).join('\n'),
+    field_name: [row.field_name, row.field_legal_description && `Legal (on file today): ${pdfSymbols(row.field_legal_description)}`].filter(Boolean).join('\n'),
     field_county: countyAndState(row),
     total_volume: volumeWithUnit(row),
   };
@@ -287,7 +303,7 @@ export default function LogbookReport() {
         { key: 'applicator_name', header: 'Pilot' },
         { key: 'faa_certificate', header: 'FAA Certificate' },
         { key: 'field_name', header: 'Field' },
-        { key: 'field_legal_description', header: 'Legal description' },
+        { key: 'field_legal_description', header: 'Legal description (on file today)' },
         { key: 'field_county', header: 'County / State', format: (_v, row) => countyAndState(row) },
         { key: 'total_acres', header: 'Acres', format: plainAmount },
         { key: 'vehicle_name', header: 'Aircraft' },
@@ -302,7 +318,7 @@ export default function LogbookReport() {
         { key: 'customer_name', header: 'Customer' },
         { key: 'applicator_name', header: 'Applicator' },
         { key: 'field_name', header: 'Field' },
-        { key: 'field_legal_description', header: 'Legal description' },
+        { key: 'field_legal_description', header: 'Legal description (on file today)' },
         { key: 'total_acres', header: `Acres${fileScope.acres}`, format: plainAmount },
         { key: 'total_volume', header: `Volume${fileScope.amounts}`, format: plainAmount },
         // Its own column, so the volumes stay numbers a spreadsheet can add.
@@ -332,7 +348,7 @@ export default function LogbookReport() {
           { header: 'Acres', key: 'total_acres', align: 'right', format: plainAmount },
           { header: 'Aircraft', key: 'vehicle_name' },
           { header: 'N-Number', key: 'vehicle_registration' },
-          { header: 'Products', key: 'product_data', format: (v) => formatProducts(v as ApplicationProduct[]) },
+          { header: 'Products', key: 'product_data', format: (v) => pdfProducts(v as ApplicationProduct[]) },
         ]
       : [
           { header: 'Date', key: 'application_date' },
@@ -343,7 +359,7 @@ export default function LogbookReport() {
           { header: `Acres${fileScope.acres}`, key: 'total_acres', align: 'right', format: plainAmount },
           { header: `Volume${fileScope.amounts}`, key: 'total_volume', align: 'right' },
           { header: 'Vehicle', key: 'vehicle_name' },
-          { header: `Products${fileScope.amounts}`, key: 'product_data', format: (v) => formatProducts(v as ApplicationProduct[]) },
+          { header: `Products${fileScope.amounts}`, key: 'product_data', format: (v) => pdfProducts(v as ApplicationProduct[]) },
           { header: 'Weather', key: 'weather_conditions', format: (v) => formatWeather(v as LogbookRow['weather_conditions']) },
         ];
 

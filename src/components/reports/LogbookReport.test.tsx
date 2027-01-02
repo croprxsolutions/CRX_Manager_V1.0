@@ -207,7 +207,7 @@ it('exports amounts to four decimals, not as the long ones some spray records ho
   expect(csv).toMatch(/,"?40\.1"?,"?0"?,/);
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
   const pdf = (key: string) => downloadReportPdf.mock.lastCall?.[0].columns.find((c: { key: string }) => c.key === key).format;
-  expect([pdf('total_acres')(40.10000000000001), downloadReportPdf.mock.lastCall?.[0].data[0].total_volume]).toEqual(['40.1', '0']);
+  expect([pdf('total_acres')(40.10000000000001), downloadReportPdf.mock.lastCall?.[0].data[0].total_volume]).toEqual(['40.1', '0 (unit not filed)']);
 });
 
 it('says on By Customer, and in both its files, that a shared spray shows only this farm\'s part', async () => {
@@ -303,7 +303,7 @@ it.each(['customer', 'faa'] as const)('puts the EPA number filed with each produ
   await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'PDF' })); });
   const { columns, data } = downloadReportPdf.mock.lastCall![0];
   const column = columns.find((c: { key: string }) => c.key === 'product_data');
-  expect(column.format(data[0].product_data)).toBe(products);
+  expect(column.format(data[0].product_data)).toBe(products.replace(', ', '\n'));
 });
 
 /** Opens a logbook on these rows and reads both its files: the CSV's rows by heading, and the PDF's as it is asked to print them. */
@@ -350,18 +350,24 @@ it('shows the state of an aerial field that has no county, on the screen and in 
 
 it.each(['customer', 'faa'] as const)('puts the legal description, the rate and the restricted-use mark in both %s files', async (tab) => {
   const { csv, pdf } = await exportBoth(tab, [
-    { ...row('Full'), field_name: 'South', field_legal_description: 'NW 1/4 Sec 12, T27N R14E', product_data: [
+    { ...row('Full'), field_name: 'South', field_legal_description: 'NW ⅓ Sec 12, 40° 51′ N', product_data: [
       { product_name: 'Invented Herbicide', quantity: 20, unit: 'Gal', rate_per_acre: 2, rate_unit: 'qt', epa_registration: '987-654', is_rup: true },
       { product_name: 'Invented Adjuvant', quantity: null, unit: 'Gal', rate_per_acre: 0.25, rate_unit: 'pt/ac', epa_registration: null, is_rup: false },
-      { product_name: 'Invented Dye', quantity: 1, unit: 'Gal', rate_per_acre: null, rate_unit: null, epa_registration: null },
+      { product_name: 'Invented Dye', quantity: 1, unit: null, rate_per_acre: 2, rate_unit: null, epa_registration: null },
+      { product_name: 'Invented Seed Coat', quantity: 1, unit: 'Gal', rate_per_acre: 4, rate_unit: 'oz/cwt', epa_registration: null },
+      { product_name: 'Invented Oil', quantity: 1, unit: 'Gal', rate_per_acre: null, rate_unit: null, epa_registration: null },
     ] },
     { ...row('Bare'), field_name: 'North', field_legal_description: null, product_data: [] },
   ]);
   const part = tab === 'customer' ? ' (part, if shared)' : '';
-  const products = 'Invented Herbicide (20 Gal, rate 2 qt/ac) [EPA 987-654] [Restricted use], Invented Adjuvant (amount not known, rate 0.25 pt/ac), Invented Dye (1 Gal)';
-  for (const file of [csv, pdf]) expect(file.map((r) => r[`Products${part}`])).toEqual([products, '']);
-  expect(csv.map((r) => [r.Field, r['Legal description']])).toEqual([['South', 'NW 1/4 Sec 12, T27N R14E'], ['North', '']]);
-  expect(pdf.map((r) => r['Field and legal description'])).toEqual(['South\nLegal: NW 1/4 Sec 12, T27N R14E', 'North']);
+  // A rate filed per something else keeps its own unit: "oz/cwt" never reads as per acre.
+  const products = ['Invented Herbicide (20 Gal, rate 2 qt/ac) [EPA 987-654] [Restricted use]', 'Invented Adjuvant (amount not known, rate 0.25 pt/ac)',
+    'Invented Dye (1 (unit not filed), rate 2/ac (unit not filed))', 'Invented Seed Coat (1 Gal, rate 4 oz/cwt)', 'Invented Oil (1 Gal)'];
+  expect(csv.map((r) => r[`Products${part}`])).toEqual([products.join(', '), '']);
+  expect(pdf.map((r) => r[`Products${part}`])).toEqual([products.join('\n').replace('[Restricted use]', '[Restricted\u00A0use]'), '']);
+  expect(csv.map((r) => [r.Field, r['Legal description (on file today)']])).toEqual([['South', 'NW ⅓ Sec 12, 40° 51′ N'], ['North', '']]);
+  // The PDF font cannot draw a third or a prime mark.
+  expect(pdf.map((r) => r['Field and legal description'])).toEqual(["South\nLegal (on file today): NW 1/3 Sec 12, 40° 51' N", 'North']);
 });
 
 it('says an amount or a rate filed in words is not a measured number, and never reads a blank one as 0', async () => {
@@ -370,8 +376,8 @@ it('says an amount or a rate filed in words is not a measured number, and never 
     { product_name: 'Number as text', quantity: '7.5', unit: 'gal' },
     { product_name: 'Blank', quantity: ' ', unit: 'gal', rate_per_acre: '' },
   ] }]);
-  const products = 'Words (amount filed as "about 5" gal, not a measured number, rate filed as "1 to 2" pt, not a measured number), Number as text (7.5 gal), Blank (amount not known)';
-  for (const file of [csv, pdf]) expect(file[0].Products).toBe(products);
+  const products = ['Words (amount filed as "about 5" gal, not a measured number, rate filed as "1 to 2" pt, not a measured number)', 'Number as text (7.5 gal)', 'Blank (amount not known)'];
+  expect([csv[0].Products, pdf[0].Products]).toEqual([products.join(', '), products.join('\n')]);
 });
 
 it('prints the volume\'s unit in both files', async () => {
@@ -382,7 +388,7 @@ it('prints the volume\'s unit in both files', async () => {
   ]);
   const heading = 'Volume (part, if shared)';
   expect(csv.map((r) => [r[heading], r['Volume unit']])).toEqual([['50', 'L'], ['50', ''], ['', '']]);
-  expect(pdf.map((r) => r[heading])).toEqual(['50 L', '50', '']);
+  expect(pdf.map((r) => r[heading])).toEqual(['50 L', '50 (unit not filed)', '']);
 });
 
 it('says so when the PDF cannot be made, and does not claim success', async () => {

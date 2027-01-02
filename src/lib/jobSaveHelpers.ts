@@ -72,9 +72,9 @@ export function wpsNoticeCopies<F>(
 }
 
 /** A worker protection notice is never made out to a farm this page cannot name: the copies to print, or why none is. */
-export function wpsNamedCopies<F extends { field_name: string }>(copies: Array<{ farm_name: string | null; fields: F[] }>, crew: boolean): { named: Array<{ farm_name: string; fields: F[] }>; refusal: string | null } {
+export function wpsNamedCopies<F extends { field_name: string }>(copies: Array<{ farm_name: string | null; fields: F[] }>): { named: Array<{ farm_name: string; fields: F[] }>; refusal: string | null } {
   const named = copies.flatMap(({ farm_name, fields }) => (farm_name ? [{ farm_name, fields }] : []));
   if (named.length === copies.length) return { named, refusal: null };
   const whose = copies.filter((copy) => !copy.farm_name).flatMap((copy) => copy.fields.map((field) => field.field_name)).join(', ');
-  return { named: [], refusal: `The WPS notice was not printed: this page does not show which farm to make it out to${whose ? ` for ${whose}` : ''}.${crew ? ' Ask the office to print it.' : ''}` };
+  return { named: [], refusal: `The WPS notice was not printed: this page does not show which farm to make it out to${whose ? ` for ${whose}` : ''}.` };
 }

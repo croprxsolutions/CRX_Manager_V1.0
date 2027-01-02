@@ -606,9 +606,9 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
         split_pct: entry.split_pct?.toString() ?? '', is_primary: entry.is_primary,
       })), saved));
     } else if (oneFarm) {
-      shares.push({ ...oneFarm, not_known_to_pay: true });
+      shares.push(oneFarm);
     } else if (job.customer_id) {
-      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true, not_known_to_pay: true });
+      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true });
     }
   }
   return { shares, defaultsError, unreadFieldIds: [], unreadSavedRows: [] };
@@ -1609,14 +1609,10 @@ export default function JobDetail() {
     }
     if (profile) logActivity({ event: 'wps_notice_printed', description: `WPS pre-application notice generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
   };
-  /** A field without its payers would leave a farm without its copy. The crew's read gives every field a row, unless it failed. */
-  const fieldsWithoutPayers = () => (isCrew ? namedFields(fieldRows, (fieldId) => !shareRows.some((s) => s.field_id === fieldId)) : [...payersLoadingFields, ...payersNotReadFields]);
+  /** A farm that pays for what was sprayed can be one this page has no row for, so the server is asked too. */
+  const moreNoticeFarms = () => (!id || deletedAt !== null || status === 'cancelled' ? NO_MORE_FARMS : officeNoticeFarms(id, status));
 
-  /** Started, and only the office's page can read who was locked as its payer: the crew's page would be guessing (Mason, 2027-01-01). */
-  const fieldsNotKnownToCrew = () => (isCrew && status !== 'scheduled' && status !== 'cancelled' ? namedFields(fieldRows, (fieldId) => shareRows.some((s) => s.field_id === fieldId && s.not_known_to_pay)) : []);
-  /** The office asks the server too: a farm that pays for what was sprayed can be one this page has no row for. */
-  const moreNoticeFarms = () => (isCrew || !id || deletedAt !== null || status === 'cancelled' ? NO_MORE_FARMS : officeNoticeFarms(id, status));
-
+  /** The office only (Mason, 2027-01-01). */
   const handleWpsNotice = async () => {
     // #5: the notice is built from current form state, so it MUST reflect the saved
     // job. Block while there are unsaved edits — the printed REI/PHI, fields, products
@@ -1625,14 +1621,9 @@ export default function JobDetail() {
       toast('error', 'Save the job before printing the WPS notice — it must match the saved record.');
       return;
     }
-    const notRead = fieldsWithoutPayers();
+    const notRead = [...payersLoadingFields, ...payersNotReadFields];
     if (notRead.length > 0) {
       toast('error', `The billing split for ${notRead.join(', ')} is not loaded, so the WPS notice could miss a farm. Try again when it is.`);
-      return;
-    }
-    const notKnown = fieldsNotKnownToCrew();
-    if (notKnown.length > 0) {
-      toast('error', `The WPS notice was not printed: this page cannot tell who pays for ${notKnown.join(', ')}. Ask the office to print it.`);
       return;
     }
     setPrintingWps(true);
@@ -1672,19 +1663,19 @@ export default function JobDetail() {
         // KI-195: a sprayed job prints the EPA number it kept (a failed read lands in the catch below).
         if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
       }
-      // A crew member's customer list can lack a payer whose name came with the job.
+      // The customer list can lack a payer whose name came with the job.
       const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? more.nameOf(farmId) ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
       const farms = wpsNoticeCopies(fieldRows.filter((f) => f.field_id).map((f) => {
         const fld = allFields.find((af) => af.id === f.field_id);
-        const payerIds = shareRows.filter((s) => s.field_id === f.field_id && !s.not_known_to_pay).map((s) => s.customer_id);
+        const payerIds = shareRows.filter((s) => s.field_id === f.field_id).map((s) => s.customer_id);
         return {
           id: f.field_id,
           ownerId: fld?.customer_id ?? null,
-          payerIds: [...payerIds, ...more.farmsOf(f.field_id, payerIds.length > 0)],
+          payerIds: [...payerIds, ...more.farmsOf(f.field_id, shareRows.some((s) => s.field_id === f.field_id && !s.owner_filled_in))],
           line: { field_name: fld?.field_name || 'Field', county: fld?.county || null, state: fld?.state || null, acres: parseFloat(f.acres_to_treat) || 0 },
         };
       }), customerId, farmName);
-      const { named, refusal } = wpsNamedCopies(farms, isCrew);
+      const { named, refusal } = wpsNamedCopies(farms);
       if (refusal) {
         toast('error', refusal);
         return;
@@ -4358,8 +4349,6 @@ export default function JobDetail() {
       Sentry.captureException(toSentryError(err), { extra: { context: 'start_job' } });
       // A refusal that lands after the user opened another job names the job it belongs to (jobNumber is the clicked job's).
       toast('error', stillOnThisJob() ? sanitizeError(err) : `Job ${jobNumber}: ${sanitizeError(err)}`);
-      // No answer: the job may have been started, which can change who pays. Only a refusal leaves the page as it was.
-      if (stillOnThisJob() && !isDefinitiveRpcRejection(err)) await fetchJob();
     }
     setStarting(false);
   };
@@ -5368,7 +5357,7 @@ export default function JobDetail() {
               {fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && (
                 <>
                   <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>Loader</Button>
-                  <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps} disabled={jobChangeUnderWay}>WPS Notice</Button>
+                  {isEditable && <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps} disabled={jobChangeUnderWay}>WPS Notice</Button>}
                 </>
               )}
             </>

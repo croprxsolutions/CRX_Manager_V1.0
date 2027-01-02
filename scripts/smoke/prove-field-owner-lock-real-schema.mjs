@@ -542,11 +542,11 @@ async function cases(x) {
   const noticeFarms = (J) => { const a = askPage(J); return `${a.started ? 'started' : 'planned'} owner ${names(a.fields.map((x2) => x2.customer_id))}, sprayed ${names(a.sprayed.map((x2) => x2.customer_id))}`; };
   const NF = quoted('tank', [field(JONES)]); const n0 = noticeFarms(NF); START.load(NF); const n1 = noticeFarms(NF); entry(NF, NF.fields[0], 20); sell(NF.fields[0], WEST); addSplit(NF.fields[0], { [WEST]: 100 }, "(SELECT '2026-11-18'::date)");
   const n2 = noticeFarms(NF); call(ADMIN, `public.close_field_job('${NF.job}'::uuid,'close-${nid()}')`, 'close');
-  same('N1', 'Tank job with no split, sprayed for Jones, then sold to West, who gets a split from the next day on: the job page is told that Jones pays, open and closed, as the bill does', 'planned owner nobody, sprayed nobody | started owner Jones, sprayed nobody | started owner Jones, sprayed Jones | started owner Jones, sprayed Jones | Jones 20000',
+  same('Y1', 'Tank job with no split, sprayed for Jones, then sold to West, who gets a split from the next day on: the job page is told that Jones pays, open and closed, as the bill does', 'planned owner nobody, sprayed nobody | started owner Jones, sprayed nobody | started owner Jones, sprayed Jones | started owner Jones, sprayed Jones | Jones 20000',
     `${n0} | ${n1} | ${n2} | ${noticeFarms(NF)} | ${bill(NF)}`);
   const tiny = ['ordinary', 'tank'].map((kind) => { const J = saved(kind, [field(JONES)]); addSplit(J.fields[0], { [JONES]: 0.01, [SMITH]: 50.5, [WEST]: 49.5 }, "'2026-11-01'");
     START[kind === 'tank' ? 'load' : 'Start button'](J); return `${status(J)} ${shares(J)}`; });
-  same('N2', 'A Field Setup split of 100.01% in which the owner, the main payer, has only 0.01%: the job starts, and the largest payer gives up the 0.01%', 'in_progress Jones 0.01+Smith 50.49+West 49.5 | in_progress Jones 0.01+Smith 50.49+West 49.5', tiny.join(' | '));
+  same('Y2', 'A Field Setup split of 100.01% in which the owner, the main payer, has only 0.01%: the job starts, and the largest payer gives up the 0.01%', 'in_progress Jones 0.01+Smith 50.49+West 49.5 | in_progress Jones 0.01+Smith 50.49+West 49.5', tiny.join(' | '));
 
   // --- Deletes, and who may reach the table -------------------------------------------------------------------------------------------------------------
   const D = quoted('tank', [field(SMITH), field(EAST)]); START.load(D); const gone = D.fields[1]; pageSave(D, null, [D.fields[0]]); const NEWFARM = nid(); asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${NEWFARM}','Newfarm',true,1);`);

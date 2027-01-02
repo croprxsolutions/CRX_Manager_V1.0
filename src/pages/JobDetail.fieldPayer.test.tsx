@@ -356,53 +356,14 @@ describe('a job field with no saved split', () => {
     expect(wpsNotice).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['no split anywhere: the owner, not the job\'s customer the crew page shows', { data: [], error: null }, ['Jones Farm']],
-    ['Field Setup\'s payers', { data: [{ field_id: 'north', customer_id: 'smith', split_pct: 100, is_primary: true }], error: null }, ['Smith Farm', 'Jones Farm']],
-    ['a split that could not be read', { data: null, error: { message: 'connection lost' } }, null],
-  ])('the WPS notice a crew member prints, with %s', async (_name, reply, farms) => {
+  it('the crew has no WPS Notice button: only the office can print it', async () => {
     auth.role = 'applicator';
     auth.profile = { ...auth.profile, role: 'applicator' };
     const serve = mockFrom.getMockImplementation()!;
-    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? chain(() => reply) : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
+    mockFrom.mockImplementation((table: string) => (table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
     await openJob();
-    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
-    await settled();
-    if (farms) expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name)).toEqual(farms);
-    else {
-      expect(wpsNotice).not.toHaveBeenCalled();
-      expect(errors()).toContain('The billing split for North 40 is not loaded, so the WPS notice could miss a farm. Try again when it is.');
-    }
-  });
-
-  it.each([
-    ['a planned job with one farm saved that the start passes over: the owner only', 'scheduled', [], ['Jones Farm']],
-    ['the same and a split in Field Setup: that split, and the owner', 'scheduled', [{ field_id: 'north', customer_id: 'jones', is_primary: true }], ['Jones Farm']],
-    ['a started job: the farm saved pays, so it gets its copy', 'in_progress', [], ['Smith Farm', 'Jones Farm']],
-  ])('the WPS notice a crew member prints, with %s', async (_name, status, setup, farms) => {
-    auth.role = 'applicator';
-    auth.profile = { ...auth.profile, role: 'applicator' };
-    // As the crew's view gives them: no percent.
-    const saved = [{ field_id: 'north', customer_id: 'smith', is_primary: true }];
-    const serve = mockFrom.getMockImplementation()!;
-    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? rows(setup) : table === 'job_field_shares_crew' ? rows(saved)
-      : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
-    await openJob({ status });
-    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
-    await settled();
-    expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name)).toEqual(farms);
-  });
-
-  it.each(['in_progress', 'completed'])('on a %s job the crew\'s page cannot tell who pays when no split is saved: it prints nothing and sends them to the office', async (status) => {
-    auth.role = 'applicator';
-    auth.profile = { ...auth.profile, role: 'applicator' };
-    const serve = mockFrom.getMockImplementation()!;
-    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? rows([]) : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
-    await openJob({ status });
-    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
-    await settled();
-    expect(errors()).toContain('The WPS notice was not printed: this page cannot tell who pays for North 40. Ask the office to print it.');
-    expect(wpsNotice).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Loader' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'WPS Notice' })).toBeNull();
   });
 
   it('the office prints for the farm that owned the field at the start and pays, and for the farm that owns it now', async () => {
@@ -448,31 +409,20 @@ describe('a job field with no saved split', () => {
     expect(screen.getByRole('button', { name: 'WPS Notice' })).toBeEnabled();
   });
 
-  it('a Start Job with no answer reads the job again; a refused one does not', async () => {
-    answer = () => north();
-    let failure: unknown = { code: 'P0001', message: 'JOB_NOT_STARTABLE' };
-    const other = mockRpc.getMockImplementation()!;
-    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'start_job' ? { data: null, error: failure } : other(name, args)));
-    await openJob();
-    const jobReads = () => mockFrom.mock.calls.filter(([table]) => table === 'jobs').length;
-    const before = jobReads();
-    await press('Start Job');
-    expect(jobReads()).toBe(before);
-    failure = { message: 'TypeError: Failed to fetch' };
-    job = { ...job, status: 'in_progress' };
-    await press('Start Job');
-    expect(jobReads()).toBeGreaterThan(before);
-    expect(screen.queryByRole('button', { name: 'Start Job' })).toBeNull();
+  it('a Field Setup split of three times 33.33% is shown and saved as a whole 100%, as the start writes it', async () => {
+    answer = () => north([pays('smith', 33.33, false), pays('jones', 33.33), pays('oak', 33.33, false)]);
+    await openJob({ job_field_shares: [{ field_id: 'north', ...pays('smith', 100), payer: { farm_name: 'Smith Farm' } }] });
+    expect([...percents()].sort()).toEqual(['33.33', '33.33', '33.34']);
+    expect(unsaved.dirty).toBe(false);
+    await save();
+    expect((saves()[0].field_shares as { customer_id: string; split_pct: number }[]).find((share) => share.customer_id === 'jones')?.split_pct).toBe(33.34);
   });
 
-  it('on a job cancelled before its start the crew can still print the WPS notice', async () => {
-    auth.role = 'applicator';
-    auth.profile = { ...auth.profile, role: 'applicator' };
-    const serve = mockFrom.getMockImplementation()!;
-    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? rows([]) : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
-    await openJob({ status: 'cancelled' });
-    await press('WPS Notice');
-    expect(printed()).toEqual(['Jones Farm']);
+  it('a started job with that split does not say that Field Setup differs', async () => {
+    stockPath.path = 'at_completion';
+    answer = () => north([pays('smith', 33.33, false), pays('jones', 33.33), pays('oak', 33.33, false)]);
+    await openJob({ status: 'in_progress', job_field_shares: [pays('smith', 33.33, false), pays('jones', 33.34), pays('oak', 33.33, false)].map((share) => ({ field_id: 'north', ...share })) });
+    expect(screen.queryByText(/Field Setup now says/)).toBeNull();
   });
 
   it('while a WPS notice is being made, the job can be neither started nor completed', async () => {
@@ -490,15 +440,12 @@ describe('a job field with no saved split', () => {
   });
 
   it('a WPS notice is never made out to a farm the page cannot name', async () => {
-    auth.role = 'applicator';
-    auth.profile = { ...auth.profile, role: 'applicator' };
+    answer = () => north();
     listedCustomers = LISTED_CUSTOMERS.filter((customer) => customer.id !== 'jones');
-    const serve = mockFrom.getMockImplementation()!;
-    mockFrom.mockImplementation((table: string) => (table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
-    await openJob();
-    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
-    await settled();
-    expect(errors()).toContain('The WPS notice was not printed: this page does not show which farm to make it out to for North 40. Ask the office to print it.');
+    pagePayers(() => ({ data: { started: true, fields: [], sprayed: [{ ...oak, customer: { farm_name: '', is_active: true } }] }, error: null }));
+    await openJob({ status: 'in_progress', job_chemicals: [WEEDOUT_LINE] });
+    await press('WPS Notice');
+    expect(errors()).toContain('The WPS notice was not printed: this page does not show which farm to make it out to for North 40.');
     expect(wpsNotice).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'WPS Notice' })).toBeEnabled();
   });

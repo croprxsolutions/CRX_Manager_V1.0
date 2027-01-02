@@ -165,7 +165,7 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 
 **Sol, round 7 (approved by Mason), read at `6ccf5812d3`: 0 BLOCKER, 1 HIGH, 5 MED, 1 LOW, 3 older.**
 
-- **HIGH, fixed by a rule of Mason (2027-01-01, "Yes office prints"; `docs/manual/decision-log.d/2027-01-01-crew-page-sends-unclear-wps-notice-to-the-office.md`):** a tank job with no split anywhere, started and then sold: the crew's page printed the WPS notice for the new owner only, and the farm that pays had no copy. The crew's page cannot read the locked owner, so on a started job it no longer guesses: it prints nothing and says to ask the office. The office's page reads the locked owner, so its copies go to both farms.
+- **HIGH, fixed by a rule of Mason (2027-01-01, "Yes office prints"; replaced later that day, see the review at `c379971c42`):** a tank job with no split anywhere, started and then sold: the crew's page printed the WPS notice for the new owner only, and the farm that pays had no copy. The crew's page cannot read the locked owner, so on a started job it no longer guesses: it prints nothing and says to ask the office. The office's page reads the locked owner, so its copies go to both farms.
 - **MED, fixed (second time raised):** a Field Setup split of 99.99% becomes a whole 100% on the job at the start, the main payer taking the rest. Proof case S13.
 - **MED, no change needed (second time raised):** the undo script refuses while later migrations are in. This file gets the newest number before it lands, and its proof runs the undo.
 - **MED, no change needed:** Split Billing's resolver can name the locked owner to a sales rep who has the Jobs page turned off. Every active rep may bill and see any customer (Mason, 2026-10-13), and the function is for active reps and admins only, as before.
@@ -181,12 +181,22 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 
 **Sol, round 8 (approved by Mason), read at `cd2d610a6c`, on `Dev` with each farm's own price and spray rate: 0 BLOCKER, 1 HIGH, 5 MED, 3 LOW, 4 older.**
 
-- **HIGH, fixed:** the office's worker protection notice of a tank job that was sprayed, sold and closed had no copy for the farm that pays. The page went by today's Field Setup. Now the office's page asks the database which farms pay for what was sprayed (`sprayed` in `get_job_page_payers`) and adds them; without an answer it prints nothing and says so. Proof case N1, the page tests, and the walk, which now reads the farm from the printed file.
-- **MED, fixed:** a field whose main payer has only 0.01% of a split of 100.01% stopped the start. The largest payer gives up the 0.01% then. Proof case N2.
-- **MED, fixed (second time raised):** after a Start Job with no answer the page reads the job again, and the office's notice is not printed when the page and the database disagree on whether the job has started.
-- **MED, fixed:** the crew can print the notice of a job that was cancelled before its start, as before.
+- **HIGH, fixed:** the office's worker protection notice of a tank job that was sprayed, sold and closed had no copy for the farm that pays. The page went by today's Field Setup. Now the office's page asks the database which farms pay for what was sprayed (`sprayed` in `get_job_page_payers`) and adds them; without an answer it prints nothing and says so. Proof case Y1, the page tests, and the walk, which now reads the farm from the printed file.
+- **MED, fixed:** a field whose main payer has only 0.01% of a split of 100.01% stopped the start. The largest payer gives up the 0.01% then. Proof case Y2.
+- **MED, fixed (second time raised):** the office's notice is not printed when the page and the database disagree on whether the job has started, as after a Start Job with no answer.
+- **MED, gone:** the crew's notice of a job cancelled before its start. The crew no longer prints it, see below.
 - **MED, put off:** the payer programs panel is drawn anew at the start; a link still being saved at that moment can show its old value until the page is read again. What is saved is right.
 - **MED, put off:** a tank loaded on one day and sprayed on a later one, with the Field Setup split changed in between: the bill goes by the day sprayed, the chemical report by the split saved at the start.
 - **LOW, fixed:** the walk checks which farm the printed notice is for; the functions are described in the migration's own record.
 - **LOW, known:** the pinned entry for `get_job_proof_data`, see round 3.
 - The 4 older ones and the two put off are on Mason's private findings list.
+
+**Claude Opus, correctness, read at `c379971c42`: 0 BLOCKER, 1 HIGH, 4 MED, 6 LOW, 4 older.**
+
+- **HIGH, removed by a rule of Mason (2027-01-01; `docs/manual/decision-log.d/2027-01-01-only-the-office-prints-the-wps-notice.md`):** the crew's notice of a started tank job went by today's Field Setup or the saved split, so it could miss the farm that pays. Three reviews in a row found a case like it. The crew's page no longer has the WPS Notice button; only the office can print it, and the crew's own rules for it are gone.
+- **MED, fixed:** a planned job with one farm saved on a field that Field Setup splits three times 33.33% could not be saved, and after its start the page said that Field Setup differs. The page now shows and saves the whole 100% that the start writes.
+- **MED, fixed:** the page no longer reads the job again over a connection that just failed, which could send the person back to the list.
+- **MED, put off:** a field the crew added and sprayed, which is not on the plan, has no line on the office's notice. As before. The notice after spraying does reach its farm.
+- **LOW, fixed:** the office's notice also names the locked owner when the page had filled in an earlier one; two pairs of proof cases had the same name.
+- **LOW, as before:** a planned job that somebody else cancels can still be printed from a page opened earlier; Save and Cancel stay on while the notice is made.
+- **Older, on Mason's list:** before the spraying the office's notice of a tank job goes by the split saved on the job, not Field Setup's; farms that do not pay can get a copy; a page opened before a colleague's change prints the payers it read; a tank job invoiced before the apply and sold later names the owner of now.

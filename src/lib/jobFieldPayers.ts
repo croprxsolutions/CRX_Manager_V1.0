@@ -12,8 +12,6 @@ export interface ShareRow {
   payerLabel?: string;
   /** Filled in because the field has no split anywhere: the box says so until its customer or percent is edited, or it is saved. */
   owner_filled_in?: true;
-  /** Crew only, where Field Setup has no split: the farm saved on a planned job, or the job's customer. Shown, but not known to pay. */
-  not_known_to_pay?: true;
   /** Its customer or percent was set by hand since the page loaded, or a payer beside it was taken off. Only for a line on the page. */
   picked?: true;
 }
@@ -60,6 +58,19 @@ export function boxOptions(listed: BoxChoice[], own: BoxChoice, noName: string):
   return choices.map(({ value, name, account }) => ({ value, label: account && uses.get(name)! > 1 ? `${name} (${account})` : name }));
 }
 
+/**
+ * Field Setup takes a split up to 0.01% off 100 (3 x 33.33); a job's must be 100%. The same payer takes the rest as at the start of a
+ * job (_lock_job_field_owners): the main one, or the largest when the main one has no more than 0.01% itself.
+ */
+function filledUpTo100(split: FieldPayers['setupSplit']): FieldPayers['setupSplit'] {
+  const millionths = (share: { split_pct: number }) => Math.round(share.split_pct * 1e6);
+  const rest = 100e6 - split.reduce((sum, share) => sum + millionths(share), 0);
+  if (split.length === 0 || rest === 0) return split;
+  const taker = split.find((share) => share.is_primary && millionths(share) > 10_000)
+    ?? [...split].sort((a, b) => millionths(b) - millionths(a) || (a.customer_id < b.customer_id ? -1 : 1))[0];
+  return split.map((share) => (share === taker ? { ...share, split_pct: (millionths(share) + rest) / 1e6 } : share));
+}
+
 /** One field's answer, or null when it is not a whole one: a part answer must never pass for "no split". */
 function parseFieldPayers(row: unknown, order: number): FieldPayers | null {
   if (!isObject(row) || !isId(row.customer_id) || !Array.isArray(row.billing_defaults)) return null;
@@ -73,7 +84,7 @@ function parseFieldPayers(row: unknown, order: number): FieldPayers | null {
   // The database keeps every split within 0.01 of 100, so any other total is a split read in part.
   const total = setupSplit.reduce((sum, share) => sum + share.split_pct, 0);
   if (setupSplit.length > 0 && Math.abs(total - 100) > 0.010001) return null;
-  return { setupSplit, ownerId: row.customer_id, ownerName: farmName(row.owner) ?? null, order };
+  return { setupSplit: filledUpTo100(setupSplit), ownerId: row.customer_id, ownerName: farmName(row.owner) ?? null, order };
 }
 
 type Farm = { ownerId: string; ownerName: string | null };

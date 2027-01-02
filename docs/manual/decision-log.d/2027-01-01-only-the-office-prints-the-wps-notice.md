@@ -1,0 +1,5 @@
+## 2027-01-01 — Only the office can print the WPS notice
+
+**Decision (Mason, 2027-01-01, in chat):** "We really don't need it printed ever, it's just to log but we won't print that, make it possible but only office or so, and doesn't need to be a focus." The crew's job page has no WPS Notice button. The office's page keeps it. This replaces his answer of earlier that day ("Yes office prints"), which still let crews print when the payer was clear.
+**Why:** the field can be sold or its split changed after a job starts. The bill stays with the farm that owned it then, and only the office's page can read which farm that is. Three reviews in a row each found another case where the crew's or the office's copy missed the farm that pays.
+**What this forbids/implies:** do not give crews this button again without asking him. The business does not print this notice in practice, and he does not want more work spent on it. It comes with `field_owner_locks_at_start` (branch `claude/field-owner-locks-3`).

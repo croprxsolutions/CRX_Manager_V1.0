@@ -771,6 +771,20 @@ describe('a completed ordinary job with no payer for a field', () => {
     expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   });
 
+  it('says when it could not read whether the farm was picked there, and Try again brings the box', async () => {
+    server(['north']);
+    const good = mockRpc.getMockImplementation()!;
+    let down = true;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_job_page_payers' && down ? { data: null, error: { message: 'connection lost' } } : good(name, args)));
+    await openJob({ status: 'completed', job_field_shares: [{ field_id: 'north', ...pays('jones', 100), payer: { farm_name: 'Jones Farm' } }] });
+    const words = screen.getByText("We couldn't check whether this farm can still be changed here.");
+    expect(screen.queryByText(PICKED)).toBeNull();
+    down = false;
+    await act(async () => { fireEvent.click(within(words.closest<HTMLElement>('[role="alert"]')!).getByRole('button', { name: 'Try again' })); });
+    await settled();
+    expect(screen.getByText(PICKED)).toBeInTheDocument();
+  });
+
   it('a refused pick says why, and keeps the farm in the box', async () => {
     server([], () => ({ data: null, error: { message: 'JOB_PAYER_PICK_REFUSED: Nothing was saved. This field has a payer by now, on the job or in Field Setup. Reload the page to see it.', code: 'P0001' } }));
     await openJob({ status: 'completed' });

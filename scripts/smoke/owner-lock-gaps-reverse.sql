@@ -29,7 +29,7 @@ BEGIN
       ('public._field_payers_today(uuid,uuid)', '37f63ce087a9fc666ba7edcf44629ccd', 'postgres=X/postgres'),
       ('public._make_job_splits_whole(uuid,uuid[])', '7523b7b742dd4d3081ebf014a44a3792', 'postgres=X/postgres'),
       ('public._job_payer_is_picked(uuid,uuid)', '342d529c653ee75868b0deb6ca88291b', 'postgres=X/postgres'),
-      ('public._settle_saved_job_payers(uuid,jsonb)', '61777b38b9be6d10a10db0c8fcdf0252', 'postgres=X/postgres'),
+      ('public._settle_saved_job_payers(uuid,jsonb)', 'fb1a5dc17b6b021a2fa475f38ef47a20', 'postgres=X/postgres'),
       ('public.pick_completed_job_payer(uuid,uuid,uuid,text)', 'fead852e79096d6e8bb432b1262151ec', 'authenticated=X/postgres postgres=X/postgres'),
       ('public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', 'cd845283f6d370dd09c63d228bd64478', 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres'),
       ('public._lock_job_field_owners()', '47afbe396f2335bf7674486df279f35a', 'postgres=X/postgres'),
@@ -354,6 +354,9 @@ COMMENT ON FUNCTION public.get_job_page_payers(uuid) IS
   'The locked owner of each field of a started job, also one off the plan now, and on a tank job every farm that pays for what was sprayed there; nothing before the start or once cancelled. NULL for a deleted job. Read only. Active admin or sales rep.';
 REVOKE ALL ON FUNCTION public.get_job_page_payers(uuid) FROM PUBLIC, anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.get_job_page_payers(uuid) TO authenticated;
+
+COMMENT ON TABLE public.job_field_owners IS
+  'Private. Each field''s owner when its job started, or when the field joined the started job. Written once, never changed.';
 
 DROP FUNCTION public.pick_completed_job_payer(uuid, uuid, uuid, text);
 DROP FUNCTION public._settle_saved_job_payers(uuid, jsonb);

@@ -11,6 +11,16 @@ import { toSentryError } from '../../lib/sentryError';
 /** The database said no, so nothing was saved. Anything else may have been saved without the answer getting here. */
 const refused = (error: unknown) => /^[A-Z0-9]{5}$/.test(String((error as { code?: unknown } | null)?.code ?? ''));
 
+/** One farm is saved for a field of a completed job, and whether it was picked there, and so can be changed, could not be read. */
+export function PickNotRead({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div role="alert" className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded px-2 py-1">
+      <span>We couldn&apos;t check whether this farm can still be changed here.</span>
+      <Button size="sm" variant="secondary" onClick={onRetry}>Try again</Button>
+    </div>
+  );
+}
+
 /**
  * On a completed ordinary job: a field with no payer on the job or in Field Setup, or one whose farm was picked here. The app does not
  * know who should pay, so it suggests nobody. Create Invoice refuses the job until this is answered.
@@ -26,8 +36,8 @@ export function CompletedJobPayerPick({ jobId, fieldId, fieldName, savedId, opti
   onUnsaved: (fieldId: string, unsaved: boolean) => void;
   /** Called before the save: gives a check that the page still shows this job. */
   captureJob: () => () => boolean;
-  /** Reads the job again. True when it was read. */
-  onSaved: () => Promise<boolean>;
+  /** Reads the job again. */
+  onSaved: () => Promise<unknown>;
 }) {
   const { toast } = useToast();
   const wordsId = useId();
@@ -64,8 +74,8 @@ export function CompletedJobPayerPick({ jobId, fieldId, fieldName, savedId, opti
         toast('error', sanitizeError(error));
       } else {
         toast('error', `No answer came back, so the farm for ${fieldName} may or may not be saved. Check what the job shows now.`);
-        // The job read again shows what happened; until then a second press must be the same request.
-        if (await onSaved()) resetKeyFor(scope);
+        // Another farm saved by now makes this a new box. Shown unchanged, the first try may still be on its way: pressed again, it is the same request.
+        await onSaved();
       }
     } finally {
       if (stillHere()) setSaving(false);

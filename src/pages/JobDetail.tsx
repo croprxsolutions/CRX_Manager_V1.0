@@ -95,7 +95,7 @@ import {
 import { useFieldPayerReads } from '../components/jobs/useFieldPayerReads';
 import { useFieldSetupSplits } from '../components/jobs/useFieldSetupSplits';
 import { FieldSetupDiffers, FieldSharesHeader, PayersNotReadBar } from '../components/jobs/JobFieldPayerNotices';
-import { CompletedJobPayerPick } from '../components/jobs/CompletedJobPayerPick';
+import { CompletedJobPayerPick, PickNotRead } from '../components/jobs/CompletedJobPayerPick';
 import { usePickedFields } from '../components/jobs/usePickedFields';
 import AppliedRecordsManager from '../components/jobs/AppliedRecordsManager';
 import CompletionAcresFields from '../components/jobs/CompletionAcresFields';
@@ -5300,14 +5300,14 @@ export default function JobDetail() {
   /** The office can pick who pays for a field of this job that has no payer anywhere. Where nothing was sprayed there is no bill. */
   const canPickPayer = canTransfer && billedFrom === 'job' && !endedUnsprayed;
   const asksWhoPays = (fieldId: string, shares: ShareRow[]) => canPickPayer
-    && (shares.length === 0 || (shares.length === 1 && pickedFields.has(fieldId)));
+    && (shares.length === 0 || (shares.length === 1 && pickedFields.fields.has(fieldId)));
   const completedJobPayerPick = (fieldId: string, shares: ShareRow[], read: unknown) => (id && profile && !read && asksWhoPays(fieldId, shares) ? (
     <CompletedJobPayerPick key={`${id}:${fieldId}:${shares[0]?.customer_id ?? ''}`} jobId={id} fieldId={fieldId} userId={profile.id}
       fieldName={namedFields(fieldRows, (listedId) => listedId === fieldId)[0]} savedId={shares[0]?.customer_id ?? ''}
       options={(customerId) => payerOptions(customerId, customerId === shares[0]?.customer_id ? shares[0].payerLabel : undefined)}
       disabled={transferring || transferReconciliationPending || lookupsLoading || lookupLoadFailures.length > 0}
       ask={(action, attempt) => otherRep.ask(action, attempt)} onUnsaved={notePickUnsaved} captureJob={captureRouteEpoch} onSaved={fetchJob} />
-  ) : null);
+  ) : canPickPayer && !read && shares.length === 1 && pickedFields.failed ? <PickNotRead onRetry={pickedFields.retry} /> : null);
 
   // Selectable customers for a share row = the field owner + any customer (cross-bill).
   const shareInputCls = 'w-full px-2 py-1.5 text-sm border border-gray-200 rounded-lg disabled:bg-gray-50';

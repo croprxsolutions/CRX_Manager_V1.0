@@ -32,7 +32,7 @@ const NO_ANSWER = 'error: No answer came back, so the farm for North 40 may or m
 beforeEach(() => { vi.clearAllMocks(); here = true; onSaved.mockResolvedValue(true); mockRpc.mockResolvedValue(SAVED); });
 
 describe('the farm picked on a completed job', () => {
-  it('no answer: it does not say saved or refused, and reads the job again; a press after that is a new request', async () => {
+  it('no answer: it does not say saved or refused, and reads the job again; still not saved there, a second press is the same request', async () => {
     mockRpc.mockResolvedValueOnce(LOST);
     show();
     await pick('Jones Farm');
@@ -40,12 +40,12 @@ describe('the farm picked on a completed job', () => {
     expect(told()).toEqual([NO_ANSWER]);
     expect(onSaved).toHaveBeenCalledTimes(1);
     await press();
-    expect(new Set(keys()).size).toBe(2);
+    expect(new Set(keys()).size).toBe(1);
+    expect(told()[1]).toBe('success: Saved who pays for North 40.');
   });
 
-  it('no answer, and the job cannot be read either: the same farm again is the same request, and another farm in between makes it a new one', async () => {
+  it('no answer twice: another farm in between makes it a new one', async () => {
     mockRpc.mockResolvedValue(LOST);
-    onSaved.mockResolvedValue(false);
     show();
     await pick('Jones Farm');
     await press();

@@ -21,9 +21,9 @@
 -- CHANGES AT THE APPLY: splits at most 0.01% off on ordinary jobs without a live invoice that are not cancelled or deleted become a whole
 --   100%; locks for tank jobs that were billed before the owner lock, and for one whose lock was written after that bill its owner. The
 --   proof, both notices and the next bill of such a job then name the farm it was billed to. A NOTICE says how many of each.
--- NOT CHANGED: signatures, grants and roles of what was there; locks written at a start; bills, notices and records already made.
--- LOCKS: the new table's foreign keys hold off writes to jobs, fields, customers and profiles until the end, and the splits take a row lock
---   on their job. A save that already holds such a job can deadlock with the apply: one of the two is undone whole, and a retry works.
+-- NOT CHANGED: signatures, grants and roles of what was there; locks written before that first bill, as one from a start is; bills, notices and records already made.
+-- LOCKS: the new table's foreign keys hold off writes to jobs, fields, customers and profiles until the end, the feed's rule holds off reads
+--   and writes of activity_feed, and the splits take a row lock on their job. A save under way then can deadlock with the apply: one of the two is undone whole, and a retry works.
 -- caller-analysis: save_job :: the job page is its only caller in the app and runs it as authenticated; grants unchanged
 -- caller-analysis: get_job_page_payers :: the job page runs it as authenticated; grants unchanged, one more key, and only for a completed job
 --
@@ -240,7 +240,12 @@ BEGIN
     INTO v_fields
     FROM (SELECT (e->>'field_id')::uuid AS field_id FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p_shares) = 'array' THEN p_shares ELSE '[]'::jsonb END) e
            GROUP BY 1 HAVING bool_and(COALESCE(e->'filled_in' = 'true'::jsonb, false))) x;
-  IF NOT EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = p_job_id AND j.status IN ('scheduled', 'in_progress')) THEN RETURN; END IF;
+  IF EXISTS (SELECT 1 FROM public.jobs j WHERE j.id = p_job_id AND j.status IN ('scheduled', 'in_progress')) THEN
+    -- On a job that was opened again, who pays is settled by its saves and its start: a farm picked while it was completed is no pick any more.
+    DELETE FROM public.job_payer_picks k WHERE k.job_id = p_job_id;
+  ELSE
+    v_fields := NULL;
+  END IF;
   IF v_fields IS NOT NULL THEN
     DELETE FROM public.job_field_shares s WHERE s.job_id = p_job_id AND s.field_id IN (SELECT (e->>'field_id')::uuid FROM jsonb_array_elements(v_fields) e);
     INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary)
@@ -592,9 +597,13 @@ GRANT EXECUTE ON FUNCTION public.get_job_page_payers(uuid) TO authenticated;
 -- ---------------------------------------------------------------------------------------------------------------
 -- The first bill of a tank job that names a field's owner (source field_owner), also where it went by the job's own split (in_use false):
 -- either way it is the earliest record of who owned the field.
+COMMENT ON TABLE public.job_field_owners IS
+  'Private. Each field''s owner when its job started, or when the field joined the started job. Written once, never changed; only 20270510110000 took the owner of tank jobs billed before the lock from their first bill.';
 DO $once$
-DECLARE v_locks integer; v_jobs integer;
+DECLARE v_locks integer; v_jobs integer; v_old record;
 BEGIN
+-- Nothing else keeps the owner that a lock written after the first bill had.
+CREATE TEMP TABLE _owner_gaps_locks ON COMMIT DROP AS SELECT o.* FROM public.job_field_owners o;
 WITH first_bill AS (
 SELECT DISTINCT ON (b.job_id, p.field_id) b.job_id, p.field_id, p.customer_id, b.billed_at
   FROM public.field_job_billings b
@@ -611,6 +620,9 @@ SELECT f.job_id, f.field_id, f.customer_id FROM first_bill f
 ON CONFLICT (job_id, field_id) DO UPDATE SET owner_id = EXCLUDED.owner_id
  WHERE o.owner_id <> EXCLUDED.owner_id AND o.locked_at > (SELECT f.billed_at FROM first_bill f WHERE f.job_id = o.job_id AND f.field_id = o.field_id);
 GET DIAGNOSTICS v_locks = ROW_COUNT;
+FOR v_old IN SELECT b.job_id, b.field_id, b.owner_id AS was, o.owner_id AS is_now FROM _owner_gaps_locks b JOIN public.job_field_owners o USING (job_id, field_id) WHERE o.owner_id <> b.owner_id LOOP
+  RAISE NOTICE 'OWNER_GAPS: job % field %: the locked owner was % and is now %', v_old.job_id, v_old.field_id, v_old.was, v_old.is_now;
+END LOOP;
 
 PERFORM public._make_job_splits_whole(j.id, NULL) FROM public.jobs j
  WHERE j.deleted_at IS NULL AND j.status IN ('scheduled', 'in_progress', 'completed') AND j.stock_path IS DISTINCT FROM 'batch' AND NOT public._job_has_live_invoice_20270317(j.id)
@@ -646,7 +658,7 @@ BEGIN
       ('_field_payers_today', 'public._field_payers_today(uuid,uuid)', '37f63ce087a9fc666ba7edcf44629ccd', 's', 'postgres=X/postgres'),
       ('_make_job_splits_whole', 'public._make_job_splits_whole(uuid,uuid[])', '7523b7b742dd4d3081ebf014a44a3792', 'v', 'postgres=X/postgres'),
       ('_job_payer_is_picked', 'public._job_payer_is_picked(uuid,uuid)', '342d529c653ee75868b0deb6ca88291b', 's', 'postgres=X/postgres'),
-      ('_settle_saved_job_payers', 'public._settle_saved_job_payers(uuid,jsonb)', '61777b38b9be6d10a10db0c8fcdf0252', 'v', 'postgres=X/postgres'),
+      ('_settle_saved_job_payers', 'public._settle_saved_job_payers(uuid,jsonb)', 'fb1a5dc17b6b021a2fa475f38ef47a20', 'v', 'postgres=X/postgres'),
       ('pick_completed_job_payer', 'public.pick_completed_job_payer(uuid,uuid,uuid,text)', 'fead852e79096d6e8bb432b1262151ec', 'v', 'authenticated=X/postgres postgres=X/postgres'),
       ('save_job', 'public.save_job(uuid,jsonb,jsonb,jsonb,uuid,text)', 'cd845283f6d370dd09c63d228bd64478', 'v', 'authenticated=X/postgres postgres=X/postgres service_role=X/postgres'),
       ('_lock_job_field_owners', 'public._lock_job_field_owners()', '47afbe396f2335bf7674486df279f35a', 'v', 'postgres=X/postgres'),

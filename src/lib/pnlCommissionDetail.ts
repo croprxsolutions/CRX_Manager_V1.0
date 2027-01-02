@@ -1,6 +1,7 @@
 // The entries behind the P&L's Commissions line (get_pnl_commission_detail, 20270509130000): reading the answer.
 // Nothing here works out a commission. An answer that is not exactly what was asked for is refused whole.
-import { formatExactCents, formatExactUSD } from './money';
+import { formatExactUSD } from './money';
+import { parseDollarsToCentsSigned } from './parseCents';
 import type { PnLRow } from '../types';
 
 export interface PnlCommissionEntry {
@@ -58,12 +59,16 @@ function readEntry(value: unknown, startDate: string, endDate: string): PnlCommi
   return value as unknown as PnlCommissionEntry;
 }
 
-function readPnl(value: unknown): PnLRow[] {
+/** The P&L of the same reading: every line, in whole cents, each profit its own subtraction, and this net commission. */
+function readPnl(value: unknown, net: number): PnLRow[] {
   if (!Array.isArray(value) || !value.every((r) => isRecord(r) && typeof r.line_item === 'string'
     && Number.isFinite(r.amount) && Number.isFinite(r.pct_of_revenue))) refuse('the P&L rows are missing');
   if (value.some((r: PnLRow) => formatExactUSD(r.amount) === 'Invalid amount')) refuse('a P&L amount is not whole cents');
   // This replaces the P&L on the page, so a missing, repeated or unknown line may not get through.
   if (value.length !== PNL_LINES.length || value.some((r: PnLRow, i) => r.line_item !== PNL_LINES[i])) refuse('the P&L lines are not complete');
+  const [revenue, cost, gross, commissions, profit] = value.map((r: PnLRow) => parseDollarsToCentsSigned(String(r.amount)) ?? NaN);
+  if (commissions !== net) refuse('the total is not the P&L line');
+  if (revenue - cost !== gross || gross - commissions !== profit) refuse('the P&L does not add up');
   return value as PnLRow[];
 }
 
@@ -78,10 +83,7 @@ export function readPnlCommissionDetail(data: unknown, startDate: string, endDat
   if (new Set(entries.map((e) => `${e.kind}:${e.id}`)).size !== entries.length) refuse('an entry is listed twice');
   const sum = (kind: PnlCommissionEntry['kind']) => entries.reduce((s, e) => (e.kind === kind ? s + e.amount_cents : s), 0);
   if (sum('earned') !== earned || sum('return') !== adjustments || earned + adjustments !== net) refuse('the entries do not add up');
-  const pnl = readPnl(data.pnl);
-  const line = pnl.find((r) => r.line_item === COMMISSIONS_LINE);
-  if (formatExactUSD(line?.amount) !== formatExactCents(BigInt(net))) refuse('the total is not the P&L line');
-  return { earnedCents: earned, adjustmentCents: adjustments, netCents: net, pnl, entries };
+  return { earnedCents: earned, adjustmentCents: adjustments, netCents: net, pnl: readPnl(data.pnl, net), entries };
 }
 
 /** What an adjustment did. The database keeps no reason for it, so none is claimed. */

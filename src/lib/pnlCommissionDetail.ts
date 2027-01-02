@@ -56,8 +56,8 @@ function readEntry(value: unknown, startDate: string, endDate: string): PnlCommi
   if (!isCents(cents)) refuse('an entry amount is not whole cents');
   if (![value.rep, value.order_id, value.order_number, value.job_id, value.job_number].every(isTextOrNull)) refuse('an entry label is not text');
   if (!Array.isArray(invoices) || !invoices.every((i) => isRecord(i) && typeof i.id === 'string' && isTextOrNull(i.number))) refuse('an entry has no invoice list');
-  // As the database writes them: no empty entry, a sale only earns, and a return is recorded by order, not invoice.
-  if (cents === 0 || (kind === 'earned' ? cents < 0 : invoices.length > 0)) refuse('an entry is not one of its kind');
+  // As the database writes them: no empty entry, a sale earns on its invoices, and a return is recorded by order, not invoice.
+  if (cents === 0 || (kind === 'earned' ? cents < 0 || invoices.length === 0 : invoices.length > 0)) refuse('an entry is not one of its kind');
   return value as unknown as PnlCommissionEntry;
 }
 

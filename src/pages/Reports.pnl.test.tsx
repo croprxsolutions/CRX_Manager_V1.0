@@ -232,6 +232,7 @@ describe('P&L', () => {
     ['no entries list', { entries: null }],
     ['an entry of nothing', { entries: [...SALE, entry('return', '3', 0)] }],
     ['a sale that earned less than nothing', { entries: [entry('earned', 'c1', 18541), entry('earned', 'c2', -1), SALE[1], SALE[2]] }],
+    ['a sale with no invoice', { entries: [{ ...SALE[0], invoices: [] }, SALE[1], SALE[2]] }],
     ['a return with an invoice', { entries: [SALE[0], { ...SALE[1], invoices: [{ id: 'i-1', number: 'CS-2027-0001' }] }, SALE[2]] }],
   ])('refuses an answer with %s', async (_what, wrong) => {
     serve((args) => ok(detail(args, SALE, wrong)));
@@ -373,6 +374,22 @@ describe('P&L', () => {
       'CommissionsView details$171.0211.4% of revenue', 'Net Profit$329.1321.9% of revenue']);
     fireEvent.click(openers()[1]);
     expect(await within(await screen.findByRole('dialog')).findByText('Net commission')).toBeInTheDocument();
+  });
+
+  it('gives focus to the Commissions card when the row that opened the detail went with a change of width', async () => {
+    H.phone = true;
+    const view = await showPnl();
+    openers()[1].focus();
+    fireEvent.click(openers()[1]);
+    await screen.findByText('Net commission');
+    H.phone = false;
+    H.auth.profile = { ...H.auth.profile };
+    view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
+    await waitFor(() => expect(document.querySelectorAll('button[aria-haspopup="dialog"]:enabled')).toHaveLength(2));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('table')).toBeInTheDocument();
+    expect(openers()[0]).toHaveFocus();
   });
 
   it('lists the entries as cards on a phone', async () => {

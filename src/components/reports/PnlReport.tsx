@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import Card from '../ui/Card';
 import DataTable, { type Column } from '../ui/DataTable';
@@ -22,6 +22,13 @@ const FOCUS = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:rin
 /** Bottom Line P&L: a card per line, the same lines as a table, and the entries behind Commissions. */
 export default function PnlReport({ rows, startDate, endDate, loading, onFreshPnl }: PnlReportProps) {
   const [detailOpen, setDetailOpen] = useState(false);
+  const card = useRef<HTMLButtonElement>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    // The dialog gives focus back to its opener. A table row opener is gone if the width changed to or from a phone's.
+    if (wasOpen.current && !detailOpen && document.activeElement === document.body) card.current?.focus();
+    wasOpen.current = detailOpen;
+  }, [detailOpen]);
   const openDetail = { type: 'button' as const, 'aria-haspopup': 'dialog' as const, disabled: loading, onClick: () => setDetailOpen(true) };
 
   const figures = (row: PnLRow) => (
@@ -70,7 +77,7 @@ export default function PnlReport({ rows, startDate, endDate, loading, onFreshPn
       {rows.length > 0 && (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5">
           {rows.map((row) => (row.line_item === COMMISSIONS_LINE ? (
-            <button key={row.line_item} {...openDetail}
+            <button key={row.line_item} ref={card} {...openDetail}
               className={`rounded-xl border border-crx-green/40 bg-white p-5 text-center shadow-card transition-shadow hover:border-crx-green hover:shadow-card-hover ${FOCUS} disabled:opacity-50`}>
               {figures(row)}
               <span className="mt-2 block text-sm">{viewDetails}</span>

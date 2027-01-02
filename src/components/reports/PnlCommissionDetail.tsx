@@ -128,8 +128,8 @@ function Entries({ detail, datesReversed }: { detail: Detail; datesReversed: boo
 
 function Totals({ detail }: { detail: Detail }) {
   const returns = detail.entries.filter((e) => e.kind === 'return');
-  const taken = returns.reduce((s, e) => (e.amount_cents < 0 ? s + e.amount_cents : s), 0);
-  const given = detail.adjustmentCents - taken;
+  const taken = sumCents(returns.filter((e) => e.amount_cents < 0));
+  const given = sumCents(returns.filter((e) => e.amount_cents > 0));
   const tile = 'rounded-lg border border-gray-200 px-4 py-3';
   const amount = 'mt-1 text-xl font-semibold tabular-nums text-nav-dark break-words';
   return (

@@ -48,7 +48,7 @@ Undo: revert the screens, then drop the functions. Nothing stored depends on the
 - Job page: an amber note while the job is in progress, completed or invoiced, for ordinary and tank-stock jobs.
 - Transfer to Invoice (job page) and Create Invoice (unbilled list, Bill next too): the note is added inside the question. The words already there stay.
 - Hand-made invoice page: an amber note while the invoice can be edited and has no job and no blend ticket.
-- While the check runs, the question says it is checking. A failed or unreadable answer says "Could not check whether this work is already billed." Neither reads as "nothing found", and billing still works.
+- While the check runs, the question says it is checking; the two page notes say so once it takes two seconds. A failed or unreadable answer says "Could not check whether this work is already billed." Neither reads as "nothing found", and billing still works.
 - Each open of a question, and each change of fields, products or date, asks again. Only the newest answer is shown.
 - The billing calls, their repeat keys and their own holds are not touched.
 
@@ -61,6 +61,8 @@ Undo: revert the screens, then drop the functions. Nothing stored depends on the
 - A job sprayed more than 14 days before its planned day, or completed before the finish time was kept (2026-12): judged by the days the job does have.
 - A tank-stock job's shared product is read from the recipe, not from what the tanks used. It only moves the 60 or 180 day limit.
 - A Split Billing invoice saves its fields by name only. Two farms with a field of the same name in one split are both named; a name given to another field of the split since then can miss one.
+- Create Invoice on a blend ticket's own page. The database refuses it only when the ticket's job already has its own live invoice. Other work is open on that page; on the private findings list.
+- The draft invoice made by itself when a job is completed, if that setting is on (it is off). Nobody is asked anything there; the job page names the hand-made invoice right after.
 - The Split Billing page with no job picked shows no note while typing. The job's own warning still finds that bill.
 
 ## Proof cases
@@ -105,3 +107,7 @@ Sol, 2027-01-02, round 1: one HIGH, two MED, two LOW. Fixed: the match for an in
 Sol, 2027-01-02, round 2: one HIGH, one MED, five LOW, all fixed. Hidden invoices now give one entry together, so a rep cannot count them (HIGH). The list limit is 5,000, not 500, so a large invoice is still checked (MED). The LOWs tightened the proof and the live check. Live has no spray job yet, so there the live check says ACCESS ONLY rather than claiming that it compared anything.
 
 Sol, 2027-01-02, round 3: one HIGH, one MED, three LOW. Fixed: fields the crew added while spraying are matched, as tank-stock billing reads them (HIGH); an old job with no season uses the season of its date (MED); the live check tests for a line and for the paying farm (two LOW). Left: the shared smoke runner prints PASS for an access-only run (LOW); the migration record says so.
+
+Screens, Luna, 2027-01-02, round 1: one MED, fixed. The notes name every match, not three and a count.
+
+Screens, security and page review (Opus), 2027-01-02: nine points. Fixed: a test that could not pass; the job page asks again whenever it loads the job again; the page notes say when a check is slow; a year half typed is not asked about; the pages' own wiring is tested. Listed under Not covered: a blend ticket's own page and the automatic draft. Left: a screen reader may not announce the answer that arrives in an open question (LOW), because the shared question box has no place for it. Refuted: a long list of matches is meant, since naming every one is the promise.

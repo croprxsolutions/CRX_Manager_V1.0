@@ -172,6 +172,15 @@ describe('FieldApplicationInvoice — Change Locations keeps the fields already 
     ];
   });
 
+  it('names a spray job that may be the same work, from the fields and date on the page', async () => {
+    const other = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_jobs_like_hand_made_invoice'
+      ? { data: [{ job_id: 'job-9', job_number: 'J-9', job_date: '2026-04-28', billed: true }], error: null } : other(name, args)));
+    await act(async () => { render(<FieldApplicationInvoice />); });
+    expect(await screen.findByText(/J-9 \(Apr 28, 2026, already billed\)/)).toBeInTheDocument();
+    expect(lastCall('get_jobs_like_hand_made_invoice')).toEqual({ p_field_ids: ['f-birch', 'f-creek'], p_product_ids: [], p_invoice_date: '2026-04-29' });
+  });
+
   it('keeps typed acres, planted acres, wind, crop and map number, and defaults only the added field', async () => {
     await act(async () => { render(<FieldApplicationInvoice />); });
     const birchRow = (await screen.findByRole('cell', { name: 'Birch' })).closest('tr')!;

@@ -21504,6 +21504,15 @@ export type Database = {
         }[]
       }
       get_program_completion: { Args: { p_season?: number }; Returns: Json }
+      get_hand_made_bills_for_job: { Args: { p_job_id: string }; Returns: Json }
+      get_jobs_like_hand_made_invoice: {
+        Args: {
+          p_field_ids: string[]
+          p_invoice_date: string
+          p_product_ids: string[]
+        }
+        Returns: Json
+      }
       get_job_page_payers: { Args: { p_job_id: string }; Returns: Json }
       pick_completed_job_payer: {
         Args: {

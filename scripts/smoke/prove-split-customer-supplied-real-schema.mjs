@@ -44,7 +44,7 @@ function product({ name = 'Mix', from = [30, 27, 24], history = [], cost = 5, no
       VALUES ('${id}', '${ADMIN}', 'product_page', ${noon(days)}, ${old.map(money).join(', ')}, ${to.map(money).join(', ')});`; old = to; return row; }).join('\n')}`);
   return id;
 }
-/** A finished job: Home's 60 acres and North's 40, sprayed 10 days ago, planned `planned` days ago. lines: [{ product, qty, cs }]. */
+/** A finished job: Home's 60 acres and North's 40, sprayed 10 days ago, planned `planned` days ago. lines: [{ product, qty, unit, cs }]. */
 function job(lines, { serviced = false, service = SERVICE, planned = 10 } = {}) {
   made += 1;
   const id = randomUUID(), spots = [randomUUID(), randomUUID()], farms = [HOME, NORTH], acres = [60, 40];
@@ -54,7 +54,7 @@ function job(lines, { serviced = false, service = SERVICE, planned = 10 } = {}) 
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ${spots.map((s, i) => `('${id}', '${s}', ${acres[i]}, ${i})`).join(', ')};
     INSERT INTO public.job_field_shares (job_id, field_id, customer_id, split_pct, is_primary) VALUES ${spots.map((s, i) => `('${id}', '${s}', '${farms[i]}', 100, true)`).join(', ')};
     ${lines.length ? `INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied, warehouse, source_vendor_id)
-      VALUES ${lines.map((l, i) => `('${id}', '${l.product}', ${l.qty ?? 10}, 'gal', 0.1, 'gal', 3000, 500, ${i}, ${!!l.cs}, 'Main Warehouse', ${l.cs ? '(SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)' : 'NULL'})`).join(', ')};` : ''}`);
+      VALUES ${lines.map((l, i) => `('${id}', '${l.product}', ${l.qty ?? 10}, '${l.unit ?? 'gal'}', 0.1, '${l.unit ?? 'gal'}', 3000, 500, ${i}, ${!!l.cs}, 'Main Warehouse', ${l.cs ? '(SELECT id FROM public.vendors WHERE is_customer_source LIMIT 1)' : 'NULL'})`).join(', ')};` : ''}`);
   const filed = JSON.stringify(spots.map((s, i) => ({ field_id: s, acres_applied: String(acres[i]) })));
   ok(attempt(ADMIN, asUser(`r := to_jsonb(public.complete_job('${id}', jsonb_build_object('sprayed_on', '${ago(10)}', 'field_acres', '${filed}'::jsonb), '${ADMIN}', 'sl-c-${id}'));`), { commit: true }));
   return { id, spots };
@@ -196,6 +196,22 @@ try {
   like('2e too many quarts', split(M, [chemical(A, { source_quantity: 24.1, rate_unit: 'qt' })]), /^SPLIT_CUSTOMER_SUPPLIED/);
   same('2f a price typed on ours counts', split(M, [chemical(A, { source_quantity: 6, ...price(2250) })]), 'Home 3.6 x 2250 = 8100, North 2.4 x 2250 = 5400');
   same('2f and one typed for a farm', split(M, [chemical(A, { source_quantity: 6, ...forNorth(2250) })]), 'Home 3.6 x 3000 = 10800, North 2.4 x 2250 = 5400');
+  // Create Invoice folds the spelling of a job's unit, so the limit does too.
+  const DOT = job([{ product: A, qty: 768, unit: 'fl. oz' }, { product: A, qty: 4, cs: true }]);
+  same('2h ours recorded in "fl. oz": the same charge as Create Invoice', wholeSplit(DOT, [chemical(A, { source_quantity: 6 })]), charged(wholeInvoice(DOT)));
+  like('2h and more is refused', split(DOT, [chemical(A, { source_quantity: 6.1 })]), /^SPLIT_CUSTOMER_SUPPLIED/);
+  const DOTS = job([{ product: A, qty: 768, unit: 'fl. oz' }, { product: A, qty: 2 }, { product: A, qty: 4, cs: true }]);
+  same('2h both spellings count together', split(DOTS, [chemical(A, { source_quantity: 8 })]), 'Home 4.8 x 3000 = 14400, North 3.2 x 2400 = 7680');
+  like('2i the customer\'s own in a unit that does not fit it is refused, as before', split(J, [chemical(A), chemical(OWN, { rate_unit: 'gal PAID IN FULL' })]), /^FIELD_APP_UNIT_UNCONVERTIBLE/);
+
+  // ── A farm that takes none of it ──
+  const of = (home, north) => ({ shares: [[HOME, home], [NORTH, north]].map(([customer_id, pct]) => ({ customer_id, micro_pct: pct * 1000000, split_mode: 'custom', split_override_reason: 'One farm brought it' })) });
+  like('2j all of the customer\'s own to one farm: the other gets no line for it', wholeSplit(J, [chemical(A), chemical(OWN, of(100, 0))]), /^Home Mix 6 gal x 3000 = 18000, Home Own \(customer supplied\) 10 gal x 0 = 0 no cost not a sale, North Mix 4 gal x 2400 = 9600 \| 18000 3000 15000, 9600 2000 7600$/);
+  like('2j and when it is all there is', wholeSplit(job([{ product: OWN, cs: true }]), [chemical(OWN, of(0, 100))]), /^North Own \(customer supplied\) 10 gal x 0 = 0 no cost not a sale \| /);
+  like('2j an amount too small to share', wholeSplit(J, [chemical(A), chemical(OWN, { source_quantity: 0.0001 })]), /Home Own \(customer supplied\) 0\.0001 gal x 0 = 0 no cost not a sale, North Mix/);
+  // A fee line that names the customer's product is a fee, and no sale of that product.
+  const fee = { line_kind: 'flat_fee', product_id: OWN, description: 'Fee', source_flat_cents: 5000 };
+  same('2k a fee that names a product keeps no product', answer(attempt(ADMIN, `${asUser(splitCall(J, [chemical(A), fee]))} v := (SELECT count(*) FILTER (WHERE x.product_id = '${OWN}') || ' of ' || count(*) || ' lines, ' || sum(x.extended_cents) FROM public.invoices i JOIN public.invoice_items x ON x.invoice_id = i.id WHERE ${SET});`)), '0 of 4 lines, 32600');
   like('2g left off, ours is asked about with our amount', plain(split(M, [chemical(OWN)])), /^SPLIT_LEFT_OFF: Not on this split: Mix \(6 gal\)\./);
 
   // ── 3. Saved again, and what stays as it was ──
@@ -223,6 +239,8 @@ try {
   const RUP = product({ name: 'Own' }); seedSql(`UPDATE public.products SET is_rup = true, epa_registration = '100-1132' WHERE id = '${RUP}';`);
   const J5 = job([{ product: A }, { product: RUP, cs: true }]), rupInvoice = post(J5, asUser(`r := to_jsonb(public.transfer_job_to_invoice('${J5.id}', '${ADMIN}', 'sl-b-${randomUUID()}'));`));
   like('3h a restricted product of the customer\'s is no restricted sale of ours, and no stock moves', rupInvoice, /^posted: .*restricted sales 0, stock moved 0$/);
+  const toHome = post(J5, asUser(splitCall(J5, [chemical(A), chemical(RUP, of(100, 0))])));
+  like('3h all of it to one farm posts too', toHome, /^posted: .*Home Own \(customer supplied\) 10 gal x 0 = 0 no cost not a sale, North Mix 4 gal x 2400 = 9600 \| .*restricted sales 0, stock moved 0$/);
   same('3h the same on a split', post(J5, asUser(splitCall(J5, [chemical(A), chemical(RUP)]))), rupInvoice);
 
   // ── Undo ──

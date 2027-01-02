@@ -14,7 +14,9 @@
 -- NOT CHANGED: any other line, a split without a job, what is asked about as left off, who may save, posting, owner, grants, settings and every
 --   row. A draft saved before keeps its lines until it is saved again.
 --
--- SCREEN: works with the page before and after this change.
+--   A fee line that names a product no longer keeps it, so it can't be recorded as a sale of that product. The page never sent one.
+--
+-- SCREEN: works with the page from before this change. The new page's hint is right only once this is in, so the database goes first.
 -- ORDERING: after 20270510120000, whose body it starts from. Not re-runnable.
 -- idempotency-body-check: exempt -- the public function checks the key and this body records it, both unchanged.
 -- caller-analysis: _save_field_app_split_invoice_impl :: called only by save_field_app_split_invoice; same arguments, EXECUTE stays with the owner
@@ -42,6 +44,8 @@ DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '50201bacfe7e0eab28f4e97852d92e4b'),
+      ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba'),
+      ('public.normalize_rate_unit(text)', '6a13dd3c76a8537177389a9c2b7deda8'),
       ('public._job_kept_epa(uuid,uuid)', '590447a077969a94f6b4df8b34ffe4a6'),
       ('public._job_kept_no_epa(uuid,uuid)', '126b581c5f57b8c75c0cc0aaddf66fdd'),
       ('public._job_line_sprayed_qty_20270418(uuid,numeric)', 'cbec39dfe5e62045cf0afc572b0ac478'),
@@ -115,6 +119,9 @@ DECLARE
   v_app_service        record;
   v_supplied           text;   -- what the customer supplied of this line's product for the job, in words; NULL when nothing
   v_ours               text;   -- and what was ours
+  v_ours_qty           numeric; -- ours in the product's sold unit; NULL when a job line of it does not convert
+  v_own_unit_ok        boolean; -- the unit typed fits the job's or the product's
+  v_own_line           boolean;
   v_own_epa            text;   -- the customer's own product: its EPA number and form, which a line without a product can't look up
   v_own_form           text;
   v_svc_name           text;   -- safe copy of v_app_service.name (fix: unassigned-record crash)
@@ -624,15 +631,24 @@ BEGIN
   LOOP
     v_idx            := v_idx + 1;
     v_line_kind      := v_line->>'line_kind';
-    v_product_id     := (v_line->>'product_id')::uuid;
+    -- Only a chemical line is of a product: a fee that named one would be recorded as a sale of it.
+    v_product_id     := CASE WHEN v_line_kind = 'chemical' THEN (v_line->>'product_id')::uuid END;
     -- The customer's own product is a $0 information line with no catalog link, as on Create Invoice (Mason, 2026-11-22, "$0 info line"): never
     -- a sale of ours, whatever was typed on it. The job row is locked above, so its lines can't change meanwhile.
     SELECT string_agg(trim_scale(q.qty) || COALESCE(' ' || NULLIF(btrim(jc.unit), ''), ''), ' + ' ORDER BY jc.sort_order, jc.id) FILTER (WHERE jc.customer_supplied),
-           string_agg(trim_scale(q.qty) || COALESCE(' ' || NULLIF(btrim(jc.unit), ''), ''), ' + ' ORDER BY jc.sort_order, jc.id) FILTER (WHERE NOT jc.customer_supplied AND jc.quantity <> 0)
-      INTO v_supplied, v_ours
+           string_agg(trim_scale(q.qty) || COALESCE(' ' || NULLIF(btrim(jc.unit), ''), ''), ' + ' ORDER BY jc.sort_order, jc.id) FILTER (WHERE NOT jc.customer_supplied AND jc.quantity <> 0),
+           CASE WHEN bool_and(s.qty IS NOT NULL) FILTER (WHERE NOT jc.customer_supplied AND jc.quantity <> 0) THEN sum(s.qty) FILTER (WHERE NOT jc.customer_supplied AND jc.quantity <> 0) END,
+           bool_or(COALESCE(field_app_priced_quantity(1, v_line->>'rate_unit', u.unit, p.product_form), field_app_priced_quantity(1, v_line->>'rate_unit', p.inventory_unit, p.product_form)) IS NOT NULL)
+      INTO v_supplied, v_ours, v_ours_qty, v_own_unit_ok
       FROM job_chemicals jc
-      CROSS JOIN LATERAL (SELECT public._job_line_sprayed_qty_20270418(p_source_job_id, jc.quantity) AS qty) q
-     WHERE v_line_kind = 'chemical' AND jc.job_id = p_source_job_id AND jc.product_id = v_product_id;
+      JOIN products p ON p.id = jc.product_id
+      CROSS JOIN LATERAL (SELECT public._job_line_sprayed_qty_20270418(p_source_job_id, jc.quantity) AS qty,
+        -- The spelling of the job's unit is folded as Create Invoice does ('fl. oz'); a fluid ounce stays one, so a dry product refuses it.
+        CASE WHEN public.normalize_rate_unit(jc.unit) = 'oz' AND lower(btrim(jc.unit)) ~ '^(fl|fluid)' THEN 'fl oz'
+             ELSE COALESCE(public.normalize_rate_unit(jc.unit), '') END AS unit) q
+      CROSS JOIN LATERAL (SELECT q.unit) u
+      CROSS JOIN LATERAL (SELECT field_app_priced_quantity(q.qty, u.unit, p.inventory_unit, p.product_form) AS qty) s
+     WHERE jc.job_id = p_source_job_id AND jc.product_id = v_product_id;
     v_own_epa := NULL;
     v_own_form := NULL;
     IF v_supplied IS NOT NULL AND v_ours IS NULL THEN
@@ -774,6 +790,10 @@ BEGIN
       v_src_qty := round(v_src_qty, 4);
       IF v_src_qty IS NULL OR v_src_qty <= 0 THEN
         RAISE EXCEPTION 'SPLIT_CHEMICAL_NO_QUANTITY: chemical line % requires source_quantity > 0', v_idx
+          USING ERRCODE = 'invalid_parameter_value';
+      END IF;
+      IF v_own_unit_ok IS NOT TRUE THEN
+        RAISE EXCEPTION 'FIELD_APP_UNIT_UNCONVERTIBLE: chemical line % — the unit "%" does not fit this product. Pick another unit, then save again.', v_idx, COALESCE(btrim(v_eff_rate_unit), '')
           USING ERRCODE = 'invalid_parameter_value';
       END IF;
       SELECT p.product_name || ' (customer supplied)', COALESCE(NULLIF(btrim(v_eff_rate_unit), ''), p.unit_size), p.product_form,
@@ -935,10 +955,10 @@ BEGIN
         v_src_qty := round(v_priced_qty, 4);
         -- Part of this product was the customer's own: the line charges ours only, so it can't hold more than that.
         -- The allowance is what rounding to four decimals can add, in the typed unit and in the sold one.
-        IF v_supplied IS NOT NULL AND (v_src_qty <= (
-             SELECT sum(field_app_priced_quantity(public._job_line_sprayed_qty_20270418(p_source_job_id, jc.quantity), jc.unit, v_inv_unit, v_form))
-               FROM job_chemicals jc WHERE jc.job_id = p_source_job_id AND jc.product_id = v_product_id AND NOT jc.customer_supplied)
-             + 0.00005 * (1 + field_app_priced_quantity(1, v_rate_unit, v_inv_unit, v_form))) IS NOT TRUE THEN
+        IF v_supplied IS NOT NULL AND v_ours_qty IS NULL THEN
+          RAISE EXCEPTION 'FIELD_APP_UNIT_UNCONVERTIBLE: chemical line % — what was ours on this job (%) does not convert to the product''s sold unit "%". Fix this product''s units before invoicing.', v_idx, v_ours, v_inv_unit
+            USING ERRCODE = 'invalid_parameter_value';
+        ELSIF v_supplied IS NOT NULL AND (v_src_qty <= v_ours_qty + 0.00005 * (1 + field_app_priced_quantity(1, v_rate_unit, v_inv_unit, v_form))) IS NOT TRUE THEN
           RAISE EXCEPTION 'SPLIT_CUSTOMER_SUPPLIED: The customer supplied % of the % on this job, and % was ours. Enter no more than % on this split, then save again. The customer''s own is not billed.',
             v_supplied, (SELECT p.product_name FROM products p WHERE p.id = v_product_id), v_ours, v_ours
             USING ERRCODE = 'invalid_parameter_value';
@@ -1229,6 +1249,8 @@ BEGIN
 
       v_qty         := (v_alloc_row->>'allocated_quantity')::numeric;
       v_acres_alloc := (v_alloc_row->>'allocated_acres')::numeric;
+      -- A farm with none of the customer's own product gets no line for it, as on Create Invoice.
+      CONTINUE WHEN v_line_kind = 'chemical' AND v_plan->>'product_id' IS NULL AND COALESCE(v_qty, 0) <= 0;
 
       -- #M (Codex round-2 P2) + #L reasons: decide each co-owner's AUDITED base price / source /
       -- mode. A co-owner's OWN resolved per-customer price (Option B) is their BASE with its real
@@ -1523,8 +1545,8 @@ BEGIN
     LEFT JOIN fields fl ON fl.id = (t.fld->>'field_id')::uuid;
 
   -- ---- §5 INVARIANTS — check the STORED rows, never the allocator's self-report -
-  FOR v_line_id, v_src_line_cents, v_line_src_qty IN
-    SELECT id, source_line_cents, source_quantity
+  FOR v_line_id, v_src_line_cents, v_line_src_qty, v_own_line IN
+    SELECT id, source_line_cents, source_quantity, line_kind = 'chemical' AND product_id IS NULL
       FROM field_app_billing_lines WHERE billing_set_id = v_set_id
   LOOP
     SELECT COALESCE(SUM(amount_cents), 0),
@@ -1538,11 +1560,11 @@ BEGIN
       RAISE EXCEPTION 'INVARIANT_CENTS: line % stored cents % <> source_line_cents %',
         v_line_id, v_sum_cents, v_src_line_cents USING ERRCODE = 'internal_error';
     END IF;
-    IF v_sum_micro <> 100000000 THEN
+    IF v_sum_micro <> 100000000 AND NOT v_own_line THEN   -- the customer's own: a farm with none of it has no share
       RAISE EXCEPTION 'INVARIANT_MICRO: line % micro_pct sum % <> 100000000', v_line_id, v_sum_micro
         USING ERRCODE = 'internal_error';
     END IF;
-    IF v_line_member_count <> array_length(v_members, 1) THEN
+    IF v_line_member_count <> array_length(v_members, 1) AND NOT v_own_line THEN
       RAISE EXCEPTION 'INVARIANT_MEMBERS: line % has % customers, expected %',
         v_line_id, v_line_member_count, array_length(v_members, 1) USING ERRCODE = 'internal_error';
     END IF;
@@ -1587,7 +1609,7 @@ DO $postflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', 'b98e6f656fd33f2d7b1f0041fbc9c69d')) AS pin(sig, body_md5)
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '9dee2bc4cc0901f080576796a6ab1ef8')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];

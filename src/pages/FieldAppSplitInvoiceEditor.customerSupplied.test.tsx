@@ -89,6 +89,13 @@ it('partly ours: says what to enter, in the unit of the line, and shows the refu
   await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', `Nothing was saved. ${said}`));
 }, 15_000);
 
+it('partly ours in units that do not add up: still asks for ours only, never says it is all $0', async () => {
+  H.sprayed = [ours, { ...ours, unit: 'lb' }, theirs];
+  await open();
+  expect(screen.getByText('The customer supplied 4 Gal of this product for this job. Enter only what was ours; theirs is not billed.')).toBeInTheDocument();
+  expect(screen.getByText(PRICE)).toBeInTheDocument();
+}, 15_000);
+
 it('ours alone says nothing about the customer', async () => {
   H.sprayed = [ours];
   await open();

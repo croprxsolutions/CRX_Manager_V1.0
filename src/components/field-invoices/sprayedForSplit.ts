@@ -65,6 +65,10 @@ export async function readSprayedOnJob(jobId: string): Promise<SprayedOnJob | nu
 /** The save refuses a field recorded at 0 acres (20270505100000). */
 export const recordedAtZero = (job: SprayedOnJob | null, fieldId: string) => Number(job?.fields.get(fieldId) ?? NaN) === 0;
 
+/** Part of the product was ours, also when its amounts can't be added up. Ours is the part that is billed. */
+export const oursOnJob = (job: SprayedOnJob | null, productId: string) =>
+  (job?.products ?? []).some((l) => l.product_id === productId && !l.customer_supplied && Number(l.quantity) !== 0);
+
 /**
  * The amount of a product sprayed on the job, in `unit` when the job's unit converts to it, else in the job's own unit, which is
  * not compared. The grower's own product is left out, as it is not billed; `growers` reads that part instead. Null when the job has none.

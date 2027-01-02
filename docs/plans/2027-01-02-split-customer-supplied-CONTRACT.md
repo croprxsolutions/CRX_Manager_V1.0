@@ -24,10 +24,11 @@ Reproduced on that Dev before any change, each job billed both ways on a real mi
 | # | Rule |
 |---|---|
 | R1 | **Who supplied it is read from the job's own lines** (`job_chemicals.customer_supplied`), as Create Invoice does, never from what the screen sends. |
-| R2 | **Only the customer supplied it:** the line is saved as Create Invoice would: "<product> (customer supplied)", no catalog link, price, amount and cost 0, its EPA number and form, in the unit typed. The amount typed is shared between the farms like any line. A price typed for every farm or for one is not used. No quote, price level, cost check, commission or restricted-use sale comes from it. |
-| R3 | **Partly ours, partly the customer's:** the line charges ours, with its usual prices. More than ours is refused (`SPLIT_CUSTOMER_SUPPLIED`), naming both amounts and what to enter. Nothing is saved. Less than ours is taken, as before. The customer's part is not listed on the split. A product may be on one line only, as before, however its id is written. |
+| R2 | **Only the customer supplied it:** the line is saved as Create Invoice would: "<product> (customer supplied)", no catalog link, price, amount and cost 0, its EPA number and form, in the unit typed. The amount typed is shared between the farms like any line; a farm that takes none of it gets no line for it, as on Create Invoice. A unit that fits neither the job's nor the product's is refused, as before. A price typed for every farm or for one is not used. No quote, price level, cost check, commission or restricted-use sale comes from it. |
+| R3 | **Partly ours, partly the customer's:** the line charges ours, with its usual prices. More than ours is refused (`SPLIT_CUSTOMER_SUPPLIED`), naming both amounts and what to enter. The spelling of the job's unit ("fl. oz") is folded as Create Invoice does. Nothing is saved. Less than ours is taken, as before. The customer's part is not listed on the split. A product may be on one line only, as before, however its id is written. |
 | R4 | **Left off:** unchanged. The customer's own is never asked about; ours is, with our amount. |
-| R5 | **Unchanged:** a line whose product the customer did not supply for this job, a split without a job, tank jobs (refused), posting, who may save. |
+| R5 | **Only a chemical line is of a product.** A fee line that names one (never sent by the page) does not keep it, so it is not recorded as a sale of that product. |
+| R6 | **Unchanged:** a line whose product the customer did not supply for this job, a split without a job, tank jobs (refused), posting, who may save. |
 
 Why R3 refuses instead of cutting the line in two: the typed amount would then not be what the invoice says, and the person would not know why. The page shows our amount beside the box.
 
@@ -49,6 +50,7 @@ Numbers are those in `scripts/smoke/prove-split-customer-supplied-real-schema.mj
 - 1a, 1e, 1f, 1g: billed both ways the same: beside ours, with quotes, without a price of ours, another amount. 1k: the same EPA number and form.
 - 1b to 1d: a price typed on it, for every farm, for one or both, changes nothing; one typed on ours beside it counts.
 - 1h to 1j: another unit, no amount, left off, and ours left off.
+- 2h: a job recorded in "fl. oz". 2i: a unit that does not fit. 2j: a farm that takes none of the customer's own, an amount too small to share. 2k: a fee that names a product.
 - 2a to 2g: partly ours: more is refused in words, ours charges the same as Create Invoice, less, a second line, two lines of ours on the job, quarts, typed prices, left off.
 - 3a to 3h: an older draft saved again, a repeat, the product on another job and without a job, ours given at $0, a sales rep, the spraying charge, and both ways posted the same, with no restricted-use sale and no stock movement from the customer's own.
 - Page tests: `src/pages/FieldAppSplitInvoiceEditor.customerSupplied.test.tsx`.
@@ -74,12 +76,15 @@ One cold read by Astra (gpt-6.3-astra, high), 2027-01-02, with the contract, the
 - 3: the refusal is about charging for what was not ours, which has to hold in the database. A different amount of ours is still only warned about.
 - 6, 19, 38: the line is $0 and says what was typed, like every line of a split.
 - 14, 15: both columns are NOT NULL, and the sprayed amount falls back to the planned one.
-- 16: a job line of ours in a unit that does not convert is refused by Create Invoice too.
+- 16: true for the spelling "fl. oz", as the database review then showed, and fixed. A unit that really does not convert is refused by Create Invoice too, and now says so here.
 - 27, 28, 82: a saved split opens to be read, posted or cancelled. Its lines are not loaded back into the page; they are typed again, from the catalog.
 - 33 to 36: the page only gives a hint; the database decides, and it reads the job as Create Invoice does.
 - 50, 58, 62, 63, 66: as for every other line of a split before this change.
 - 67 to 70: a draft from before keeps its lines until it is saved again, as named under State and failure. Posted invoices are not rewritten.
 - 71, 72: the release order and the undo order are written down.
+
+## Database review
+Two reviewers (Opus), 2027-01-02, on the first version. Both found, and one reproduced, that a farm at 0% of the customer's own made the save fail, and that "fl. oz" on a job made the limit refuse every amount. Both are fixed, as is a fee line that names a product (older than this change). Left: a job line with 0 supplied by the customer still counts as theirs, so it is never charged; Create Invoice refuses that job.
 
 ## Open business decisions
 None.

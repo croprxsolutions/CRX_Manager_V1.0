@@ -28,7 +28,7 @@ import SplitSourceJobPicker from '../components/field-invoices/SplitSourceJobPic
 import type { JobSearchResult } from '../components/jobs/JobSearchPicker';
 import { jobSearchLabel } from '../lib/recordLabels';
 import UnitSelect from '../components/blendtickets/UnitSelect';
-import { acresText, readSprayedOnJob, recordedAtZero, sprayedAmount, sprayedDifferences, typedNumber, type SprayedOnJob } from '../components/field-invoices/sprayedForSplit';
+import { acresText, oursOnJob, readSprayedOnJob, recordedAtZero, sprayedAmount, sprayedDifferences, typedNumber, type SprayedOnJob } from '../components/field-invoices/sprayedForSplit';
 import CancelSplitDraft from '../components/field-invoices/CancelSplitDraft';
 import { SplitSaveStop, useSplitSave, type SaveProgress } from '../components/field-invoices/useSplitSave';
 import { useHeadingFocusAfterReload } from '../components/field-invoices/useHeadingFocusAfterReload';
@@ -1430,7 +1430,7 @@ function FieldAppSplitInvoiceEditor() {
                         {sprayedHere && <p className="text-xs text-secondary sm:col-span-2">Sprayed: {sprayedHere.amount} {sprayedHere.unit}</p>}
                         {growersOwn && (
                           <p className="text-xs text-secondary sm:col-span-2">
-                            The customer supplied {growersOwn.amount} {growersOwn.unit} of this product for this job. {sprayedHere ? 'Enter only what was ours; theirs is not billed.' : 'It is listed at $0, whatever price is typed.'}
+                            The customer supplied {growersOwn.amount} {growersOwn.unit} of this product for this job. {oursOnJob(sprayed, l.product_id) ? 'Enter only what was ours; theirs is not billed.' : 'It is listed at $0, whatever price is typed.'}
                           </p>
                         )}
                         <div className="block sm:col-span-2">
@@ -1449,7 +1449,7 @@ function FieldAppSplitInvoiceEditor() {
                               <input type="number" min="0" step="0.01" value={l.unitPriceDollars} onChange={(e) => patchLine(l.uid, { unitPriceDollars: e.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
                               <span className="mt-1 block text-xs text-secondary">For every farm on this split without its own price below, instead of its Firm quote or price level. To change one farm only, use its price override below.</span>
                             </label>
-                          ) : (!growersOwn || sprayedHere) && (
+                          ) : (!growersOwn || oursOnJob(sprayed, l.product_id)) && (
                             <p className="mt-1 text-xs text-secondary">Set on save, for each farm: its own Firm quote, else its price level{sourceJobId ? ', at the prices of the day the job was sprayed' : ''}.</p>
                           )}
                         </div>

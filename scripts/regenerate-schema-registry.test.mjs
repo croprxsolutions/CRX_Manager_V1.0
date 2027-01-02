@@ -53,9 +53,10 @@ const fixture = {
   generated_columns: [], sequences: [], check_constraints: [],
 };
 const writes = [];
+let snapshotRows = [fixture];
 const io = {
   introspect: ({ projectRef }) => liveIntrospection({
-    projectRef, token: 't', fetchImpl: fakeFetch((key) => reply(200, JSON.stringify(fixture[key]))),
+    projectRef, token: 't', fetchImpl: fakeFetch(() => reply(200, JSON.stringify(snapshotRows))),
   }),
   writeRegistry: (path, registry) => writes.push({ path, registry }),
 };
@@ -64,7 +65,10 @@ for (const extra of ['--types', '--from-introspection', '--live', '--staging']) 
 }
 assert.equal(urls.length, 0);
 await main(['--dev'], io);
-assert.equal(urls.length, 6);
+assert.equal(urls.length, 1);
+for (const [name, sql] of Object.entries(INTROSPECTION_QUERIES)) {
+  assert(sent[0].query.includes(`FROM (${sql}) AS r) AS ${name}`), `missing ${name}`);
+}
 assert(urls.every((u) => u === 'https://api.supabase.com/v1/projects/duqbejgonfvkqdkyzupk/database/query'));
 assert(sent.every((body) => body.read_only === true));
 assert.equal(writes.length, 1);
@@ -74,6 +78,13 @@ assert.match(dev._meta.generated_from, /duqbejgonfvkqdkyzupk \(DEV\)/);
 assert.match(dev._meta.regenerate_with, / --dev$/);
 assert.deepEqual(dev._meta.applied_migration_names, ['dev_migration']);
 assert.deepEqual(dev.columns, { dev_table: ['id'] });
+snapshotRows = [];
+await assert.rejects(main(['--dev'], io), /one Dev snapshot/);
+snapshotRows = [{ ...fixture, applied_names: [] }];
+await assert.rejects(main(['--dev'], io), /applied_names: returned no rows/);
+snapshotRows = [{ ...fixture, sequences: null }];
+await assert.rejects(main(['--dev'], io), /sequences: missing array/);
+assert.equal(writes.length, 1, 'an incomplete Dev snapshot must never overwrite the reference');
 
 // Types: the staging project's public schema; anything but a types string fails closed.
 let typesUrl;

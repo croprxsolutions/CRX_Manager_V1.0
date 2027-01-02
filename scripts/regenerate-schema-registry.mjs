@@ -110,8 +110,7 @@ const MUST_HAVE_ROWS = new Set(["migrations_high_water", "columns", "applied_nam
 
 /** Runs Q1-Q6 against live, read-only, and returns the introspection input object. Fails closed. */
 export async function liveIntrospection({ fetchImpl = fetch, token = readCredentialToken(), projectRef = PROJECTS.live } = {}) {
-  const data = {};
-  for (const [key, query] of Object.entries(INTROSPECTION_QUERIES)) {
+  async function readRows(key, query) {
     const res = await fetchImpl(`${apiBase(projectRef)}/database/query`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -122,6 +121,24 @@ export async function liveIntrospection({ fetchImpl = fetch, token = readCredent
     let rows;
     try { rows = JSON.parse(text); } catch { throw new Error(`${key}: HTTP ${res.status}, response is not JSON`); }
     if (!res.ok || !Array.isArray(rows)) throw new Error(`${key}: HTTP ${res.status}: ${text.slice(0, 300)}`);
+    return rows;
+  }
+
+  const sections = Object.entries(INTROSPECTION_QUERIES);
+  let snapshot;
+  if (projectRef === PROJECTS.dev) {
+    // One statement gives all six sections the same snapshot even if a Dev migration lands mid-refresh.
+    const fields = sections.map(([key, sql]) =>
+      `(SELECT COALESCE(json_agg(r), '[]'::json) FROM (${sql}) AS r) AS ${key}`);
+    const rows = await readRows("Dev snapshot", `SELECT ${fields.join(",\n")}`);
+    if (rows.length !== 1 || !rows[0]) throw new Error("Expected one Dev snapshot row.");
+    snapshot = rows[0];
+  }
+
+  const data = {};
+  for (const [key, query] of sections) {
+    const rows = snapshot ? snapshot[key] : await readRows(key, query);
+    if (!Array.isArray(rows)) throw new Error(`${key}: missing array in Dev snapshot`);
     if (rows.length === 0 && MUST_HAVE_ROWS.has(key)) throw new Error(`${key}: returned no rows; refusing to write a registry from an empty result`);
     data[key] = rows;
   }

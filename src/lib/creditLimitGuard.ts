@@ -114,6 +114,8 @@ export interface CreditInvoice {
  */
 export function creditPayers(invoices: readonly CreditInvoice[]): CreditLimitParams[] {
   const payers = new Map<string, CreditLimitParams>();
+  const posting = new Map<string, number>();
+  for (const { customerId } of invoices) posting.set(customerId, (posting.get(customerId) ?? 0) + 1);
   for (const { customerId, cents, payerName } of invoices) {
     const wholeCents = Number.isSafeInteger(cents);
     if (wholeCents && cents <= 0) continue;
@@ -123,7 +125,7 @@ export function creditPayers(invoices: readonly CreditInvoice[]): CreditLimitPar
       newAmountCents: (earlier?.newAmountCents ?? 0) + (wholeCents ? cents : NaN),
       alreadyInExposure: true,
       payerName: earlier?.payerName || payerName,
-      severalInvoices: earlier ? true : undefined,
+      severalInvoices: posting.get(customerId)! > 1 || undefined,
     });
   }
   return [...payers.values()];
@@ -145,11 +147,12 @@ export async function creditPostWarning(
   const unread: string[] = [];
   for (let i = 0; i < payers.length; i += CHECKS_AT_ONCE) {
     const batch = payers.slice(i, i + CHECKS_AT_ONCE);
-    const results = await Promise.all(batch.map(evaluateCreditLimit));
-    results.forEach((r, n) => {
+    // An invoice that came without its customer was not checked, so it is never a pass.
+    const results = await Promise.all(batch.map((p): Promise<CreditLimitResult> | CreditLimitResult => (p.customerId ? evaluateCreditLimit(p) : { status: 'unverified' })));
+    for (const [n, r] of results.entries()) {
       if (r.status === 'over') over.push(r.message);
-      if (r.status === 'unverified') unread.push(batch[n].payerName || 'a customer');
-    });
+      if (r.status === 'unverified') unread.push(batch[n].payerName || await customerName(batch[n].customerId, 'a customer'));
+    }
     if (unread.length > 0) return { ok: false, message: `The credit limit could not be checked for ${unread.join(', ')}, so nothing was posted. Try again.` };
   }
   return { ok: true, warning: over.length > 0 ? over.join(' ') : null };

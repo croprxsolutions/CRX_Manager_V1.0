@@ -1290,7 +1290,7 @@ export default function OrderDetail() {
     try {
       const deleted = await deletedShareWarning(splitGroupIds(drafts));
       const credit = await creditPostWarning(draftsToPost(drafts, invoices)
-        .map((i) => ({ customerId: i.customer_id, cents: i.total_amount_cents, payerName: custNames[i.customer_id] })));
+        .map((i) => ({ customerId: i.customer_id, cents: i.total_amount_cents, payerName: payerName(i.customer_id) })));
       // The page moved to another sale: this answer is not about that one.
       if (activeOrderIdRef.current !== forOrderId) return false;
       if (!credit.ok) {
@@ -1361,7 +1361,8 @@ export default function OrderDetail() {
     if (posted > 0) toast('success', `Posted ${posted} invoice(s).`);
     if (errors.length > 0) {
       Sentry.captureException(new Error('post_all_drafts partial failure'), { level: 'warning', tags: { source: 'critical_action', action: 'post_all_drafts' }, extra: { errors } });
-      for (const e of errors) toast('error', e);
+      // Each says what to do next, so it stays until it is closed.
+      for (const e of errors) toast('error', e, { sticky: true });
     }
     if (errors.length === 0) postDraftKeysRef.current = {}; // clean run — mint fresh keys next time
     await fetchOrder();

@@ -1441,6 +1441,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
               invoice_type: 'field_application',
               invoice_date: '2026-04-29',
               season: 2026,
+              customer_id: 'cust-1',
               header_notes: '',
               status: 'draft',
               application_service_id: null,
@@ -2454,6 +2455,8 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     const invoiceRow = {
       id: 'inv-grp-1',
       invoice_number: 'INV-2001',
+      customer_id: 'cust-1',
+      customer: { farm_name: 'Farm 1' },
       invoice_type: 'field_application',
       invoice_date: '2026-04-29',
       header_notes: '',
@@ -2626,7 +2629,7 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
 
     mockCredit.mockResolvedValueOnce({ data: { credit_limit_cents: 1000, exposure_cents: 1500 }, error: null });
     fireEvent.click(await screen.findByRole('button', { name: /Post Group \(/ }));
-    expect(await screen.findByText(/is \$5\.00 over their \$10\.00 credit limit, counting this invoice\. Post all/)).toBeInTheDocument();
+    expect(await screen.findByText(/is \$5\.00 over their \$10\.00 credit limit, counting (this invoice|these invoices)\. Post all/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Post anyway' }));
     await waitFor(() => expect(mockRpc.mock.calls.map((c) => c[0])).toContain('post_invoice_group'));
   });

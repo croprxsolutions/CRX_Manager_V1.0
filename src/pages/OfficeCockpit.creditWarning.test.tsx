@@ -3,9 +3,9 @@
  * that cannot be read opens no question.
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
-const H = vi.hoisted(() => ({ post: vi.fn(), toast: vi.fn(), limit: null as number | null | 'fails' }));
+const H = vi.hoisted(() => ({ post: vi.fn(), toast: vi.fn(), limit: null as number | null | 'fails', version: 'v1', wait: null as Promise<void> | null }));
 
 const INVOICES = [1, 2].map((n) => ({
   id: `inv-${n}`, invoice_number: `FA-${n}`, invoice_date: '2027-01-02', status: 'draft', total_amount_cents: 10000, customer_id: 'cust-1',
@@ -25,7 +25,7 @@ vi.mock('../lib/db', async (importOriginal) => {
   return {
     ...await importOriginal<typeof import('../lib/db')>(),
     supabase: {
-      from: (table: string) => answer(table === 'invoices_postable' ? INVOICES : []),
+      from: (table: string) => answer(table === 'invoices_postable' ? INVOICES.map((i) => ({ ...i, invoice_post_version: `${H.version}:${i.id}` })) : []),
       rpc: (name: string, args: unknown) => {
         if (name === 'post_invoice') { H.post(args); return answer(null); }
         return answer(name === 'get_program_progress_summary' ? { completion_pct: 0 } : name.endsWith('_summary') ? { ar_aging_buckets: {} } : []);
@@ -35,6 +35,7 @@ vi.mock('../lib/db', async (importOriginal) => {
       from: () => answer([]),
       rpc: (name: string) => {
         if (name !== 'customer_credit_exposure') return answer([]);
+        if (H.wait) return H.wait.then(() => ({ data: { credit_limit_cents: H.limit, exposure_cents: 30000 }, error: null }));
         return H.limit === 'fails' ? Promise.resolve({ data: null, error: { message: 'connection reset' } }) : answer({ credit_limit_cents: H.limit, exposure_cents: 30000 });
       },
     },
@@ -47,11 +48,12 @@ vi.mock('../components/ui/Toast', () => ({ useToast: () => ({ toast: H.toast }) 
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn(), addBreadcrumb: vi.fn() } }));
 
 import OfficeCockpit from './OfficeCockpit';
+import { POST_LIST_CHANGED_MESSAGE } from '../lib/invoiceBatchPosting';
 
 const pressPost = async () => fireEvent.click(await screen.findByRole('button', { name: 'Post all clean' }));
 
 describe('Office Cockpit post all clean: credit limit', () => {
-  beforeEach(() => { vi.clearAllMocks(); H.limit = null; });
+  beforeEach(() => { vi.clearAllMocks(); Object.assign(H, { limit: null, version: 'v1', wait: null }); });
 
   it('names a customer over their limit in the question, and posts anyway', async () => {
     H.limit = 20000;
@@ -70,6 +72,20 @@ describe('Office Cockpit post all clean: credit limit', () => {
     await pressPost();
     expect(await screen.findByRole('button', { name: 'Post 2 invoice(s)' })).toBeInTheDocument();
     expect(screen.queryByText(/credit limit, counting/)).not.toBeInTheDocument();
+  });
+
+  it('opens no question when the list changed while the limit was checked', async () => {
+    let answered = () => {};
+    H.wait = new Promise<void>((done) => { answered = done; });
+    render(<OfficeCockpit />);
+    await pressPost();
+    H.version = 'v2';
+    fireEvent.click(screen.getByRole('button', { name: /Refresh/ }));
+    await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+    await act(async () => answered());
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', POST_LIST_CHANGED_MESSAGE));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(H.post).not.toHaveBeenCalled();
   });
 
   it('opens no question when the limit cannot be read', async () => {

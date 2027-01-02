@@ -1125,12 +1125,15 @@ export default function OfficeCockpit() {
 
   // Posting over a credit limit is a warning in the post question, not a stop (Mason, 2027-01-02).
   const cleanKey = postTargetsKey(cleanInvoices);
+  const cleanKeyRef = useRef(cleanKey);
+  useEffect(() => { cleanKeyRef.current = cleanKey; }, [cleanKey]);
   const openPostAll = async () => {
     setPostChecking(true);
     const credit = await creditPostWarning(cleanInvoices
       .map((inv) => ({ customerId: inv.customer_id, cents: inv.total_amount_cents, payerName: inv.customer_name })))
       .finally(() => setPostChecking(false));
     if (!credit.ok) { toast('error', credit.message); return; }
+    if (cleanKeyRef.current !== cleanKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
     setPostReviewed({ key: cleanKey, warning: credit.warning });
     setPostAllOpen(true);
   };

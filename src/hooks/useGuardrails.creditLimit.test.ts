@@ -283,6 +283,21 @@ describe('creditPostWarning: what the post question says', () => {
     expect((await creditPostWarning([invoice('b')])).ok).toBe(false);
   });
 
+  it('counts a $0 invoice posting beside another one for the same customer', async () => {
+    H.exposure = { credit_limit_cents: 100, exposure_cents: 200 };
+    const result = await creditPostWarning([invoice('a'), invoice('a', 0)]);
+    expect(result.ok && result.warning).toContain('counting these invoices');
+  });
+
+  it('never passes an invoice that came without its customer', async () => {
+    expect(await creditPostWarning([{ customerId: undefined as unknown as string, cents: 500 }])).toEqual(expect.objectContaining({ ok: false }));
+  });
+
+  it('looks up the name when the screen has none', async () => {
+    H.exposureFail = 'error';
+    expect(await creditPostWarning([{ customerId: 'a', cents: 500 }])).toEqual({ ok: false, message: 'The credit limit could not be checked for Big Farm, so nothing was posted. Try again.' });
+  });
+
   it('checks nobody when no invoice bills anything', async () => {
     expect(await creditPostWarning([invoice('a', 0), invoice('b', -5)])).toEqual({ ok: true, warning: null });
     expect(H.rpcCalls).toHaveLength(0);

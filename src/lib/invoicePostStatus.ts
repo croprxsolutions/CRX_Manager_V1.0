@@ -35,9 +35,9 @@ export function settledInvoices(rows: readonly CurrentInvoice[]): { posted: Curr
   const posted: CurrentInvoice[] = [];
   const notPosted: string[] = [];
   for (const row of rows) {
-    if (row.deleted_at) notPosted.push(`${row.invoice_number} was deleted, so it was not posted.`);
+    if (row.deleted_at) notPosted.push(`${row.invoice_number} was deleted. It is not posted.`);
     else if (POSTED.includes(row.status)) posted.push(row);
-    else if (row.status === 'voided' || row.status === 'cancelled') notPosted.push(`${row.invoice_number} was ${row.status}, so it was not posted.`);
+    else if (row.status === 'voided' || row.status === 'cancelled') notPosted.push(`${row.invoice_number} was ${row.status}. It is not posted.`);
     else return null;
   }
   return rows.length > 0 ? { posted, notPosted } : null;

@@ -490,7 +490,8 @@ export default function Invoices() {
         }
         setSelected(new Set());
       },
-      toast,
+      // A failure names each invoice and what to do next, so it stays until it is closed.
+      toast: (type, message) => (type === 'error' ? toast(type, message, { sticky: true }) : toast(type, message)),
       successMessage: 'Posting completed for the selected invoices and full split groups',
       setLoading: setPosting,
       sentryTag: 'batch_post_invoices_client_loop',

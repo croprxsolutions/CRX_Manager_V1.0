@@ -2360,7 +2360,8 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
 
   for (const [now, said] of [
     ['posted', 'Already posted: INV-0200.'],
-    ['cancelled', 'INV-0200 was cancelled, so it was not posted.'],
+    ['voided', 'INV-0200 was voided. It is not posted.'],
+    ['cancelled', 'INV-0200 was cancelled. It is not posted.'],
   ]) {
     it(`says what is true now when a post is refused or its reply is lost and the invoice is ${now}`, async () => {
       mockRpc.mockImplementation((name: string) => (name === 'post_invoice'
@@ -2595,6 +2596,33 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       const confirm = await screen.findByRole('alertdialog', { name: 'Post this invoice?' });
       expect(confirm).toHaveTextContent('Farm C $600.00 (INV-0202)');
       expect(within(confirm).getByRole('button', { name: 'Post anyway' })).toBeInTheDocument();
+    });
+
+    // currentInvoices is the one read of these columns; `now` null means that read fails.
+    const splitIsNow = (now: string | null) => {
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => Promise.resolve(now ? { data: ['INV-0200', 'INV-0201'].map((n) => ({ id: n, invoice_number: n, status: now, deleted_at: null })), error: null } : { data: null, error: { message: 'connection reset' } }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+    };
+    it.each([
+      ['posted', 'info', 'Already posted: INV-0200, INV-0201.'],
+      [null, 'error', expect.any(String)],
+    ])('after a lost group reply with the split now %s, says what is known', async (now, type, said) => {
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice_group' ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ data: null, error: null })));
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      splitIsNow(now);
+      await openLoaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith(type, said));
+      expect(mockToast).toHaveBeenCalledTimes(1);
     });
 
     it('does not ask to post when the check for deleted invoices fails', async () => {

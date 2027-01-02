@@ -2599,7 +2599,10 @@ export default function FieldApplicationInvoice() {
       return;
     }
     const versions = postVersionsRef.current;
-    if (!pdfSnapshot) return;
+    if (!pdfSnapshot) {
+      toast('info', 'The invoice is still loading. Try again in a moment.');
+      return;
+    }
     const warnings: (string | null)[] = [];
     setPostChecking(true);
     try {

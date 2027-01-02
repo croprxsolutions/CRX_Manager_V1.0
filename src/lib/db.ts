@@ -650,7 +650,7 @@ export function rpcCodeDetail(err: unknown, code: RpcErrorCode): string | null {
  * with every draft of the split deleted, the sale page offers Create split invoices and bills every share again.
  */
 const SPLIT_SALE_CHANGED_MESSAGE =
-  'This sale is split by field, and one of its invoices was deleted, voided or changed, so the others cannot post. An admin can delete the drafts that are left, then press Create split invoices on the sale to bill every share again. Changes made on the deleted drafts are not kept.';
+  'This sale is split by field, and one of its invoices was deleted or changed, so the others cannot post. An admin can delete the drafts that are left, then press Create split invoices on the sale to bill every share again. Changes made on the deleted drafts are not kept.';
 
 /**
  * Plain-English reason a post_invoice / post_invoice_group call was refused by

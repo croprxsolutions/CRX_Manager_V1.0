@@ -389,12 +389,12 @@ describe('OrderDetail', () => {
     };
     const splitDrafts = [
       {
-        id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1',
+        id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1', customer_id: 'cust-1',
         status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15',
         due_date: null, total_amount_cents: 25000, balance_cents: 25000,
       },
       {
-        id: 'inv-2', invoice_number: 'INV-2', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-2',
+        id: 'inv-2', invoice_number: 'INV-2', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-2', customer_id: 'cust-2',
         status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15',
         due_date: null, total_amount_cents: 25000, balance_cents: 25000,
       },
@@ -434,7 +434,7 @@ describe('OrderDetail', () => {
       created_at: '2026-03-15T00:00:00Z', delivery_priority: 'normal', po_number: null,
     };
     const splitDrafts = [{
-      id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1',
+      id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1', customer_id: 'cust-1',
       status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15',
       due_date: null, total_amount_cents: 25000, balance_cents: 25000,
     }];
@@ -454,6 +454,7 @@ describe('OrderDetail', () => {
     expect(mockToast).toHaveBeenCalledWith(
       'error',
       expect.stringContaining('Wait a moment and try again'),
+      { sticky: true },
     );
     expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('RETURN_CREDIT_SOURCE_CONCURRENT'));
   });
@@ -770,8 +771,8 @@ describe('OrderDetail', () => {
         return chain;
       });
       fireEvent.click(confirm);
-      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'INV-1 was cancelled, so it was not posted.'));
-      expect(mockToast).toHaveBeenCalledWith('warning', 'INV-4 was deleted, so it was not posted.');
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'INV-1 was cancelled. It is not posted.'));
+      expect(mockToast).toHaveBeenCalledWith('warning', 'INV-4 was deleted. It is not posted.');
       expect(mockToast).toHaveBeenCalledWith('info', 'Already posted (1).');
       expect(mockToast).toHaveBeenCalledWith('success', 'Posted 1 invoice(s).');
       expect(mockRpc.mock.calls.filter(([name]) => name === 'post_invoice').map(([, args]) => (args as { p_invoice_id: string }).p_invoice_id)).toEqual(['inv-2']);

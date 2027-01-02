@@ -1847,7 +1847,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       // The post may have gone through with its reply lost, now or on an earlier press: say what is true now.
       const settled = await settledNow();
       if (settled) toast('info', settled);
-      else toast('error', blocked ?? sanitizeError(err));
+      // A reason that says what to do next stays until it is closed.
+      else if (blocked) toast('error', blocked, { sticky: true });
+      else toast('error', sanitizeError(err));
       // Saved somewhere else since this screen loaded: show the current invoice, so the next
       // Post is of what the person has actually seen.
       if (activeInvoiceIdRef.current === id && (settled || hasRpcCode(err, RpcErrorCodes.INVOICE_CHANGED_SINCE_LOADED))) fetchInvoice(id!);

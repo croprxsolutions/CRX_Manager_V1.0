@@ -308,7 +308,7 @@ describe('describePostInvoiceBlock', () => {
 
   it('says what to do when a sale split by field lost one of its invoices, never the raw code', () => {
     const said = describePostInvoiceBlock({ code: '23514', message: 'SPLIT_INVOICE_GROUP_PROVENANCE_REQUIRED: active split-billing invoices must exactly match the private canonical group claim' });
-    expect(said).toContain('one of its invoices was deleted, voided or changed');
+    expect(said).toContain('one of its invoices was deleted or changed');
     expect(said).toContain('press Create split invoices on the sale');
     expect(said).not.toContain('PROVENANCE');
   });

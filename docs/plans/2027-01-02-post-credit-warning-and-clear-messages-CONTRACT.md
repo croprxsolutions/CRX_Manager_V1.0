@@ -14,8 +14,7 @@ post, what posts, every amount and every database rule stay as they are. No migr
 2. **Split Billing counts a saved invoice once.** `creditFinding` in `splitGroupPostChecks.ts` added the saved amount to an exposure that already
    includes drafts. It now passes `alreadyInExposure: true`. Only that file changes.
 3. **A sale split by field that cannot post says why.** `SPLIT_INVOICE_GROUP_PROVENANCE_REQUIRED` gets plain words in `describePostInvoiceBlock`.
-   The refusal stays. The database raises it when any invoice of the split was deleted, voided, cancelled or changed, so the words cover all of
-   those. The way out they give was tried on the Dev site first (see Proof).
+   The refusal stays. The database raises it when an invoice of the split was deleted or changed. The message stays until it is closed. The way out they give was tried on the Dev site first (see Proof).
 4. **Lost reply on the invoice page.** When a post fails or its reply is lost, and when a split turns out to have changed, the page reads what the
    invoice (or every live member of its split) is now. If nothing can still post, it says so (already posted, voided, cancelled or deleted) and
    reloads. A normal post reads nothing extra.
@@ -66,6 +65,14 @@ Astra (`gpt-6.3-astra`, high), cold, 2027-01-02: 74 findings. Mason asked for it
   double post (49, 52, 56); office may post and may read exposure (32, 36); another rep's invoice is refused by the server (34, 35).
 - **Accepted as it is:** the warning is a snapshot and a screen rule (19, 39); older tabs (69); reverting does not unpost (68); no new audit row (73).
 - **Left alone, older and outside these five:** batch summaries that show three failures (66), and the invoice page's own banner flow (16).
+
+## Code review findings not fixed
+
+- The credit warning shows a rep the customer's whole open balance. Older: the invoice page and its database function already did.
+- After a lost reply, the other posting screens still say the post failed. Older; trying again is safe because the retry key is kept.
+- A long list of customers over their limits is one paragraph. The question scrolls and its buttons stay in reach.
+- A credit message can show after the user left the list. It names the customer and says nothing was posted.
+- A split with one invoice voided (not deleted) and others still draft is refused with "reload it". Older; not seen on a real screen.
 
 ## Business decisions
 

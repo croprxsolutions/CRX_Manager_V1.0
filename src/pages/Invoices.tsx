@@ -47,7 +47,8 @@ import { SkeletonTable, SkeletonCard } from '../components/ui/Skeleton';
 import { isCurrentSeason, openOrInSeasonFilter, otherSeasonLabels } from '../lib/invoiceSeasonWindow';
 import SeasonTag from '../components/invoices/SeasonTag';
 import { fingerprintIntentPayload, generateIdempotencyKey, getIdempotencyBindingRejection } from '../lib/idempotency';
-import { buildInvoicePostTargets, describeInvoicePostScope } from '../lib/invoiceBatchPosting';
+import { buildInvoicePostTargets, describeInvoicePostScope, postTargetsKey, POST_LIST_CHANGED_MESSAGE, splitGroupIds } from '../lib/invoiceBatchPosting';
+import { deletedShareWarning, DELETED_SHARES_CHECK_FAILED_MESSAGE } from '../lib/deletedShares';
 import { postInvoiceTarget } from '../lib/invoicePostVersion';
 import { applyTableSearchSort } from '../lib/tableSearchSort';
 import { listSortParam, oneOf, parseListSort, useUrlListState } from '../hooks/useUrlListState';
@@ -196,6 +197,9 @@ export default function Invoices() {
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [posting, setPosting] = useState(false);
   const [showPostModal, setShowPostModal] = useState(false);
+  const [postChecking, setPostChecking] = useState(false);
+  // What the post confirm was opened for, and who it says a deleted split invoice leaves out.
+  const [postReviewed, setPostReviewed] = useState<{ key: string; warning: string | null }>({ key: '', warning: null });
   const [showEmailModal, setShowEmailModal] = useState(false);
   const [emailing, setEmailing] = useState(false);
   const emailingRef = useRef(false);
@@ -397,8 +401,39 @@ export default function Invoices() {
   // are deduplicated by group and posted atomically through post_invoice_group.
   // This preserves partial success across unrelated actions without allowing a
   // single group member to bypass the server's GROUP_POST_REQUIRED guard.
+  const postKey = postTargetsKey(selectedPostable, invoices);
+  const postKeyRef = useRef(postKey);
+  useEffect(() => { postKeyRef.current = postKey; }, [postKey]);
+  const openPostModal = async () => {
+    const groupIds = splitGroupIds(selectedPostable);
+    let warning: string | null = null;
+    if (groupIds.length > 0) {
+      setPostChecking(true);
+      try {
+        warning = await deletedShareWarning(groupIds);
+      } catch (err: unknown) {
+        Sentry.captureException(err, { tags: { source: 'read', action: 'deleted_share_post_check' } });
+        toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
+        return;
+      } finally {
+        setPostChecking(false);
+      }
+      // Other invoices were picked while it was checked: the answer is not about those.
+      if (postKeyRef.current !== postKey) {
+        toast('info', POST_LIST_CHANGED_MESSAGE);
+        return;
+      }
+    }
+    setPostReviewed({ key: postKey, warning });
+    setShowPostModal(true);
+  };
+
   const handleBatchPost = async () => {
     setShowPostModal(false);
+    if (postReviewed.key !== postKey) {
+      toast('info', POST_LIST_CHANGED_MESSAGE);
+      return;
+    }
     if (!profile || !canPostInvoices) {
       toast('error', 'Admin or sales access is required to post invoices');
       return;
@@ -1012,8 +1047,8 @@ export default function Invoices() {
       selectedTotalCents={selectedTotalCents}
       onClear={() => setSelected(new Set())}
       postCount={canPostInvoices && selectedPostable.length > 0 ? basePostConfirmation.count : 0}
-      onPost={() => setShowPostModal(true)}
-      posting={posting}
+      onPost={() => void openPostModal()}
+      posting={posting || postChecking}
     >
       {canPostInvoices && (
         <Button
@@ -1238,9 +1273,9 @@ export default function Invoices() {
         onClose={() => setShowPostModal(false)}
         onConfirm={handleBatchPost}
         title={`Post ${plural(basePostConfirmation.count, 'invoice')}?`}
-        message={postConfirmation.message}
-        confirmLabel={postConfirmation.confirmLabel}
-        variant="info"
+        message={postReviewed.warning ? `${postReviewed.warning} ${postConfirmation.message}` : postConfirmation.message}
+        confirmLabel={postReviewed.warning ? `${postConfirmation.confirmLabel} anyway` : postConfirmation.confirmLabel}
+        variant={postReviewed.warning ? 'warning' : 'info'}
         icon={Send}
         loading={posting}
       />

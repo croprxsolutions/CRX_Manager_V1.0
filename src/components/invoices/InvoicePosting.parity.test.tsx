@@ -104,6 +104,57 @@ describe('chemical invoices: the same rows post with the same RPC arguments', ()
       }],
     ]);
   });
+
+  const DELETED = chem({ invoice_number: 'CS-SPLIT-3', status: 'draft', invoice_group_id: 'grp-1', customer_id: 'cust-3', customer: { farm_name: 'Cedar Farm' },
+    deleted_at: '2026-10-07T00:00:00+00:00', created_at: '2026-10-06T15:00:00+00:00' });
+
+  it('names a payer whose split invoice was deleted, and posting anyway sends only the loaded invoices', async () => {
+    H.from.mockImplementation((table: string) => buildInMemoryQuery(table === 'invoices' ? [...ROWS, DELETED] : []));
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));
+    fireEvent.click(within(rowOf('CS-SPLIT-1')).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 invoices…' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm).toHaveTextContent('so this payer will not be billed: Cedar Farm $100.00 (CS-SPLIT-3).');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Post 2 invoices anyway' }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(1));
+    expect(H.rpc.mock.calls[0][1]).toMatchObject({ p_expected_versions: { 'CS-SPLIT-1': 'v1:CS-SPLIT-1', 'CS-SPLIT-2': 'v1:CS-SPLIT-2' } });
+  });
+
+  it('posts nothing when the picked invoices changed after the confirm opened', async () => {
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-A').length).toBeGreaterThan(0));
+    const [a, b] = ['CS-A', 'CS-B'].map((n) => within(rowOf(n)).getByRole('checkbox'));
+    fireEvent.click(a);
+    fireEvent.click(b);
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 invoices…' }));
+    const confirm = await screen.findByRole('alertdialog');
+    fireEvent.click(b);
+    fireEvent.click(within(confirm).getByRole('button', { name: /^Post 1 invoice$/ }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', expect.stringContaining('The invoices changed since you opened Post')));
+    expect(H.rpc).not.toHaveBeenCalled();
+  });
+
+  it('does not open the question when the pick changed while the split was checked', async () => {
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));
+    fireEvent.click(within(rowOf('CS-SPLIT-1')).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 invoices…' }));
+    fireEvent.click(within(rowOf('CS-A')).getByRole('checkbox'));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', expect.stringContaining('The invoices changed since you opened Post')));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
+  it('does not ask to post a split when the deleted-invoice check fails', async () => {
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));
+    fireEvent.click(within(rowOf('CS-SPLIT-1')).getByRole('checkbox'));
+    H.from.mockImplementation(() => { throw new Error('offline'); });
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 invoices…' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('could not be checked for deleted invoices')));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(H.rpc).not.toHaveBeenCalled();
+  });
 });
 
 describe('field Drafts: the same rows post with the same RPC arguments', () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildInvoicePostTargets, describeInvoicePostScope, groupVersionsFromRows } from './invoiceBatchPosting';
+import { postTargetsKey, buildInvoicePostTargets, describeInvoicePostScope, groupVersionsFromRows } from './invoiceBatchPosting';
 
 describe('buildInvoicePostTargets', () => {
   it('routes standalone invoices through post_invoice', () => {
@@ -106,5 +106,18 @@ describe('versions posting binds (Goal 3, migration 20261022022000)', () => {
     expect(groupVersionsFromRows('group-1', [
       { id: 'inv-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:a' },
     ])).toEqual({ 'inv-1': 'v1:a' });
+  });
+});
+
+describe('postTargetsKey: whether the confirm still describes what would post', () => {
+  const row = (n: number, version: string, group: string | null = null) => ({ id: `inv-${n}`, invoice_number: `INV-${n}`, invoice_group_id: group, invoice_post_version: version });
+
+  it('is the same for the same invoices in any order, and changes with a version, a pick or a split member', () => {
+    const rows = [row(1, 'v1:a'), row(2, 'v1:b', 'g'), row(3, 'v1:c', 'g')];
+    const key = postTargetsKey([rows[0], rows[1]], rows);
+    expect(postTargetsKey([rows[1], rows[0]], [...rows].reverse())).toBe(key);
+    expect(postTargetsKey([rows[0]], rows)).not.toBe(key);
+    expect(postTargetsKey([rows[0], rows[1]], [rows[0], rows[1]])).not.toBe(key);
+    expect(postTargetsKey([rows[0], rows[1]], [rows[0], rows[1], row(3, 'v1:changed', 'g')])).not.toBe(key);
   });
 });

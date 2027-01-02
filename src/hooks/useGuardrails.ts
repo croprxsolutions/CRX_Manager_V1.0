@@ -20,43 +20,61 @@ export interface GuardrailWarning {
  * `check` resolves true when the action may go ahead. An over-limit warning can be overridden:
  * after "Continue Anyway" the next check of an over-limit amount goes ahead once. A check that
  * could not run cannot be overridden (Mason, 2026-10-26: a hard stop, "try again").
+ *
+ * `checkPayers` is the same check for everyone a post bills: one warning names each payer over their
+ * limit, and "Continue Anyway" covers only the warnings it showed. `reset` forgets both, for a page
+ * that moves to another record: a check still running then shows nothing on the new one.
  */
 export function useCreditLimitCheck() {
   const [warning, setWarning] = useState<GuardrailWarning | null>(null);
-  // Set by "Continue Anyway" on an over-limit warning; spent by the next over-limit check.
-  const overrideRef = useRef(false);
+  // What the warning on screen says, one entry per payer over their limit.
+  const shownRef = useRef<string[]>([]);
+  // Set by "Continue Anyway" to the warnings it was pressed on; spent by the next check.
+  const overrideRef = useRef<string[] | null>(null);
+  const recordRef = useRef(0);
 
-  const check = useCallback(async (params: CreditLimitParams): Promise<boolean> => {
-    const result = await evaluateCreditLimit(params);
-    if (result.status === 'over') {
-      if (overrideRef.current) {
-        overrideRef.current = false;
-        setWarning(null);
-        return true;
-      }
-      setWarning({ id: 'credit-limit', severity: 'danger', message: result.message, dismissed: false });
-      return false;
-    }
-    overrideRef.current = false;
-    if (result.status === 'unverified') {
+  const run = useCallback(async (payers: CreditLimitParams[], onlyWhatWasShown: boolean): Promise<boolean> => {
+    const record = recordRef.current;
+    const results = await Promise.all(payers.map(evaluateCreditLimit));
+    if (recordRef.current !== record) return results.every((r) => r.status === 'ok');
+    const overridden = overrideRef.current;
+    overrideRef.current = null;
+    // One payer's unknown limit stops the post, whoever else is over.
+    if (results.some((r) => r.status === 'unverified')) {
       // Audit #25 + To-Do 10.5: fail closed on guardrail-verification errors, with no override.
       // A pass-through here lets over-limit orders and posts through during a Supabase outage.
       setWarning({ id: 'credit-limit-error', severity: 'warning', message: CREDIT_LIMIT_UNVERIFIED_MESSAGE, dismissed: false, dismissible: false });
+      return false;
+    }
+    const over = results.flatMap((r, i) => (r.status === 'over' ? [{ key: `${payers[i].customerId}:${r.message}`, message: r.message }] : []));
+    if (over.length > 0 && !(overridden && (!onlyWhatWasShown || over.every((o) => overridden.includes(o.key))))) {
+      shownRef.current = over.map((o) => o.key);
+      setWarning({ id: 'credit-limit', severity: 'danger', message: over.map((o) => o.message).join(' '), dismissed: false });
       return false;
     }
     setWarning(null);
     return true;
   }, []);
 
+  const check = useCallback((params: CreditLimitParams) => run([params], false), [run]);
+  const checkPayers = useCallback((payers: CreditLimitParams[]) => run(payers, true), [run]);
+
   const dismiss = useCallback(() => {
     setWarning((prev) => {
       if (!prev || prev.dismissible === false) return prev;
-      overrideRef.current = true;
+      overrideRef.current = shownRef.current;
       return { ...prev, dismissed: true };
     });
   }, []);
 
-  return { warning, check, dismiss };
+  const reset = useCallback(() => {
+    recordRef.current += 1;
+    shownRef.current = [];
+    overrideRef.current = null;
+    setWarning(null);
+  }, []);
+
+  return { warning, check, checkPayers, dismiss, reset };
 }
 
 // ── Stale Quote Check ──────────────────────────────────────────────

@@ -81,9 +81,11 @@ import InvoiceActionsBar from '../components/invoices/InvoiceActionsBar';
 import WatchdogFlagBanner from '../components/watchdog/WatchdogFlagBanner';
 import InvoicePrintDialog from '../components/invoices/InvoicePrintDialog';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import { deletedShareWarning, DELETED_SHARES_CHECK_FAILED_MESSAGE } from '../lib/deletedShares';
 import { groupPostList, postConfirmText, type GroupPostInvoice, type GroupPostRow } from '../lib/groupPostConfirm';
 import TransactionThread from '../components/ui/TransactionThread';
 import { useCreditLimitCheck } from '../hooks/useGuardrails';
+import { creditPayers, type CreditLimitParams } from '../lib/creditLimitGuard';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import { ProductSearchResultRow } from '../components/products/ProductSearchResultRow';
 import { INVOICE_COLUMNS, INVOICE_ITEM_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, PRODUCT_COLUMNS, withAdminCost, withAdminCosts } from '../lib/costFields';
@@ -301,7 +303,9 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // all-or-nothing) under a `grp:<groupId>` key. A ref map (not the useIdempotencyKey
   // hook) so it's render-stable AND inherently per-group — no cross-group replay.
   const unpostKeysRef = useRef<Record<string, string>>({});
-  const { warning: creditWarning, check: checkCreditLimit, dismiss: dismissCreditWarning } = useCreditLimitCheck();
+  const { warning: creditWarning, checkPayers: checkCreditLimits, dismiss: dismissCreditWarning, reset: resetCreditWarning } = useCreditLimitCheck();
+  // A credit warning, and "Continue Anyway" on it, belong to one invoice.
+  useEffect(() => resetCreditWarning(), [id, resetCreditWarning]);
   const isNew = id === 'new';
   // A new invoice made on this page has no order behind it, and save_invoice refuses an orderless
   // chemical sale, so every new chemical-route invoice is a misc charge (Goal 3; before this a
@@ -536,7 +540,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [postChecking, setPostChecking] = useState(false);
   const postFlowBusy = posting || postChecking;
   // The sale the post confirm was opened for, as it was loaded then. It shows, and posts, only while that is still what is loaded.
-  const [postConfirmFor, setPostConfirmFor] = useState<{ id: string; saved: unknown } | null>(null);
+  const [postConfirmFor, setPostConfirmFor] = useState<{ id: string; saved: unknown; payers: CreditLimitParams[] } | null>(null);
   // A chemical sale split across payers posts as one: every invoice Post will bill, named on the confirm. Empty when it posts alone.
   const [groupPostInvoices, setGroupPostInvoices] = useState<GroupPostInvoice[]>([]);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
@@ -545,6 +549,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const [rupPostWarning, setRupPostWarning] = useState<string | null>(null);
   // Brand PR B-3: brand warnings on the same confirm ("Post anyway"); never a gate.
   const [brandPostWarning, setBrandPostWarning] = useState<string | null>(null);
+  // A payer whose invoice in the split was deleted: Post does not bill them.
+  const [deletedSharePostWarning, setDeletedSharePostWarning] = useState<string | null>(null);
   // The other unposted invoices of a split, which the same press posts.
   const [alsoPosts, setAlsoPosts] = useState('');
 
@@ -609,6 +615,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   const skipUnsavedPromptRef = useRef(false);
   const unsavedBlocker = useUnsavedChanges(isNew ? newInvoiceHasInput : hasUnsavedChanges, skipUnsavedPromptRef);
 
+  const postWarnings = [rupPostWarning, brandPostWarning, deletedSharePostWarning].filter((w): w is string => Boolean(w));
+
   const openPostConfirm = async () => {
     setPostChecking(true);
     try {
@@ -630,6 +638,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     }
     const checkedFor = activeInvoiceIdRef.current;
     let postsWith: GroupPostInvoice[] = [];
+    // Who Post bills and how much: the saved invoice, or every invoice in its split.
+    let billed: { customerId: string; cents: number; payerName?: string }[] = [{ customerId: saved.customerId!, cents: saved.totalCents }];
     postIdem.resetKey();
     let warning: string | null = null;
     let others = '';
@@ -673,6 +683,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
           fetchInvoice(id!);
           return;
         }
+        billed = (grp as unknown as Array<{ customer_id: string; total_amount_cents: number | null; customer: { farm_name: string | null } | null }>)
+          .map((m) => ({ customerId: m.customer_id, cents: Number(m.total_amount_cents ?? 0), payerName: m.customer?.farm_name ?? undefined }));
         others = alsoPostsText((grp as Array<{ id: string; invoice_number: string | null; customer_id: string | null }>)
           .filter((m) => m.id !== id && ['draft', 'unposted'].includes(groupStatuses[m.id]))
           .map((m) => ({ number: m.invoice_number, farm: customers.find((c) => c.id === m.customer_id)?.farm_name })));
@@ -737,6 +749,16 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       toast('error', 'The delivered brands could not be checked, so the invoice was not posted. Try again.');
       return;
     }
+    let deletedWarning: string | null = null;
+    if (invoice?.invoice_group_id) {
+      try {
+        deletedWarning = await deletedShareWarning([invoice.invoice_group_id]);
+      } catch (err) {
+        Sentry.captureException(toSentryError(err), { extra: { context: 'deleted_share_post_check' } });
+        toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
+        return;
+      }
+    }
     // The page moved to another invoice while this one was checked: its warnings are not that invoice's.
     if (activeInvoiceIdRef.current !== checkedFor) return;
     // Loaded again while it was checked: what was checked may describe the earlier copy.
@@ -745,7 +767,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       return;
     }
     setGroupPostInvoices(postsWith);
-    setPostConfirmFor({ id: checkedFor!, saved });
+    setPostConfirmFor({ id: checkedFor!, saved, payers: creditPayers(billed) });
+    setDeletedSharePostWarning(deletedWarning);
     setRupPostWarning(warning);
     setBrandPostWarning(brandWarning);
     setAlsoPosts(others);
@@ -1752,7 +1775,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   };
 
   // Post invoice
-  const handlePost = async () => {
+  const handlePost = async (payers: CreditLimitParams[]) => {
     if (hasUnsavedChanges) {
       toast('error', UNSAVED_POST_MESSAGE);
       return;
@@ -1762,15 +1785,14 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       toast('error', 'This invoice has not finished loading. Wait a moment, then post again.');
       return;
     }
-    // Credit-limit check on the SAVED customer and total — the account and amount post_invoice
-    // posts. Limitation (unchanged): for a split group this checks THIS invoice's total only,
-    // although post_invoice_group posts every sibling. Over the limit is a warning that "Continue
-    // Anyway" overrides; a check that could not run stops the post with no override (the hook).
+    // Credit-limit check on the SAVED customers and totals: everyone this post bills, so a split
+    // names each payer over their limit. Over the limit is a warning that "Continue Anyway" overrides;
+    // a check that could not run stops the post with no override (the hook).
     // `posting` is set before the check so the form stays locked from the confirm to the end.
     setPosting(true);
     let creditOk: boolean;
     try {
-      creditOk = await checkCreditLimit({ customerId: saved.customerId!, newAmountCents: saved.totalCents });
+      creditOk = await checkCreditLimits(payers);
     } catch (err) {
       // The check fails closed on its own; this only guarantees the form is never left locked.
       setPosting(false);
@@ -3950,16 +3972,16 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
             toast('info', 'This invoice was loaded again since you opened Post. Check it, then post again.');
             return;
           }
-          handlePost();
+          handlePost(postConfirmFor.payers);
         }}
         title="Post this invoice?"
-        message={rupPostWarning || brandPostWarning
-          ? `${[rupPostWarning, brandPostWarning].filter(Boolean).join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.${alsoPosts}`
+        message={postWarnings.length > 0
+          ? `${postWarnings.join(' ')} Post this invoice anyway? This will lock amounts and start AR aging.${alsoPosts}`
           : `Post this invoice? This will lock amounts and start AR aging.${alsoPosts}`}
-        confirmLabel={rupPostWarning || brandPostWarning ? 'Post anyway' : 'Post Invoice'}
+        confirmLabel={postWarnings.length > 0 ? 'Post anyway' : 'Post Invoice'}
         // A chemical sale's split asks about every payer and total instead.
-        {...(groupPostInvoices.length > 1 && postConfirmText(groupPostInvoices, [rupPostWarning, brandPostWarning].filter((w): w is string => Boolean(w))))}
-        variant={rupPostWarning || brandPostWarning ? 'danger' : 'warning'}
+        {...(groupPostInvoices.length > 1 && postConfirmText(groupPostInvoices, postWarnings))}
+        variant={postWarnings.length > 0 ? 'danger' : 'warning'}
         icon={AlertTriangle}
         loading={posting}
       />

@@ -55,7 +55,8 @@ import { downloadPickListPdf } from '../lib/orderPickListPdf';
 import { loadManufacturerByProduct, loadPrintManufacturer, PRINT_SETTING_READ_FAILED, PRINT_SETTING_READ_FAILED_DIALOG } from '../lib/orderPrintOptions';
 import PrintOrderDialog from '../components/orders/PrintOrderDialog';
 import { liveOrderStatus, pickListStock, sumNeedByProduct } from '../lib/inventoryShortage';
-import { buildInvoicePostTargets } from '../lib/invoiceBatchPosting';
+import { buildInvoicePostTargets, postTargetsKey, POST_LIST_CHANGED_MESSAGE, splitGroupIds } from '../lib/invoiceBatchPosting';
+import { deletedShareWarning, DELETED_SHARES_CHECK_FAILED_MESSAGE } from '../lib/deletedShares';
 import { postInvoiceTarget } from '../lib/invoicePostVersion';
 import type { OrderSummaryData } from '../lib/orderSummaryPdf';
 import type { PickListData } from '../lib/orderPickListPdf';
@@ -331,6 +332,8 @@ export default function OrderDetail() {
           .select(`${INVOICE_COLUMNS}, ${INVOICE_POST_VERSION_COLUMNS}`)
           .eq('order_id', id!)
           .not('status', 'in', '("voided","cancelled")')
+          // A deleted draft can keep its draft status. It cannot post, so it is not offered as one.
+          .is('deleted_at', null)
           .order('invoice_number');
         if (readFailed(invoiceRes, 'invoices')) return false;
         if (isStale()) return false;
@@ -1276,9 +1279,32 @@ export default function OrderDetail() {
   // #4 billing cockpit: post every draft/unposted invoice on this order in one
   // action. Standalone invoices post independently; split siblings post as one
   // atomic group. PRICING_INCOMPLETE / period errors remain isolated per target.
+  const drafts = invoices.filter((i) => i.status === 'draft' || i.status === 'unposted');
+  const draftsKey = postTargetsKey(drafts, invoices);
+  // The drafts the confirm was opened for; Post refuses when they changed since.
+  const reviewedDraftsRef = useRef('');
+  const checkBeforePostAll = async (): Promise<string | null | false> => {
+    const forOrderId = activeOrderIdRef.current;
+    try {
+      const warning = await deletedShareWarning(splitGroupIds(drafts));
+      // The page moved to another sale: this answer is not about that one.
+      if (activeOrderIdRef.current !== forOrderId) return false;
+      reviewedDraftsRef.current = draftsKey;
+      return warning;
+    } catch (err) {
+      Sentry.captureException(err, { tags: { source: 'read', action: 'deleted_share_post_check' } });
+      if (activeOrderIdRef.current === forOrderId) toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
+      return false;
+    }
+  };
+
+  const postReviewedDrafts = async () => {
+    if (reviewedDraftsRef.current !== draftsKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
+    await handlePostAllDrafts();
+  };
+
   const handlePostAllDrafts = async () => {
     if (!profile) { toast('error', 'You must be signed in to post invoices.'); return; }
-    const drafts = invoices.filter((i) => i.status === 'draft' || i.status === 'unposted');
     if (drafts.length === 0) { toast('warning', 'No draft invoices to post.'); return; }
     const targets = buildInvoicePostTargets(drafts, invoices);
     setPostingAll(true);
@@ -1841,7 +1867,8 @@ export default function OrderDetail() {
             key={order.id}
             invoices={saleInvoices}
             canPost={canPostInvoices}
-            onPostAll={handlePostAllDrafts}
+            onPostAll={postReviewedDrafts}
+            checkBeforePost={checkBeforePostAll}
             posting={postingAll}
             emptyText={splitInvoicesReady ? 'No invoices yet. This sale is split by field, so bill it with Create split invoices.'
               : isAdmin ? undefined : 'No invoices you can view on this sale.'}

@@ -350,6 +350,32 @@ describe('OrderDetail', () => {
     });
   });
 
+  it('names a payer whose split invoice was deleted before posting the drafts, and still posts them', async () => {
+    const draft = (n: number) => ({
+      id: `inv-${n}`, invoice_number: `INV-${n}`, invoice_group_id: 'group-1', invoice_post_version: `v1:inv-${n}`, customer_id: `cust-${n}`,
+      status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15', due_date: null, total_amount_cents: 25000, balance_cents: 25000,
+      customer: { farm_name: `Farm ${n}` }, deleted_at: null as string | null,
+    });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === 'orders') return buildChain({ data: { row_version: 1, id: 'ord-123', order_number: 'ORD-0099', status: 'confirmed', customer_id: 'cust-1', order_date: '2026-03-15', total_cents: 50000, total_cost: 30000, total_price: 50000, total_profit: 20000, total_margin_pct: 40, order_name: 'Spring Order', notes: '', created_at: '2026-03-15T00:00:00Z', delivery_priority: 'normal', po_number: null }, error: null });
+      if (table !== 'invoices') return buildChain({ data: [], error: null });
+      const chain = buildChain({ data: [draft(1), draft(2)], error: null }) as Record<string, unknown>;
+      chain.in = vi.fn((column: string) => (column === 'invoice_group_id'
+        ? buildChain({ data: [draft(1), draft(2), { ...draft(3), deleted_at: '2026-03-16T00:00:00Z' }], error: null }) : chain));
+      return chain;
+    });
+    mockRpc.mockResolvedValue({ data: { posted_invoice_ids: ['inv-1', 'inv-2'], member_count: 2 }, error: null });
+
+    renderOrderDetail();
+    fireEvent.click(await screen.findByRole('button', { name: 'Post 2 drafts…' }));
+    expect(await screen.findByText('An invoice in this split was deleted, so this payer will not be billed: Farm 3 $250.00 (INV-3).')).toBeInTheDocument();
+    expect(mockRpc.mock.calls.some(([name]) => name === 'post_invoice_group')).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 drafts anyway' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.objectContaining({
+      p_expected_versions: { 'inv-1': 'v1:inv-1', 'inv-2': 'v1:inv-2' },
+    })));
+  });
+
   it('posts split draft invoices through one atomic group RPC', async () => {
     const orderData = {
       row_version: 1,
@@ -382,7 +408,7 @@ describe('OrderDetail', () => {
 
     renderOrderDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Post 2 drafts…' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Post 2 drafts' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Post 2 drafts' }));
 
     await waitFor(() => expect(mockRpc).toHaveBeenCalledWith(
       'post_invoice_group',
@@ -419,7 +445,7 @@ describe('OrderDetail', () => {
 
     renderOrderDetail();
     fireEvent.click(await screen.findByRole('button', { name: 'Post 1 draft…' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Post 1 draft' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Post 1 draft' }));
 
     await waitFor(() => expect(mockSanitizeError).toHaveBeenCalledWith(contention));
     expect(mockToast).toHaveBeenCalledWith(
@@ -701,7 +727,7 @@ describe('OrderDetail', () => {
       expect(await screen.findByText('2 invoices, both drafts')).toBeInTheDocument();
       fireEvent.click(await screen.findByRole('button', { name: 'Post 2 drafts…' }));
       expect(mockRpc.mock.calls.some(([name]) => name === 'post_invoice')).toBe(false);
-      expect(screen.getByRole('dialog', { name: 'Post 2 drafts on this sale?' })).toBeInTheDocument();
+      expect(await screen.findByRole('dialog', { name: 'Post 2 drafts on this sale?' })).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Post 2 drafts' }));
       await waitFor(() => expect(mockRpc.mock.calls.filter(([name]) => name === 'post_invoice')).toHaveLength(2));
     });

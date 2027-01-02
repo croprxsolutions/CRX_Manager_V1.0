@@ -58,6 +58,19 @@ export function describeInvoicePostScope(
   return { message: 'Posting locks them into AR.', confirmLabel, count };
 }
 
+/** The splits these rows post, for the deleted-invoice check. Empty when none is split. */
+export function splitGroupIds(invoices: readonly BatchPostInvoice[]): string[] {
+  return [...new Set(invoices.map((i) => i.invoice_group_id).filter((g): g is string => Boolean(g)))];
+}
+
+/** What a confirm was opened for: the same key again means the same invoices, as they were loaded then. */
+export function postTargetsKey(invoices: BatchPostInvoice[], loadedRows: readonly BatchPostInvoice[] = invoices): string {
+  return JSON.stringify(buildInvoicePostTargets(invoices, loadedRows).map((t) => [t.key, Object.entries(t.loadedVersions).sort()]).sort());
+}
+
+/** Shown when the invoices changed between the confirm opening and Post being pressed. */
+export const POST_LIST_CHANGED_MESSAGE = 'The invoices changed since you opened Post. Check them, then post again.';
+
 /**
  * Build one posting action per standalone invoice and one action per split group.
  * A group RPC posts every sibling atomically, even when the user selected only

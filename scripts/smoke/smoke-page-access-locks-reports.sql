@@ -67,6 +67,10 @@ BEGIN
   -- Profile edits run as postgres with the admin's claims (the role-lock trigger allows admins).
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
+  -- M14: a rep reads a year-end summary only for an own customer (in its commission split).
+  UPDATE public.customers SET default_commission_split = jsonb_build_object('splits', jsonb_build_array(
+    jsonb_build_object('recipient', (SELECT full_name FROM public.profiles WHERE id = v_rep), 'recipient_user_id', v_rep,
+      'percentage', 100))) WHERE id = v_customer;
   UPDATE public.profiles SET denied_pages = ARRAY['reports', 'sales-reports'] WHERE id = v_admin;  -- E: stale list
   UPDATE public.profiles SET denied_pages = '{}' WHERE id = v_rep;
 
@@ -210,6 +214,7 @@ BEGIN
   END LOOP;
 
   -- G: the Commissions tab reads public.commissions directly. One pending row for the rep (rolled back).
+  INSERT INTO public.orders (order_number, customer_id, status) VALUES ('SMK-KI119-' || gen_random_uuid(), v_customer, 'confirmed');
   INSERT INTO public.commissions (customer_id, order_id, order_date, recipient_user_id, recipient, commission_amount, status)
   SELECT o.customer_id, o.id, CURRENT_DATE, v_rep, 'KI-119 smoke', 1.00, 'pending' FROM public.orders o ORDER BY o.created_at, o.id LIMIT 1;
   IF NOT FOUND THEN

@@ -42,7 +42,10 @@ test('a recipe ticket asks for its rate unit, then bills it with a switched-off 
   const rateUnit = page.getByRole('combobox', { name: `Rate unit per acre for ${chem}` });
   await expect(rateUnit).toHaveValue('');
   await page.getByRole('button', { name: 'Create Ticket' }).click();
-  await expect(page.getByText(`Pick the rate unit (per acre) for: ${chem}.`)).toBeVisible();
+  // Shown in the form, and as a pop-up that is in view from the button.
+  const asked = page.getByText(`Pick the rate unit (per acre) for: ${chem}.`);
+  await expect(asked).toHaveCount(2);
+  await expect(asked.last()).toBeInViewport();
   await page.screenshot({ path: test.info().outputPath('rate-unit-asked.png'), fullPage: true });
   expect(localSql(`SELECT count(*) FROM public.blend_tickets WHERE customer_id = '${customer}';`)).toBe('0');
 

@@ -90,7 +90,7 @@ const stored = (j: Job) => localSql(`SELECT coalesce(string_agg(split_part(c.far
 function complete(j: Job) {
   asUser(`UPDATE public.jobs SET status = 'in_progress' WHERE id = '${j.job}';
     SELECT public.complete_job('${j.job}', jsonb_build_object('acres_confirmed', true, 'expected_job_updated_at', (SELECT updated_at FROM public.jobs WHERE id = '${j.job}'),
-      'sprayed_on', current_date, 'field_acres', '[{"field_id":"${j.field_id}","acres_applied":"40"}]'::jsonb), ${ACTOR}, 'done-${j.job}') \\g /dev/null`);
+      'sprayed_on', (now() AT TIME ZONE 'America/Chicago')::date, 'field_acres', '[{"field_id":"${j.field_id}","acres_applied":"40"}]'::jsonb), ${ACTOR}, 'done-${j.job}') \\g /dev/null`);
 }
 /** payer | gallons | cents per gallon | chemical cents | fee cents | total cents, for every live invoice of the two farms */
 const bills = (j: Job) => localSql(`SELECT coalesce(string_agg(concat_ws('|', split_part(c.farm_name, ' ', 1),

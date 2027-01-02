@@ -10,4 +10,4 @@ A new manual blend ticket made from a recipe also leaves the rate unit blank and
 Two related gaps to close in the same change:
 
 - `blend_recipe_items.quantity` keeps 2 decimals while a job line keeps 4. Save as Recipe refuses a total that this would really change, so small amounts must be saved in a smaller unit. Widening the column removes the limit.
-- A recipe line kept as a fixed total has no rate, so a blend ticket made from it cannot be invoiced until someone types one. The ticket's own page does not ask for the unit of a rate typed there: left blank, it bills in the product's usual unit.
+- A recipe line kept as a fixed total has no rate, so a blend ticket made from it cannot be invoiced until someone types one. The ticket's own page asks for the unit of a rate typed there, since 2027-01-02.

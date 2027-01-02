@@ -470,6 +470,158 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     expect(Array.from(rateUnit.options, (option) => option.value)).toEqual(['', 'Ea']);
   });
 
+  describe('a rate is not saved without its rate unit', () => {
+    const catalog = [
+      { id: 'p1', product_name: 'Invented Chem A', product_form: 'liquid', inventory_unit: 'Gal', rate_unit: 'oz', is_active: true },
+      { id: 'p2', product_name: 'Invented Chem B', product_form: 'liquid', inventory_unit: 'Gal', rate_unit: 'oz', is_active: true },
+      { id: 'p3', product_name: 'Invented Seed', product_form: 'each', inventory_unit: null, unit_size: 'Ea', rate_unit: null, is_active: true },
+    ];
+    const line = { ...baseProduct, product_id: 'p1', product_name: 'Invented Chem A', unit: 'Gal', rate_per_acre: 2, rate_per_acre_unit: 'Gal' };
+    const withLines = (lines: unknown[]) => mockFrom.mockImplementation((table: string) => {
+      if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
+      if (table === 'blend_ticket_products') return buildChain({ data: lines, error: null });
+      if (table === 'products') return buildChain({ data: catalog, error: null });
+      if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
+      return buildChain({ data: [], error: null });
+    });
+    const savedLines = () => mockRpc.mock.calls.find(([name]) => name === 'save_blend_ticket')?.[1].p_products;
+    const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    const rateUnitOf = (name: string) => screen.findByRole('combobox', { name: `Rate unit per acre for ${name}` });
+    const pickProduct = async (from: string, to: string) => {
+      await waitForEditTracking(); // the product box settles on its saved name just after the page appears
+      fireEvent.change(screen.getByDisplayValue(new RegExp(from)), { target: { value: to } });
+      fireEvent.click(await screen.findByRole('option', { name: new RegExp(to) }));
+    };
+
+    it('asks for the unit of a rate typed on a line that has none, then saves the unit picked', async () => {
+      withLines([{ ...line, rate_per_acre: null, rate_per_acre_unit: null }]);
+      renderTicket();
+      const unit = await rateUnitOf('Invented Chem A');
+      await waitForEditTracking();
+      // The line's two number boxes are quantity, then rate.
+      const editor = screen.getByRole('group', { name: 'Ticket products editor' });
+      fireEvent.change(within(editor).getAllByRole('spinbutton')[1], { target: { value: '2' } });
+      save();
+      expect(mockToast).toHaveBeenCalledWith('error', 'Pick the rate unit (per acre) for: Invented Chem A. The invoice is worked out from the rate and its unit.');
+      expect(savedLines()).toBeUndefined();
+
+      fireEvent.change(unit, { target: { value: 'Gal' } });
+      save();
+      await waitFor(() => expect(savedLines()).toEqual([expect.objectContaining({ rate_per_acre: 2, rate_per_acre_unit: 'Gal' })]));
+    });
+
+    it('opens an older line with a rate and no unit as it was saved, and asks before saving it again', async () => {
+      withLines([{ ...line, rate_per_acre_unit: '  ' }, { ...line, id: 'line-2', product_id: 'p2', product_name: 'Invented Chem B', rate_per_acre_unit: null }]);
+      renderTicket();
+      expect(await rateUnitOf('Invented Chem B')).toHaveValue('');
+      expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+      save();
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('for: Invented Chem A, Invented Chem B.'));
+      expect(savedLines()).toBeUndefined();
+    });
+
+    it('saves a line with no rate, or a zero rate, without asking for a rate unit', async () => {
+      withLines([{ ...line, rate_per_acre: null, rate_per_acre_unit: null }, { ...line, id: 'line-2', rate_per_acre: 0, rate_per_acre_unit: null }]);
+      renderTicket();
+      await screen.findAllByRole('combobox', { name: 'Rate unit per acre for Invented Chem A' });
+      save();
+      await waitFor(() => expect(savedLines()).toEqual([
+        expect.objectContaining({ rate_per_acre: null, rate_per_acre_unit: null }),
+        expect.objectContaining({ rate_per_acre: 0, rate_per_acre_unit: null }),
+      ]));
+    });
+
+    it('clears the rate unit when the product on a line changes, and keeps it when the same product is picked again', async () => {
+      withLines([line]);
+      renderTicket();
+      expect(await rateUnitOf('Invented Chem A')).toHaveValue('Gal');
+      await pickProduct('Invented Chem A', 'Chem A');
+      expect(await rateUnitOf('Invented Chem A')).toHaveValue('Gal');
+
+      await pickProduct('Invented Chem A', 'Chem B');
+      expect(await rateUnitOf('Invented Chem B')).toHaveValue('');
+      save();
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('for: Invented Chem B.'));
+      expect(savedLines()).toBeUndefined();
+    });
+
+    it('clears the rate unit when the product on a line is cleared', async () => {
+      withLines([line]);
+      renderTicket();
+      expect(await rateUnitOf('Invented Chem A')).toHaveValue('Gal');
+      await waitForEditTracking();
+      const picker = screen.getByDisplayValue(/Invented Chem A/);
+      fireEvent.change(picker, { target: { value: '' } });
+      fireEvent.blur(picker);
+      expect(await rateUnitOf('Invented Chem A')).toHaveValue('');
+      save();
+      expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('Pick the rate unit'));
+      expect(savedLines()).toBeUndefined();
+    });
+
+    it('names a switched-off product and keeps it when someone only passes through the box', async () => {
+      withLines([{ ...line, product_id: 'old', product_name: 'Invented Old Chem', product: { id: 'old', product_form: 'liquid', inventory_unit: 'Gal', is_active: false } }]);
+      renderTicket();
+      expect(await rateUnitOf('Invented Old Chem')).toHaveValue('Gal');
+      await waitForEditTracking();
+      const picker = screen.getByDisplayValue('Invented Old Chem (switched off)');
+      fireEvent.focus(picker);
+      fireEvent.blur(picker);
+      save();
+      await waitFor(() => expect(savedLines()).toEqual([expect.objectContaining({ product_id: 'old', rate_per_acre: 2, rate_per_acre_unit: 'Gal' })]));
+    });
+
+    it('lets a switched-off product be cleared on purpose', async () => {
+      withLines([{ ...line, product_id: 'old', product_name: 'Invented Old Chem', rate_per_acre: null, product: { id: 'old', product_form: 'liquid', inventory_unit: 'Gal', is_active: false } }]);
+      renderTicket();
+      await rateUnitOf('Invented Old Chem');
+      await waitForEditTracking();
+      const picker = screen.getByDisplayValue('Invented Old Chem (switched off)');
+      fireEvent.change(picker, { target: { value: '' } });
+      fireEvent.blur(picker);
+      save();
+      await waitFor(() => expect(savedLines()).toEqual([expect.objectContaining({ product_id: null })]));
+    });
+
+    it('does not compare a line being edited with a guessed unit', async () => {
+      withLines([{ ...line, quantity: 100 }]);
+      renderTicket();
+      await rateUnitOf('Invented Chem A');
+      await pickProduct('Invented Chem A', 'Chem B');
+      expect(await rateUnitOf('Invented Chem B')).toHaveValue('');
+      expect(screen.queryByText(/Invented Chem B.*oz/)).not.toBeInTheDocument();
+    });
+
+    it('a failed unit list stops a rate with no unit, and not a line with no rate', async () => {
+      const failUnits = (lines: unknown[]) => {
+        withLines(lines);
+        const answer = mockFrom.getMockImplementation()!;
+        mockFrom.mockImplementation((table: string) => (table === 'unit_conversions'
+          ? buildChain({ data: null, error: { message: 'connection lost' } }) : answer(table)));
+      };
+      failUnits([{ ...line, rate_per_acre_unit: null }]);
+      const { unmount } = renderTicket();
+      await rateUnitOf('Invented Chem A');
+      save();
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/a unit is still blank/i)));
+      expect(savedLines()).toBeUndefined();
+      unmount();
+
+      failUnits([{ ...line, rate_per_acre: null, rate_per_acre_unit: null }]);
+      renderTicket();
+      await rateUnitOf('Invented Chem A');
+      save();
+      await waitFor(() => expect(savedLines()).toHaveLength(1));
+    });
+
+    it('offers a rate unit for a counted product that has no stock unit, as the invoice reads it', async () => {
+      withLines([{ ...line, product_id: 'p3', product_name: 'Invented Seed', rate_per_acre_unit: null }]);
+      renderTicket();
+      const unit = await rateUnitOf('Invented Seed') as HTMLSelectElement;
+      await waitFor(() => expect(Array.from(unit.options, (option) => option.value)).toEqual(['', 'Ea']));
+    });
+  });
+
   // Switching the unit fields from free text to a picker made a failed unit load
   // unrecoverable: the list is empty, so the only option is the disabled '--' and
   // the operator cannot type a unit the way they used to. The failure has to be

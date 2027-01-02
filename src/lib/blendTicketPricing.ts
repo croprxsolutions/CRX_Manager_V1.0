@@ -92,14 +92,13 @@ export function blendQuotePriceSaveErrorMessage(error: unknown): string | null {
 /**
  * Plain-English reason create_invoice_from_blend_ticket refused for a reason added after Goal 3
  * pricing (migration 20261021070000), or `null` for any other error. `productNameById` names the
- * product a COST_BASIS_REQUIRED refusal points at (the database sends only its id). `lock`
- * says why this person cannot simply edit the ticket: 'filed' has an application record, which locks its
- * lines until an admin undoes the filing; 'view-only' belongs to another rep.
+ * product a COST_BASIS_REQUIRED refusal points at (the database sends only its id). `viewOnly`
+ * is true when the ticket belongs to another rep, so this person cannot change it.
  */
 export function blendTicketInvoiceRefusalMessage(
   error: unknown,
   productNameById: ReadonlyMap<string, string> = new Map(),
-  lock: 'filed' | 'view-only' | null = null,
+  viewOnly = false,
 ): string | null {
   if (rpcCodeDetail(error, RpcErrorCodes.BELOW_COST_APPROVAL_STALE) !== null) {
     return 'The $0 lines on this ticket changed while the approval was open, so nothing was invoiced. Create the invoice again to see and approve the current lines.';
@@ -110,10 +109,11 @@ export function blendTicketInvoiceRefusalMessage(
   const missingUnit = rpcCodeDetail(error, RpcErrorCodes.BLEND_TICKET_RATE_UNIT_MISSING);
   if (missingUnit !== null) {
     const names = missingUnit.split('Missing for: ').slice(1).join('Missing for: ').trim() || 'a product on this ticket';
-    if (lock === 'view-only') return `Nothing was invoiced. The rate unit (per acre) is missing for: ${names}. Only the sales rep this ticket belongs to or an admin can pick it.`;
-    return lock === 'filed'
-      ? `Nothing was invoiced. Pick the rate unit (per acre) for: ${names}. This ticket is filed, so an admin presses Undo Filing first, and files it again after the save.`
-      : `Nothing was invoiced. Pick the rate unit (per acre) for: ${names}. Then save the ticket and create the invoice again.`;
+    // Filing locks the lines, and someone may have filed the ticket after this page loaded, so this is always said.
+    const filed = 'If it is already filed, an admin presses Undo Filing first.';
+    return viewOnly
+      ? `Nothing was invoiced. The rate unit (per acre) is missing for: ${names}. Only the sales rep this ticket belongs to or an admin can pick it. ${filed}`
+      : `Nothing was invoiced. Pick the rate unit (per acre) for: ${names}. Then save the ticket and create the invoice again. ${filed}`;
   }
   const costProductId = rpcCodeDetail(error, RpcErrorCodes.COST_BASIS_REQUIRED);
   if (costProductId !== null) {

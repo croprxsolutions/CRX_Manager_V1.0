@@ -1642,13 +1642,12 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
   const LINE_ID = '22222222-2222-4222-8222-222222222222';
   const QI_700 = '33333333-3333-4333-8333-333333333333';
   const QI_750 = '44444444-4444-4444-8444-444444444444';
-  async function createInvoiceWith(invoiceError: { message: string; details?: string }, { filed = false } = {}) {
+  async function createInvoiceWith(invoiceError: { message: string; details?: string }) {
     mockFrom.mockReset();
     mockFrom.mockImplementation((table: string) => {
       if (table === 'blend_tickets') return buildChain({ data: baseTicket, error: null });
       if (table === 'blend_ticket_products') return buildChain({ data: [baseProduct], error: null });
       if (table === 'unit_conversions') return buildChain({ data: unitConversions, error: null });
-      if (table === 'application_records' && filed) return buildChain({ data: [{ id: 'app-record-1' }], error: null });
       return buildChain({ data: [], error: null });
     });
     mockRpc.mockImplementation((name: string) => {
@@ -1861,12 +1860,10 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expected));
   });
 
-  it.each([
-    [false, 'Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L. Then save the ticket and create the invoice again.'],
-    [true, 'Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L. This ticket is filed, so an admin presses Undo Filing first, and files it again after the save.'],
-  ])('says which product needs its rate unit when the invoice is refused (filed: %s)', async (filed, expected) => {
-    await createInvoiceWith({ message: 'BLEND_TICKET_RATE_UNIT_MISSING: Open the ticket, pick the rate unit (per acre) and save it, then create the invoice. Missing for: Atrazine 4L' }, { filed });
-    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expected));
+  it('says which product needs its rate unit when the invoice is refused', async () => {
+    await createInvoiceWith({ message: 'BLEND_TICKET_RATE_UNIT_MISSING: Open the ticket, pick the rate unit (per acre) and save it, then create the invoice. Missing for: Atrazine 4L' });
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
+      'Nothing was invoiced. Pick the rate unit (per acre) for: Atrazine 4L. Then save the ticket and create the invoice again. If it is already filed, an admin presses Undo Filing first.'));
     expect(mockNavigate).not.toHaveBeenCalled();
   });
 
@@ -1972,7 +1969,7 @@ describe("BlendTicketDetail — another rep's ticket (#3419)", () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create Invoice' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: /create invoice/i }));
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error',
-      'Nothing was invoiced. The rate unit (per acre) is missing for: Atrazine 4L. Only the sales rep this ticket belongs to or an admin can pick it.'));
+      'Nothing was invoiced. The rate unit (per acre) is missing for: Atrazine 4L. Only the sales rep this ticket belongs to or an admin can pick it. If it is already filed, an admin presses Undo Filing first.'));
   });
 
   it.each([

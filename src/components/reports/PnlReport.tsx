@@ -53,8 +53,8 @@ export default function PnlReport({ rows, startDate, endDate, loading, onFreshPn
           <span className={`block ${strong ? 'font-bold' : ''} text-nav-dark`}>{r.line_item}</span>
           {r.line_item === COMMISSIONS_LINE && <span className="block text-sm">{viewDetails}</span>}
         </span>
-        <span className="min-w-0 text-right">
-          <span className={`block break-words font-mono ${r.line_item === 'Net Profit' ? 'text-lg font-bold text-crx-green' : 'text-nav-dark'}`}>{formatExactUSD(r.amount)}</span>
+        <span className="shrink-0 text-right">
+          <span className={`block whitespace-nowrap font-mono ${r.line_item === 'Net Profit' ? 'text-lg font-bold text-crx-green' : 'text-nav-dark'}`}>{formatExactUSD(r.amount)}</span>
           <span className="block text-xs text-secondary">{r.pct_of_revenue.toFixed(1)}% of revenue</span>
         </span>
       </>

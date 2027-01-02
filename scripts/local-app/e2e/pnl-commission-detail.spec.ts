@@ -198,6 +198,9 @@ test('figures in the millions fit every width', async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await expect(page.getByText('-$1,230,192.16', { exact: true })).toHaveCount(2);
     await noSidewaysScroll(page, `millions at ${width}`);
+    for (const shown of await page.getByText(/^-?\$[\d,]+\.\d{2}$/).all()) {
+      expect((await shown.boundingBox())!.height, `${await shown.textContent()} is on one line at ${width}`).toBeLessThan(32);
+    }
     // nothing inside the P&L scrolls sideways either
     expect(await page.evaluate(() => Array.from(document.querySelectorAll('main *')).filter((el) => el.textContent?.includes('1,230,192.16')
       && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline').map((el) => `${el.tagName}.${el.className}`)), `millions fit at ${width}`).toEqual([]);

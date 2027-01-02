@@ -28,6 +28,7 @@ import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { earlierChain } from './earlier-chain.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const NAME = `crx-blend-binding-${process.pid}-${Date.now().toString(36)}`;
@@ -56,6 +57,8 @@ const LIVE_AUTH_UID_SRC = '\n  select \n  coalesce(\n'
   + '  )::uuid\n';
 const LIVE_AUTH_UID_MD5 = 'cdef18c69c4f4cbbced2eaf81e628b49';
 const SMOKE = path.join(ROOT, 'scripts', 'smoke');
+// This database stops in October 2026: the chains as they stood just before #2057 gave their products a later sold unit.
+const CHAINS_AT = '625651c45bb7b9339ee2c62962a8653c2e595296';
 const PRICING_CHAIN = path.join(SMOKE, 'smoke-blend-invoice-approval-binding.sql');
 // The other chains that bill or convert blend tickets in this disposable database. (The registered
 // fractional-cents chain needs real catalog products, and the gauntlet chain needs live customers,
@@ -194,7 +197,7 @@ function seed() {
 
 /** Run a chain file; `prefix` runs first in the same transaction (a mutation). */
 function chain(file, prefix = '') {
-  stageText('chain.sql', lf(file));
+  stageText('chain.sql', earlierChain(path.basename(file), CHAINS_AT));
   const r = docker([...psqlArgs()], { input: `BEGIN;\n${prefix}\n\\i /tmp/chain.sql\nROLLBACK;\n`, allowFailure: true });
   const out = `${r.stdout}\n${r.stderr}`;
   const pass = /SMOKE_PASS_ROLLBACK/.test(out);

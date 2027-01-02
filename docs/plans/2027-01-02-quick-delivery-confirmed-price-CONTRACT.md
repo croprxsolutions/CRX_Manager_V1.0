@@ -171,7 +171,7 @@ A retry is protected while its receipt lasts, 24 hours, as today.
 **Today's app against the new database:**
 - Nothing changed: saves as today. Its retries still match their receipts, because the fingerprint is unchanged when no confirmation is sent.
 - A line price changed, also because the tier moved: refused instead of silently saved at another price.
-- **A tier that moves at the same price is not noticed**: that screen sends no tier. It saves as today, at the price the user saw, marked with the tier of that moment. On a refusal it shows, by the code (not yet watched on screen), only "Failed to create quick delivery" until the form is closed and opened again.
+- **A tier that moves at the same price is not noticed**: that screen sends no tier. It saves as today, at the price the user saw, marked with the tier of that moment. Watched on screen 2027-01-02: it shows only "Failed to create quick delivery". Closing the form and opening it again loads the new price.
 - **Standing discount: still not shown, as today, until that screen is replaced.** Accepted for the time between the two PRs. An open tab checks for a new version every hour and offers Reload.
 - A receipt from before this change shows that a delivery exists, not that its prices were confirmed. A receipt with no owner is refused with the saved delivery named, as today.
 
@@ -194,7 +194,7 @@ Database: a real migrated local database, each call as the signed-in role. Scree
 - D2 When a price rises or falls, the tier moves (also at the same price), or the discount rate moves (also when it rounds to the same cents), then `QUICK_DELIVERY_PRICE_CHANGED`, every table is unchanged and no receipt is left. Two prices that change but leave the same total are refused too. A product unit that changes is refused the same way, and a stale unit sent with the right confirmation saves. A price below cost at the first check says price changed; one that drops below cost while the save waits on stock gets today's below-cost refusal, with nothing saved.
 - D3 When there is no invoice, then a changed discount or switch does not refuse.
 - D4 When a second connection commits each of those changes, or turns the product or customer off, while the save waits on the key and on stock, then it is refused, or saved exactly as confirmed. Also with a lock timeout: nothing is left, and the same request then works.
-- D5 When the preview runs, then it equals the saved rows before and after commit, over at least 200 mixed saves: roles, tiers, blank and $0 tier prices, rates 0, 0.01, 3.01, 33.33 and 100%, the switch on and off, half-cent amounts, repeated products, fractional quantities, and a large order. One discount line at most, and no extra audit row at commit.
+- D5 When the preview runs, then it equals the saved rows before and after commit, over at least 200 mixed saves: roles, tiers, blank tier prices, rates 0, 0.01, 3.01, 33.33 and 100%, the switch on and off, half-cent amounts, repeated products, fractional quantities, and a 200-line order. (A $0 price cannot be in the mix: existing rules refuse it as having no cost or as below cost.) One discount line at most, and no extra audit row at commit.
 - D6 When a saved line is removed, doubled or altered by a test trigger, an invoice line gets another product or place in the order, or a charge line is added, then refused.
 - D7 When the identical request is sent again after the price, product and customer changed, also by a rep for another rep's customer, then the first result returns and nothing is written. An old-style retry of a receipt from before the migration still returns it; an unowned one is refused as today.
 - D8 When a refused request is confirmed at the new figures with the same key, then one order is saved.
@@ -211,6 +211,8 @@ Database: a real migrated local database, each call as the signed-in role. Scree
 - S7 When "Create draft invoice" is unticked, then the three messages read as above and completion makes the draft as today.
 - S8 Many lines at 360px: totals and buttons stay reachable, by keyboard too. Sign out from this tab and from a second tab with the confirmation open and with an unknown outcome.
 - S9 **Downstream:** deliveries made each way are completed in full and posted by the real functions. One invoice, one discount line, and the posted total equals the confirmed invoice total. For a part delivery, the total follows the delivered quantity as today. For a no-invoice delivery, the draft made at completion is the order total less that day's rate. An admin's own rate on the draft, and taking it off, work as today.
+
+**Database PR, run 2027-01-02:** D1 to D8 and D10 to D12 pass in `scripts/smoke/prove-quick-delivery-confirmed-price-real-schema.mjs`. D9 was run by hand on this checkout's Docker stack: today's screen and the three named calls behave as written, and while the function was replaced under a running API no old-style call failed. The preview answered about a second later.
 
 ## Known limits, not changed here
 

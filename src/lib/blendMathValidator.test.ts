@@ -531,9 +531,8 @@ describe('validateBlendMath', () => {
       expect(warnings[0].message).toContain('Not checked');
     });
 
-    // Billing does COALESCE(NULLIF(btrim(rate_per_acre_unit),''), p.rate_unit) and
-    // charges. Recipe-applied rows ALWAYS arrive with a blank rate unit, so going
-    // silent here would abandon exactly the rows that still bill.
+    // An older saved line can have a blank rate unit. The invoice refuses it, and a
+    // quantity that is far off still gets its note while the ticket is open.
     it('falls back to the product default rate unit when the line leaves it blank', () => {
       const warnings = validateBlendMath(
         { total_acres: 100, total_volume: null, total_volume_unit: null, application_rate: null },

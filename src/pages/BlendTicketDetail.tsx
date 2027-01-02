@@ -52,7 +52,7 @@ const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 const readApplicationServices = () => supabase.from('application_services')
   .select('id, name, vehicle_id, is_active').order('sort_order');
 
-/** A rate with no unit: the invoice would work it out in the product's usual unit, which is a guess. */
+/** A rate with no unit: the product's usual unit would be a guess, so the invoice refuses it. */
 const rateNeedsUnit = (p: BlendTicketProduct) => (p.rate_per_acre ?? 0) > 0 && !p.rate_per_acre_unit?.trim();
 
 type DuplicateWarning = { message: string; dupeId: string; dupeNumber: string };
@@ -581,15 +581,14 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       application_rate: formData.application_rate || null,
     };
     // The rate check guards a billing path: create_invoice_from_blend_ticket prices
-    // each line from rate_per_acre and its unit, falling back to the product's own
-    // rate_unit when the line leaves it blank. Hand the catalog row's units over so
-    // the warning and the invoice agree about the line.
+    // each line from rate_per_acre and its unit, and refuses a line with no unit. Hand
+    // the catalog row's units over so the warning and the invoice agree about the line.
     //
     // Resolve that row from `allProducts` by the line's CURRENT product_id, never from
     // the `p.product` joined at load time. The picker does not write `product`
     // (see the SearchableSelect below), so `p.product` still
     // describes the PREVIOUS product after a switch — and is `undefined` outright on a
-    // newly added line, which silently disabled billing's own rate-unit fallback.
+    // newly added line.
     // `ManualTicketCreate` already resolves it this way; this matches it.
     const productData = products.map(p => {
       // `allProducts` is filtered to is_active, so a line pointing at a retired
@@ -599,7 +598,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         product_name: p.product_name,
         quantity: p.quantity,
         unit: p.unit,
-        // A line being edited waits for its unit, as on the new-ticket form; only a line still as it was saved bills the usual unit.
+        // A line being edited waits for its unit, as on the new-ticket form; only a line still as it was saved is compared in the usual unit.
         rate_per_acre: rateNeedsUnit(p) && !hydratedStateRef.current.products?.includes(p) ? null : p.rate_per_acre,
         rate_per_acre_unit: p.rate_per_acre_unit,
         product_form: catalog ? (catalog.product_form ?? null) : (p.product?.product_form ?? null),
@@ -664,7 +663,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       return;
     }
 
-    // The invoice reads a blank rate unit as the product's usual unit, so a rate is not saved without one.
+    // The invoice refuses a rate with no unit, so a rate is not saved without one.
     const missingRateUnit = products.filter(rateNeedsUnit);
     if (missingRateUnit.length > 0) {
       const names = missingRateUnit.map((p) => p.product_name || 'unnamed product').join(', ');
@@ -1058,7 +1057,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           const missingPrice = blendTicketMissingPriceMessage(error);
           if (missingPrice) throw new Error(missingPrice);
           const refusal = blendTicketInvoiceRefusalMessage(error, new Map(
-            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))), hasApplicationRecord);
+            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))), viewOnlyReason ? 'view-only' : hasApplicationRecord ? 'filed' : null);
           if (refusal) throw new Error(refusal);
           throw error;
         }

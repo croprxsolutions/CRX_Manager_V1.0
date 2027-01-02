@@ -17,7 +17,7 @@ Read at `origin/Dev` 51d28ff81b (2027-01-02).
 - Seed and each products are refused too when the unit is blank. Both ticket screens already ask for it there.
 - The application fee is not a ticket line. It has its own rate per acre and no rate unit, so it is not touched.
 - **Every route from a ticket to an invoice:** this function is the only live one that bills ticket lines, and only the ticket page calls it. The order route (`create_order_from_blend_ticket`, `link_blend_ticket_to_order`) refuses everything since `20261107050000`. A job's own invoice reads the job's lines, not the ticket's.
-- "No unit" means empty, or only spaces and characters that cannot be seen. `unit_fold_invisible` already defines those for `normalize_rate_unit`.
+- "No unit" is what `normalize_rate_unit` already reads as no unit: empty, only spaces or characters that cannot be seen, or only "/ac".
 
 ## State and failure
 
@@ -25,7 +25,7 @@ Read at `origin/Dev` 51d28ff81b (2027-01-02).
 - **Order of checks:** this one runs right after the missing-rate check. Every check before it (who may act, retry, approved, billed already, job already invoiced) and after it (unit cannot convert, no product, price, below cost) keeps its place. It runs before any invoice number is drawn.
 - **Retry:** the retry rules do not change. A repeat of a call that already made an invoice still returns that invoice, also for a ticket that had no unit then. A refusal stores nothing, so the same key works once the unit is saved.
 - **A ticket with an application record** is locked, so its unit cannot be picked until an admin presses Undo Filing. The ticket is then corrected, filed again and invoiced. The page says so. This is the existing way to correct a filed ticket, and its record was made from the same line without a unit. Nothing is undone by this change itself: an admin decides.
-- **Another rep's ticket:** the page already says who can change it.
+- **A ticket this rep may bill but not change** (no salesperson named, entered by another rep): the message says who can pick the unit, as it already does for a quoted price.
 - **Some lines with a unit and one without:** the whole invoice is refused, as with a missing rate or price.
 - **Delivery order:** the two halves work in any order, but only the database change protects an invoice. Until it is applied the guess is still billed.
 - **Undo:** putting the old function back brings the guess back. The undo script refuses any function body but this one, so it cannot overwrite a later change.
@@ -34,26 +34,26 @@ Read at `origin/Dev` 51d28ff81b (2027-01-02).
 
 Database (`scripts/smoke/prove-blend-ticket-invoice-needs-rate-unit-real-schema.mjs`, disposable local database):
 
-- D1. Old body: a ticket with no unit bills $6.25 (reproduced). New body: refused with the product named, and no invoice, line, audit row, activity or retry key is written. Empty, spaces and a tab are all refused.
+- D1. Old body: a ticket with no unit bills $6.25 (reproduced). New body: refused with the product named, and no invoice, line, audit row, activity or retry key is written. Empty, spaces, a tab, an unseen character and "/ac" alone are all refused, and no invoice number is drawn.
 - D2. The unit is then saved on the ticket page's own save, and the same ticket bills 2.5 Gal and $100.00.
 - D3. Tickets whose lines all have a unit bill exactly as before: one farm, a field shared by two farms, with a service fee, and a typed quantity that does not match.
-- D4. One line with a unit and two without: refused, and both are named.
-- D5. A line with no rate still gets its own refusal, and a ticket with no product lines behaves as before.
+- D4. One line with a unit and two without: refused, and both are named. A line whose product name is blank is called "(unnamed product)".
+- D5. A line with no rate still gets its own refusal, and a ticket with no product lines bills its fee as before.
 - D6. A filed ticket is refused and its lines are locked. After Undo Filing the unit is saved, the ticket is filed again and it bills $100.00. Stock ends where one correct filing puts it.
 - D7. A retry of an invoice made before the update returns that invoice and makes no second one.
-- D8. A rep gets the same refusal on their own ticket. A driver is still refused for the role.
+- D8. A rep gets the same refusal on their own ticket, saves the unit and bills it. A driver is still refused for the role.
 - D9. Apply, undo, apply again: arguments, settings and grants stay the same.
 
 Screen (unit tests and the practice app):
 
-- S1. The page shows the message with the product named, and adds the Undo Filing step on a filed ticket.
+- S1. The page shows the message with the product named, adds the Undo Filing step on a filed ticket, and says who can pick the unit on another rep's ticket.
 - S2. In the practice app an older ticket is refused, the unit is picked and saved, and the invoice comes to 2.50 Gal and $100.00.
 
 ## Out of scope
 
 - A unit left over from another product. It is a real unit, so the app cannot tell it is wrong. It stays on the findings list.
 - The application record and the printed ticket, which may still be made with no rate unit.
-- Any other unit or price check.
+- Any other unit or price check. The ticket page's quantity note still compares an older line in the usual unit, and does not say early that the invoice will be refused.
 - Invoices already billed on a guessed unit. The unit that was meant cannot be worked out from the data.
 
 ## Open business decisions

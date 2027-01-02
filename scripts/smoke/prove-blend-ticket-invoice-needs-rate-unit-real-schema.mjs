@@ -31,13 +31,13 @@ const TICKETS = {
   noLinesBefore: ['single', true, []], noLinesAfter: ['single', true, []],
   noRateBefore: ['single', false, [chem(null, null)]], noRateAfter: ['single', false, [chem(null, null)]],
   blank: ['single', false, [chem(null)]], empty: ['single', false, [chem('')]], spaces: ['single', false, [chem('  ')]],
-  tab: ['single', false, [chem('\t')]], sharedBlank: ['shared', true, [chem(null)]],
-  mixed: ['single', false, [[CHEM, '[PROVER] Good', 1, 'pt'], chem(null), other(null)]],
+  tab: ['single', false, [chem('\t')]], unseen: ['single', false, [chem('\u200b')]], onlyPerAcre: ['single', false, [chem('/ac')]], sharedBlank: ['shared', true, [chem(null)]],
+  mixed: ['single', false, [[CHEM, '[PROVER] Good', 1, 'pt'], chem(null), other(null)]], noName: ['single', false, [[CHEM, ' ', 2, null]]],
   filed: ['single', false, [chem(null)]], rep: ['single', false, [chem(null)]], driver: ['single', false, [chem(null)]],
   afterUndo: ['single', false, [chem(null)]], afterReapply: ['single', false, [chem(null)]],
 };
 const T = Object.fromEntries(Object.keys(TICKETS).map((name, i) => [name, id(`4350c${String(i).padStart(2, '0')}`)]));
-const text = (value) => (value === null ? 'NULL' : `E'${value.replaceAll('\t', '\\t')}'`);
+const text = (value) => (value === null ? 'NULL' : `E'${value.replaceAll('\t', '\\t').replaceAll('\u200b', '\\u200B')}'`);
 
 function seedFixtures() {
   seedUsers();
@@ -82,10 +82,14 @@ const WRITES = `(SELECT jsonb_build_array((SELECT count(*) FROM public.invoices)
   (SELECT count(*) FROM public.invoice_shares), (SELECT count(*) FROM public.financial_audit_log), (SELECT count(*) FROM public.activity_feed),
   (SELECT count(*) FROM public.idempotency_keys), (SELECT string_agg(payment_status, ',' ORDER BY id) FROM public.blend_tickets),
   (SELECT md5(string_agg(p::text, ',' ORDER BY p.id)) FROM public.blend_ticket_products p))::text)`;
-/** The refusal a caller gets, with proof that nothing was written and no ticket line changed. */
+// A sequence does not roll back, so this shows whether an invoice number was ever drawn.
+const numbersDrawn = () => scalar('SELECT last_value || is_called::text FROM public.invoice_number_seq;');
+/** The refusal a caller gets, with proof that nothing was written, no number was drawn and no ticket line changed. */
 function refusal(name, actor = USERS.admin) {
+  const drawn = numbersDrawn();
   const result = attempt(actor, `f0 := ${WRITES}; ${refuse(`PERFORM ${call(name)}; SET CONSTRAINTS ALL IMMEDIATE;`)} v := (f0 = ${WRITES})::text || '|' || t;`);
   assert.match(result, /^ok\|true\|/, `refused ${name}: ${result}`);
+  assert.equal(numbersDrawn(), drawn, `refused ${name}: no invoice number drawn`);
   return result.slice('ok|true|'.length);
 }
 const missing = (names) =>
@@ -103,8 +107,8 @@ const chemLines = (name) => invoices(name).flatMap(({ lines }) =>
   lines.filter((line) => !line.is_application_fee).map((line) => [line.quantity, line.extended_cents]));
 
 /** The ticket page's own save, with the unit picked on every line. */
-function saveUnit(name, unit, key) {
-  return attempt(USERS.admin, `
+function saveUnit(name, unit, key, actor = USERS.admin) {
+  return attempt(actor, `
     SELECT to_jsonb(b) INTO r FROM public.blend_tickets b WHERE b.id = '${T[name]}';
     SELECT jsonb_agg(jsonb_build_object('id', p.id, 'product_id', p.product_id, 'product_name', p.product_name, 'quantity', p.quantity,
       'unit', p.unit, 'lot_number', p.lot_number, 'rate_per_acre', p.rate_per_acre, 'rate_per_acre_unit', '${unit}',
@@ -130,16 +134,18 @@ try {
   console.log('old body, no rate unit: bills $6.25 (reproduced)');
   for (const name of ['ptBefore', 'sharedBefore']) bill(name);
   assert.deepEqual(chemLines('ptBefore'), [[2.5, 10000], [2.5, 7500]]);
-  const before = { noLines: attempt(USERS.admin, `${refuse(`PERFORM ${call('noLinesBefore')}; SET CONSTRAINTS ALL IMMEDIATE;`)} v := t;`), noRate: refusal('noRateBefore') };
-  assert.match(before.noRate, /^BLEND_TICKET_ZERO_RATE/);
+  bill('noLinesBefore');
+  const noRate = refusal('noRateBefore');
+  assert.match(noRate, /^BLEND_TICKET_ZERO_RATE/);
 
   applyMigration();
   const changed = definition();
   assert.notEqual(changed, original);
   assert.equal(shape(changed), shape(original), 'D9 arguments, owner, settings and grants');
 
-  for (const name of ['blank', 'empty', 'spaces', 'tab', 'sharedBlank']) assert.equal(refusal(name), missing('[PROVER] Chem'), `D1 ${name}`);
+  for (const name of ['blank', 'empty', 'spaces', 'tab', 'unseen', 'onlyPerAcre', 'sharedBlank']) assert.equal(refusal(name), missing('[PROVER] Chem'), `D1 ${name}`);
   assert.equal(refusal('mixed'), missing('[PROVER] Chem, [PROVER] Other'), 'D4');
+  assert.equal(refusal('noName'), missing('(unnamed product)'), 'D4 a line with a blank name');
 
   assert.equal(saveUnit('blank', 'pt', 'blank'), 'ok|saved', 'D2 save');
   bill('blank');
@@ -151,8 +157,9 @@ try {
   assert.deepEqual(invoices('sharedAfter'), invoices('sharedBefore'), 'D3 two farms and a fee');
   assert.equal(invoices('sharedAfter').length, 2);
 
-  assert.equal(attempt(USERS.admin, `${refuse(`PERFORM ${call('noLinesAfter')}; SET CONSTRAINTS ALL IMMEDIATE;`)} v := t;`), before.noLines, 'D5 no product lines');
-  assert.equal(refusal('noRateAfter'), before.noRate, 'D5 no rate');
+  bill('noLinesAfter');
+  assert.deepEqual(invoices('noLinesAfter'), invoices('noLinesBefore'), 'D5 no product lines, only the fee');
+  assert.equal(refusal('noRateAfter'), noRate, 'D5 no rate');
 
   // D6: filed first. The lines are locked until an admin undoes the filing, as the page says.
   const stock = () => scalar(`SELECT quantity_available FROM public.inventory WHERE product_id = '${CHEM}' AND location = 'Main Warehouse';`);
@@ -178,6 +185,9 @@ try {
   assert.deepEqual(chemLines('oldBlank'), [[0.1563, 625]], 'D7 amounts kept');
 
   assert.equal(refusal('rep', USERS.rep), missing('[PROVER] Chem'), 'D8 rep');
+  assert.equal(saveUnit('rep', 'pt', 'rep', USERS.rep), 'ok|saved', 'D8 rep saves');
+  bill('rep', USERS.rep);
+  assert.deepEqual(chemLines('rep'), [[2.5, 10000]], 'D8 rep bills');
   assert.match(refusal('driver', USERS.driver), /^Not authorized: admin or sales role required/, 'D8 driver');
 
   const reverse = readFileSync(path.join(ROOT, 'scripts', 'smoke', REVERSE), 'utf8').replaceAll('\r\n', '\n');

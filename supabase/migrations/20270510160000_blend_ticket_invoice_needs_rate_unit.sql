@@ -4,7 +4,8 @@
 -- Re-emits create_invoice_from_blend_ticket from 20270510140000 with one added check, (1b). Nothing else in the body changes.
 -- Same arguments, settings and grants. No row changes; invoices already made keep their amounts.
 -- Contract: docs/plans/2027-01-02-blend-ticket-invoice-needs-rate-unit-CONTRACT.md.
--- ORDER: any order with the app. The app version without the new message shows this error's own text.
+-- ORDER: after 20270510140000, which has its own order (app first, then the office's look-over). This check itself works
+--   with either app version: one without the new message shows this error's own text.
 -- caller-analysis: create_invoice_from_blend_ticket :: called by the blend ticket page only; same arguments and grants
 -- idempotency-body-check: exempt (create_invoice_from_blend_ticket keeps its own replay handling, unchanged)
 -- ROLLBACK: scripts/smoke/blend-ticket-invoice-needs-rate-unit-reverse.sql (on live: a new migration with that body).
@@ -311,12 +312,12 @@ BEGIN
   END IF;
   -- (1b) A rate with no unit would bill in the product's usual unit, which is a guess: 2 pints an acre billed as 2 fluid
   --      ounces. The ticket is opened, the unit picked and saved, then it is invoiced (Mason, 2027-01-02: "Yes, add it").
-  SELECT string_agg(DISTINCT COALESCE(btp.product_name, '(unnamed product)'), ', ')
+  SELECT string_agg(DISTINCT COALESCE(NULLIF(btrim(btp.product_name), ''), '(unnamed product)'), ', ')
     INTO v_bad_unit
     FROM blend_ticket_products btp
    WHERE btp.blend_ticket_id = p_blend_ticket_id
      AND btp.product_id IS NOT NULL
-     AND btrim(public.unit_fold_invisible(COALESCE(btp.rate_per_acre_unit, ''))) = '';
+     AND public.normalize_rate_unit(btp.rate_per_acre_unit) IS NULL;
   IF v_bad_unit IS NOT NULL THEN
     RAISE EXCEPTION 'BLEND_TICKET_RATE_UNIT_MISSING: Open the ticket, pick the rate unit (per acre) and save it, then create the invoice. Missing for: %', v_bad_unit;
   END IF;
@@ -1215,7 +1216,7 @@ DO $postflight$
 DECLARE v_fn oid := to_regprocedure('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)');
 BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'create_invoice_from_blend_ticket') <> 1
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_fn AND md5(replace(p.prosrc, chr(13), '')) = '8be04e3d533e0c734042a31de6ebbddf'
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_fn AND md5(replace(p.prosrc, chr(13), '')) = 'cb9c5e11012c6893ee56577adbdb8359'
        AND p.prosecdef AND p.provolatile = 'v' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}') THEN
     RAISE EXCEPTION 'BLEND_RATE_UNIT_POSTFLIGHT: create_invoice_from_blend_ticket is not the body, owner, settings or grants this file expects';

@@ -8,7 +8,7 @@ DO $preflight$
 DECLARE v_fn oid := to_regprocedure('public.create_invoice_from_blend_ticket(uuid,uuid,text,text,jsonb)');
 BEGIN
   IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = 'create_invoice_from_blend_ticket') <> 1
-     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_fn AND md5(replace(p.prosrc, chr(13), '')) = '8be04e3d533e0c734042a31de6ebbddf'
+     OR NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = v_fn AND md5(replace(p.prosrc, chr(13), '')) = 'cb9c5e11012c6893ee56577adbdb8359'
        AND p.prosecdef AND p.provolatile = 'v' AND p.proowner = 'postgres'::regrole
        AND p.proconfig = ARRAY['search_path=public, pg_temp'] AND p.proacl::text = '{postgres=X/postgres,authenticated=X/postgres,service_role=X/postgres}') THEN
     RAISE EXCEPTION 'BLEND_RATE_UNIT_PREFLIGHT: create_invoice_from_blend_ticket is not the body, owner, settings or grants this file expects';

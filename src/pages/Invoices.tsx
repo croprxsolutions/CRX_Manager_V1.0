@@ -402,6 +402,8 @@ export default function Invoices() {
   // This preserves partial success across unrelated actions without allowing a
   // single group member to bypass the server's GROUP_POST_REQUIRED guard.
   const postKey = postTargetsKey(selectedPostable, invoices);
+  const postKeyRef = useRef(postKey);
+  useEffect(() => { postKeyRef.current = postKey; }, [postKey]);
   const openPostModal = async () => {
     const groupIds = splitGroupIds(selectedPostable);
     let warning: string | null = null;
@@ -415,6 +417,11 @@ export default function Invoices() {
         return;
       } finally {
         setPostChecking(false);
+      }
+      // Other invoices were picked while it was checked: the answer is not about those.
+      if (postKeyRef.current !== postKey) {
+        toast('info', POST_LIST_CHANGED_MESSAGE);
+        return;
       }
     }
     setPostReviewed({ key: postKey, warning });

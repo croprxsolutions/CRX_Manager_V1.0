@@ -135,6 +135,16 @@ describe('chemical invoices: the same rows post with the same RPC arguments', ()
     expect(H.rpc).not.toHaveBeenCalled();
   });
 
+  it('does not open the question when the pick changed while the split was checked', async () => {
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));
+    fireEvent.click(within(rowOf('CS-SPLIT-1')).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 invoices…' }));
+    fireEvent.click(within(rowOf('CS-A')).getByRole('checkbox'));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('info', expect.stringContaining('The invoices changed since you opened Post')));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
+
   it('does not ask to post a split when the deleted-invoice check fails', async () => {
     render(<MemoryRouter><Invoices /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));

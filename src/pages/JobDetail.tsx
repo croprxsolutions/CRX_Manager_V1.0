@@ -168,6 +168,7 @@ import { loaderPanelProducts } from '../components/jobs/loaderPanelWeights';
 import type { LoaderWorksheetDisplayMode } from '../lib/loaderWorksheets';
 import QuickTaskModal from '../components/team/QuickTaskModal';
 import ConfirmModal from '../components/ui/ConfirmModal';
+import { BillJobConfirmModal, HandMadeBillNote } from '../components/field-invoices/HandMadeBillNotes';
 import OtherRepNotice from '../components/jobs/OtherRepNotice';
 import { OtherRepWarningContext, useOtherRepWarning } from '../hooks/useOtherRepWarning';
 import type { JobRead, JobWritten } from '../components/jobs/useFieldWork';
@@ -5495,6 +5496,7 @@ export default function JobDetail() {
       {/* §2 Watchdog — inline advisory flags for this job (auto-refreshes on open) */}
       {/* A deleted job has no work left to flag, so its watchdog flags are neither shown nor dismissable (Sol MED). */}
       {!isNew && !isDeleted && id && <WatchdogFlagBanner jobId={id} autoRefresh />}
+      {!isNew && !isDeleted && id && <HandMadeBillNote jobId={id} status={status} />}
 
       <SectionJumpBar
         sections={[
@@ -6928,7 +6930,8 @@ export default function JobDetail() {
       />
 
       {/* Transfer to Invoice Confirm */}
-      <ConfirmModal
+      <BillJobConfirmModal
+        jobId={id ?? null}
         open={showTransferConfirm}
         onClose={() => setShowTransferConfirm(false)}
         onConfirm={() => { setShowTransferConfirm(false); handleTransferToInvoice(); }}

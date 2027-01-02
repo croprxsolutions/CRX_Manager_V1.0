@@ -249,9 +249,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   // Another sales rep's ticket is view-only. The database decides; this only says so before the click.
   const ticketOwner = ticket?.salesman_id ? ticket.salesman : ticket?.uploader;
   // A switched-off owner, or one known to hold another role now, cannot change it any more either.
-  const onlyAdminCanChange = ticketOwner?.is_active === false || Boolean(ticketOwner?.role && ticketOwner.role !== 'sales_rep');
+  const whoCanChange = ticketOwner?.is_active === false || (ticketOwner?.role && ticketOwner.role !== 'sales_rep') ? 'an admin' : 'they or an admin';
   const viewOnlyReason = ticket && !canChangeBlendTicket(ticket, ticket.uploader?.role, { id: profile?.id, role: profile?.role })
-    ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${onlyAdminCanChange ? 'an admin' : 'they or an admin'} can change it.`
+    ? `This blend ticket belongs to ${ticketOwner?.full_name || 'another sales rep'}. You can look at it, but only ${whoCanChange} can change it.`
     : null;
   const contentLocked = Boolean(ticket && (
     ticket.order_link_status === 'linked'
@@ -1057,8 +1057,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           const missingPrice = blendTicketMissingPriceMessage(error);
           if (missingPrice) throw new Error(missingPrice);
           const refusal = blendTicketInvoiceRefusalMessage(error, new Map(
-            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))),
-          viewOnlyReason ? (onlyAdminCanChange ? 'an admin' : 'the sales rep this ticket belongs to or an admin') : null);
+            products.flatMap((p) => (p.product_id ? [[p.product_id, p.product_name] as const] : []))), Boolean(viewOnlyReason));
           if (refusal) throw new Error(refusal);
           throw error;
         }
@@ -2048,7 +2047,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         onClose={() => setCreateInvoiceConfirmOpen(false)}
         onConfirm={handleCreateInvoice}
         title="Create Invoice from Blend Ticket"
-        message={`This will create a draft invoice for ${ticket.customer?.farm_name || 'this customer'} with ${products.length} product(s). The blend ticket will be marked as "billed".`}
+        message={`This will create a draft invoice for ${ticket.customer?.farm_name || 'this customer'} with ${products.length} product(s). The blend ticket will be marked as "billed".${hasApplicationRecord ? '' : ' This ticket has no application record. If it has been sprayed and is not on a record yet, file it first with Create App Record.'}`}
         confirmLabel="Create Invoice"
         variant="info"
       />
@@ -2181,7 +2180,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
         onClose={() => setUndoFilingRecordId(null)}
         onConfirm={executeUndoFiling}
         title="Undo Filing"
-        message="Delete this ticket's application record and put its stock back? If it was counted with its completed job, the job keeps the stock it still needs. Any lot numbers, quantities or receiving links corrected in Application Records will be lost: re-enter them after you relink the ticket and file it again."
+        message="Delete this ticket's application record and put its stock back? If it was counted with its completed job, the job keeps the stock it still needs. Any lot numbers, quantities or receiving links corrected in Application Records will be lost: re-enter them after you relink the ticket and file it again. The new record copies each product's EPA number and restricted-use setting as they are now."
         confirmLabel="Undo Filing"
         variant="danger"
         icon={Undo2}

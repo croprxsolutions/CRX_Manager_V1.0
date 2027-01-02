@@ -51,6 +51,7 @@ test('a blend ticket page asks for the rate unit, then bills the unit picked', a
   const createInvoice = async () => {
     await expect(invoice).toBeEnabled();
     await invoice.click();
+    await expect(page.getByRole('alertdialog')).toContainText('This ticket has no application record.');
     await page.getByRole('alertdialog').getByRole('button', { name: 'Create Invoice' }).click();
   };
   await createInvoice();

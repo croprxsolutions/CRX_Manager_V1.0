@@ -34,7 +34,7 @@ const TICKETS = {
   tab: ['single', false, [chem('\t')]], unseen: ['single', false, [chem('\u200b')]], onlyPerAcre: ['single', false, [chem('/ac')]], sharedBlank: ['shared', true, [chem(null)]],
   mixed: ['single', false, [[CHEM, '[PROVER] Good', 1, 'pt'], chem(null), other(null)]], noName: ['single', false, [[CHEM, ' ', 2, null]]],
   filed: ['single', false, [chem(null)]], rep: ['single', false, [chem(null)]], driver: ['single', false, [chem(null)]],
-  afterUndo: ['single', false, [chem(null)]], afterReapply: ['single', false, [chem(null)]],
+  afterUndo: ['single', false, [chem(null)]], afterReapply: ['single', false, [chem(null)]], late: ['single', false, [chem(null)]],
 };
 const T = Object.fromEntries(Object.keys(TICKETS).map((name, i) => [name, id(`4350c${String(i).padStart(2, '0')}`)]));
 const text = (value) => (value === null ? 'NULL' : `E'${value.replaceAll('\t', '\\t').replaceAll('\u200b', '\\u200B')}'`);
@@ -163,15 +163,16 @@ try {
 
   // D6: filed first. The lines are locked until an admin undoes the filing, as the page says.
   const stock = () => scalar(`SELECT quantity_available FROM public.inventory WHERE product_id = '${CHEM}' AND location = 'Main Warehouse';`);
-  const file = (key) => assert.match(attempt(USERS.admin, `${asUser(`r := to_jsonb(public.create_application_record_from_blend_ticket('${T.filed}', auth.uid(), '${key}'));`)} v := r::text;`, { commit: true }), /^ok\|/, `D6 ${key}`);
+  const file = (key, name = 'filed') => assert.match(attempt(USERS.admin, `${asUser(`r := to_jsonb(public.create_application_record_from_blend_ticket('${T[name]}', auth.uid(), '${key}'));`)} v := r::text;`, { commit: true }), /^ok\|/, `D6 ${key}`);
+  const undoFiling = (key, name = 'filed') => assert.match(attempt(USERS.admin, `SELECT a.id INTO u FROM public.application_records a WHERE a.source_type = 'blend_ticket' AND a.source_id = '${T[name]}';
+    ${asUser(`r := to_jsonb(public.reverse_application_record(u, '${key}'));`)} v := r::text;`, { commit: true }), /^ok\|/, `D6 ${key}`);
   const stockBefore = stock();
   file('bt-4350-file');
   const stockFiled = stock();
   assert.notEqual(stockFiled, stockBefore, 'D6 filing takes stock');
   assert.equal(refusal('filed'), missing('[PROVER] Chem'), 'D6 refused');
   assert.match(saveUnit('filed', 'pt', 'locked'), /BLEND_TICKET_DOWNSTREAM_CONTENT_LOCKED/, 'D6 locked');
-  assert.match(attempt(USERS.admin, `SELECT a.id INTO u FROM public.application_records a WHERE a.source_type = 'blend_ticket' AND a.source_id = '${T.filed}';
-    ${asUser(`r := to_jsonb(public.reverse_application_record(u, 'bt-4350-undo'));`)} v := r::text;`, { commit: true }), /^ok\|/, 'D6 undo filing');
+  undoFiling('bt-4350-undo');
   assert.equal(stock(), stockBefore, 'D6 undo puts the stock back');
   assert.equal(saveUnit('filed', 'pt', 'filed'), 'ok|saved', 'D6 save after undo');
   file('bt-4350-file-again');
@@ -179,6 +180,20 @@ try {
   assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T.filed}';`), '1', 'D6 one record');
   bill('filed');
   assert.deepEqual(chemLines('filed'), [[2.5, 10000]], 'D6');
+
+  // D10: billed after Undo Filing and before filing again, as the app has always allowed. Filing still works, and stock counts it once.
+  const beforeLate = stock();
+  file('bt-4350-late-first', 'late');
+  const filedLate = stock();
+  assert.notEqual(filedLate, beforeLate, 'D10 filing takes stock');
+  undoFiling('bt-4350-late-undo', 'late');
+  assert.equal(saveUnit('late', 'pt', 'late'), 'ok|saved', 'D10 save');
+  bill('late');
+  assert.equal(stock(), beforeLate, 'D10 billing takes no stock');
+  file('bt-4350-late-again', 'late');
+  assert.equal(stock(), filedLate, 'D10 one filing counted');
+  assert.equal(scalar(`SELECT count(*) FROM public.application_records WHERE source_type = 'blend_ticket' AND source_id = '${T.late}';`), '1', 'D10 one record');
+  assert.deepEqual(chemLines('late'), [[2.5, 10000]], 'D10');
 
   assert.deepEqual(bill('oldBlank'), oldInvoice, 'D7 retry of an invoice made before the update');
   assert.equal(scalar(`SELECT count(*) FROM public.invoices WHERE blend_ticket_id = '${T.oldBlank}';`), '1', 'D7');

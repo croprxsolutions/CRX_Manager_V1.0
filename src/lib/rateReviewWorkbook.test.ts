@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import '../test-utils/fastSheetProtection';
 import { BLANK_RATE_ROWS, generateRateReviewWorkbook, labelCheckText, parseRateReviewWorkbook } from './rateReviewWorkbook';
 import { loadExcelJs } from './productPricingWorkbook';
 import type { RateReviewWorkbook } from '../types';

@@ -3,7 +3,7 @@
 -- item, activity, and idempotency row is rolled back by the terminal exception.
 DO $smoke$
 DECLARE
-  v_sales uuid;
+  v_admin uuid;
   v_nonoffice uuid;
   v_product uuid;
   v_product_name text;
@@ -28,9 +28,11 @@ DECLARE
   v_po_number text;
   v_denied_number text;
 BEGIN
-  SELECT id INTO v_sales
+  -- An admin saves: since costs became admin-only, save_purchase_order drops any unit cost a sales rep sends, so
+  -- only an admin can prove the cost rules below.
+  SELECT id INTO v_admin
   FROM profiles
-  WHERE role = 'sales_rep' AND is_active = true
+  WHERE role = 'admin' AND is_active = true
   ORDER BY created_at
   LIMIT 1;
 
@@ -47,8 +49,8 @@ BEGIN
   ORDER BY created_at
   LIMIT 1;
 
-  IF v_sales IS NULL OR v_nonoffice IS NULL OR v_product IS NULL THEN
-    RAISE EXCEPTION 'SMOKE_SETUP: active sales rep, non-office user, and product required';
+  IF v_admin IS NULL OR v_nonoffice IS NULL OR v_product IS NULL THEN
+    RAISE EXCEPTION 'SMOKE_SETUP: active admin, non-office user, and product required';
   END IF;
 
   v_invalid_number := 'SMK-PO-INVALID-' || v_suffix;
@@ -66,7 +68,7 @@ BEGIN
 
   PERFORM set_config(
     'request.jwt.claims',
-    json_build_object('sub', v_sales, 'role', 'authenticated')::text,
+    json_build_object('sub', v_admin, 'role', 'authenticated')::text,
     true
   );
 
@@ -81,7 +83,7 @@ BEGIN
         'submitted_date', CURRENT_DATE
       ),
       v_items,
-      v_sales,
+      v_admin,
       'smk-po-invalid-' || v_suffix
     );
     RAISE EXCEPTION 'SMOKE_FAIL: save created a submitted purchase order';
@@ -116,7 +118,7 @@ BEGIN
         'unit_cost', 3.331,
         'unit_size', v_unit_size
       )),
-      v_sales,
+      v_admin,
       NULL
     );
     RAISE EXCEPTION 'SMOKE_FAIL: fractional-cent PO unit cost was accepted';
@@ -140,7 +142,7 @@ BEGIN
       'notes', 'status-lock smoke'
     ),
     v_items,
-    v_sales,
+    v_admin,
     'smk-po-create-' || v_suffix
   );
   v_po := (v_result->>'po_id')::uuid;
@@ -156,7 +158,7 @@ BEGIN
       'status', 'draft'
     ),
     v_items,
-    v_sales,
+    v_admin,
     'smk-po-create-' || v_suffix
   );
   IF (v_replay->>'po_id')::uuid IS DISTINCT FROM v_po THEN
@@ -211,7 +213,7 @@ BEGIN
       'notes', 'legal draft edit'
     ),
     v_edit_items,
-    v_sales,
+    v_admin,
     'smk-po-edit-' || v_suffix
   );
   SELECT status, vendor INTO v_status, v_vendor
@@ -238,7 +240,7 @@ BEGIN
       'status', 'draft'
     ),
     v_edit_items,
-    v_sales,
+    v_admin,
     'smk-po-omit-cost-' || v_suffix
   );
   SELECT total_cost, total_cost_cents
@@ -263,7 +265,7 @@ BEGIN
       v_po,
       jsonb_build_object('vendor', v_vendor, 'status', 'submitted'),
       v_edit_items,
-      v_sales,
+      v_admin,
       'smk-po-bypass-' || v_suffix
     );
     RAISE EXCEPTION 'SMOKE_FAIL: ordinary save submitted a draft PO';
@@ -281,12 +283,12 @@ BEGIN
 
   v_result := submit_purchase_order(
     v_po,
-    v_sales,
+    v_admin,
     'smk-po-submit-' || v_suffix
   );
   v_replay := submit_purchase_order(
     v_po,
-    v_sales,
+    v_admin,
     'smk-po-submit-' || v_suffix
   );
   SELECT status INTO v_status FROM purchase_orders WHERE id = v_po;
@@ -308,7 +310,7 @@ BEGIN
       v_po,
       jsonb_build_object('vendor', v_vendor, 'status', 'draft'),
       v_edit_items,
-      v_sales,
+      v_admin,
       'smk-po-downgrade-' || v_suffix
     );
     RAISE EXCEPTION 'SMOKE_FAIL: ordinary save downgraded a submitted PO';

@@ -74,6 +74,7 @@ DECLARE
   v_reason text := E'  Customer   away;\n office confirmed\tby phone  ';
   v_name text;
   v_count int;
+  v_bound boolean;
   v_today date := (now() AT TIME ZONE 'America/Chicago')::date;
 BEGIN
   SELECT id INTO v_admin FROM public.profiles WHERE role = 'admin' AND is_active = true ORDER BY created_at, id LIMIT 1;
@@ -81,6 +82,10 @@ BEGIN
   PERFORM set_config('request.jwt.claims', json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
   PERFORM set_config('request.jwt.claim.sub', v_admin::text, true);
   v_prefix := 'smk-dce-' || v_suffix || '-';
+  -- 20270315083100: a signature or a photo is proof only with the lines the screen showed. Older proof schemas have
+  -- neither the column nor the argument, so the accepted paths below are written both ways.
+  v_bound := EXISTS (SELECT 1 FROM information_schema.columns
+                     WHERE table_schema = 'public' AND table_name = 'delivery_photos' AND column_name = 'lines_seen');
 
   INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES
     (v_driver, 'smk-dce-a-' || v_suffix || '@example.invalid', '{"full_name":"[SMOKE] Driver A","role":"driver"}'::jsonb),
@@ -184,7 +189,13 @@ BEGIN
     IF v_err NOT LIKE 'SIGNATURE_IMAGE_MISSING%' THEN RAISE EXCEPTION 'SMOKE_FAIL: a. non-PNG: expected SIGNATURE_IMAGE_MISSING, got %', v_err; END IF;
   END;
   UPDATE storage.objects SET metadata = '{"size": 1024, "mimetype": "image/png"}'::jsonb WHERE bucket_id = 'delivery-signatures' AND name = v_path;
-  v_res := public.complete_delivery(v_del[1], '[SMOKE] Signer', v_driver, NULL, NULL, NULL, v_key, NULL, 'signature', v_path);
+  IF v_bound THEN
+    v_res := public.complete_delivery(v_del[1], '[SMOKE] Signer', v_driver, NULL, NULL, NULL, v_key, NULL, 'signature', v_path,
+      p_lines_seen => (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity)) FROM public.delivery_items di WHERE di.delivery_id = v_del[1]));
+  ELSE
+    v_res := public.complete_delivery(v_del[1], '[SMOKE] Signer', v_driver, NULL, NULL, NULL, v_key, NULL, 'signature', v_path);
+  END IF;
   SELECT status, completion_evidence, completion_evidence_ref, signature_url INTO v_status, v_evidence, v_ref, v_sig
     FROM public.deliveries WHERE id = v_del[1];
   SELECT quantity_available INTO v_avail FROM public.inventory WHERE product_id = v_product;
@@ -291,9 +302,17 @@ BEGIN
     IF v_err NOT LIKE 'PAPER_TICKET_PHOTO_MISSING%' THEN RAISE EXCEPTION 'SMOKE_FAIL: b. empty photo: expected PAPER_TICKET_PHOTO_MISSING, got %', v_err; END IF;
   END;
   INSERT INTO storage.objects (bucket_id, name, owner_id, metadata) VALUES ('delivery-photos', 'delivery-photos/' || v_del[2] || '/t2.jpg', v_driver::text, '{"size": 1024, "mimetype": "image/png"}'::jsonb);
-  INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
-  VALUES (v_del[2], 'delivery-photos/' || v_del[2] || '/t2.jpg', 'x', v_driver, 'Signed paper delivery ticket', 1)
-  RETURNING id INTO v_photo;
+  IF v_bound THEN
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order, lines_seen)
+    VALUES (v_del[2], 'delivery-photos/' || v_del[2] || '/t2.jpg', 'x', v_driver, 'Signed paper delivery ticket', 1,
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity)) FROM public.delivery_items di WHERE di.delivery_id = v_del[2]))
+    RETURNING id INTO v_photo;
+  ELSE
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
+    VALUES (v_del[2], 'delivery-photos/' || v_del[2] || '/t2.jpg', 'x', v_driver, 'Signed paper delivery ticket', 1)
+    RETURNING id INTO v_photo;
+  END IF;
   PERFORM public.complete_delivery(v_del[2], '[SMOKE] Signer', v_driver, NULL, NULL, NULL, v_prefix || 'b-ok', NULL, 'paper_ticket', v_photo::text);
   SELECT status, completion_evidence, completion_evidence_ref, signature_url INTO v_status, v_evidence, v_ref, v_sig
     FROM public.deliveries WHERE id = v_del[2];
@@ -304,9 +323,17 @@ BEGIN
   -- c. Left at site.
   INSERT INTO storage.objects (bucket_id, name, owner_id, metadata) VALUES
     ('delivery-photos', 'delivery-photos/' || v_del[3] || '/drop.jpg', v_driver::text, '{"size": 1024, "mimetype": "image/png"}'::jsonb);
-  INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
-  VALUES (v_del[3], 'delivery-photos/' || v_del[3] || '/drop.jpg', 'x', v_driver, 'Left at site — drop location', 1)
-  RETURNING id INTO v_photo;
+  IF v_bound THEN
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order, lines_seen)
+    VALUES (v_del[3], 'delivery-photos/' || v_del[3] || '/drop.jpg', 'x', v_driver, 'Left at site — drop location', 1,
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity)) FROM public.delivery_items di WHERE di.delivery_id = v_del[3]))
+    RETURNING id INTO v_photo;
+  ELSE
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
+    VALUES (v_del[3], 'delivery-photos/' || v_del[3] || '/drop.jpg', 'x', v_driver, 'Left at site — drop location', 1)
+    RETURNING id INTO v_photo;
+  END IF;
   BEGIN
     PERFORM public.complete_delivery(v_del[3], 'No one present — left at site', v_driver, NULL, NULL, NULL, v_prefix || 'c-ticket', NULL, 'left_at_site', v_photo_other::text);
     RAISE EXCEPTION 'SMOKE_FAIL: c. left-at-site completion with a ticket photo was accepted';
@@ -375,7 +402,13 @@ BEGIN
     RAISE EXCEPTION 'SMOKE_FAIL: f. a refused list completion left the delivery started';
   END IF;
   INSERT INTO storage.objects (bucket_id, name, owner_id, metadata) VALUES ('delivery-signatures', v_path, v_admin::text, '{"size": 1024, "mimetype": "image/png"}'::jsonb);
-  v_res := public.start_and_complete_delivery(v_del[5], '[SMOKE] Signer', v_today, v_admin, NULL, NULL, NULL, v_key, 'signature', v_path);
+  IF v_bound THEN
+    v_res := public.start_and_complete_delivery(v_del[5], '[SMOKE] Signer', v_today, v_admin, NULL, NULL, NULL, v_key, 'signature', v_path,
+      p_lines_seen => (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity)) FROM public.delivery_items di WHERE di.delivery_id = v_del[5]));
+  ELSE
+    v_res := public.start_and_complete_delivery(v_del[5], '[SMOKE] Signer', v_today, v_admin, NULL, NULL, NULL, v_key, 'signature', v_path);
+  END IF;
   IF (v_res->>'started')::boolean IS DISTINCT FROM true
      OR (SELECT completion_evidence_ref FROM public.deliveries WHERE id = v_del[5]) IS DISTINCT FROM v_path THEN
     RAISE EXCEPTION 'SMOKE_FAIL: f. list signature completion: %', v_res;

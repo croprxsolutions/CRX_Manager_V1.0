@@ -24,6 +24,8 @@
 --
 -- HOW TO RUN: CONTAINER ONLY through verify-return-credit-real-schema.mjs.
 -- smoke-specs.json sets container_only=true, so run-smoke refuses live DB use.
+-- It also runs on a freshly built database: the legacy RMA of step 11 is created
+-- there if missing.
 -- Execute this whole file as a SINGLE statement in disposable PostgreSQL. The DO
 -- block ALWAYS ends with RAISE EXCEPTION 'SMOKE_PASS_ROLLBACK', so every
 -- fixture, invoice, ledger and audit row created here is rolled back -
@@ -253,14 +255,14 @@ BEGIN
     unit_size, total_price, quantity_delivered, quantity_remaining
   ) VALUES (
     v_order_id, v_product_id, '[SMOKE] RCC Herbicide ' || v_suffix,
-    10, 10, 'Gal', 100, 10, 0
+    10, 10, 'Gal', 100, 0, 10
   ) RETURNING id INTO v_order_item_1;
   INSERT INTO order_items (
     order_id, product_id, product_name, price_per_unit, total_units_needed,
     unit_size, total_price, quantity_delivered, quantity_remaining
   ) VALUES (
     v_order_id, v_product_id, '[SMOKE] RCC Herbicide ' || v_suffix,
-    10, 6, 'Gal', 60, 6, 0
+    10, 6, 'Gal', 60, 0, 6
   ) RETURNING id INTO v_order_item_2;
   INSERT INTO order_items (
     order_id, product_id, product_name, price_per_unit, cost_per_unit,
@@ -298,9 +300,20 @@ BEGIN
   -- 20261022075000: a completion names its saved proof; a rollback-scoped ticket photo.
   INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
   VALUES ('delivery-photos', 'delivery-photos/' || v_delivery_id || '/smoke-rcc-ticket.jpg', v_admin::text, '{"size": 1024, "mimetype": "image/jpeg"}'::jsonb);
-  INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
-  VALUES (v_delivery_id, 'delivery-photos/' || v_delivery_id || '/smoke-rcc-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
-  RETURNING id INTO v_ticket_photo;
+  -- 20270315083100: the photo carries the lines the screen showed. Older proof schemas lack the column.
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'delivery_photos' AND column_name = 'lines_seen') THEN
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order, lines_seen)
+    VALUES (v_delivery_id, 'delivery-photos/' || v_delivery_id || '/smoke-rcc-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0,
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity))
+         FROM public.delivery_items di WHERE di.delivery_id = v_delivery_id))
+    RETURNING id INTO v_ticket_photo;
+  ELSE
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
+    VALUES (v_delivery_id, 'delivery-photos/' || v_delivery_id || '/smoke-rcc-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
+    RETURNING id INTO v_ticket_photo;
+  END IF;
   v_res := public.complete_delivery(
     v_delivery_id, '[SMOKE] RCC Receiver', v_admin,
     NULL, NULL, NULL, 'smk-rcc-complete-' || v_suffix, now(),
@@ -324,12 +337,37 @@ BEGIN
 
   -- Three recognized source invoices pin the durable accounting predicate and
   -- the noncontiguous repeated-cost FIFO rule. The customer returned 15 units.
-  -- Item 1 has only 8 invoiced units at $5 cost, leaving 2 zero-cost units.
+  -- Item 1 has 8 invoiced units at $5 cost here and 2 zero-cost units on an older
+  -- sale below (20270409110000: a unit on no invoice gets no credit).
   -- Item 2 has a PAID 1-unit $5 lot, then an OVERDUE 2-unit $6 lot, then
   -- POSTED lots of 2 units at $5 and 1 unit at $5.01. Returning 5 must consume
   -- 1@$5 + 2@$6 + 2@$5, not collapse both $5 lots ahead of the intervening
   -- $6 lot. Exact COGS is therefore 4000 + 500 + 1200 + 1000 = 6700 cents,
   -- leaving the fractional-return oracle's final 501-cent unit untouched.
+  -- Dated before the statement and report windows, two seasons back, and already paid, so the
+  -- statement and report figures below cover the same three sales as before.
+  INSERT INTO invoices (
+    invoice_number, customer_id, order_id, delivery_id, invoice_type, status,
+    season, invoice_date, due_date, total_amount_cents, total_cost_cents, created_by
+  ) VALUES (
+    'SMK-RCC-OLDER-' || v_suffix, v_customer_id, v_order_id, v_delivery_id,
+    'chemical_sale', 'draft', v_source_season - 1, current_date - 30, current_date - 30, 2000, 0, v_admin
+  ) RETURNING id INTO v_uuid;
+  INSERT INTO invoice_items (
+    invoice_id, order_item_id, product_id, description, quantity,
+    unit_price_cents, extended_cents, cost_cents, unit_size, created_at
+  ) VALUES (
+    v_uuid, v_order_item_1, v_product_id, '[SMOKE] older zero-cost source',
+    2, 1000, 2000, 0, 'Gal', now() - interval '5 seconds'
+  );
+  UPDATE invoices
+     SET status = 'posted', posted_at = now(), posted_by = v_admin
+   WHERE id = v_uuid;
+  -- Paid before the statement window, so no opening-balance row appears.
+  UPDATE invoices SET status = 'paid', paid_amount_cents = 2000 WHERE id = v_uuid;
+  INSERT INTO payments (order_id, customer_id, amount, payment_method, payment_date, recorded_by)
+  VALUES (v_order_id, v_customer_id, 20, 'check', current_date - 30, v_admin);
+
   INSERT INTO invoices (
     invoice_number, customer_id, order_id, delivery_id, invoice_type, status,
     season, invoice_date, due_date, total_amount_cents, total_cost_cents, created_by
@@ -741,9 +779,10 @@ BEGIN
   -- then restore the disposable fixture for the canonical path.
   -- Not 'voided': since 20261029160000 a void first needs the posted invoices voided.
   -- Any non-completed status exercises the same receipt revalidation.
-  PERFORM set_config('app.admin_override', 'true', true);
+  -- Written with triggers off: since 20270224100000 reopening a delivered load is refused.
+  SET LOCAL session_replication_role = replica;
   UPDATE deliveries SET status = 'in_progress' WHERE id = v_delivery_id;
-  PERFORM set_config('app.admin_override', 'false', true);
+  SET LOCAL session_replication_role = origin;
   BEGIN
     PERFORM receive_return(
       v_return_id, v_admin, 'smk-rcc-' || v_suffix || '-receive-after-delivery-reversal'
@@ -794,7 +833,10 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_reason := SQLERRM;
     IF v_reason LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_reason NOT LIKE 'RETURN_SOURCE_NOT_VERIFIED%' THEN
+    -- Where returns are priced from invoice lines (20270409110000) the unit check runs first, against the posted
+    -- lines. Older proof schemas refuse at source verification.
+    IF v_reason NOT LIKE (CASE WHEN to_regclass('public.return_item_sources') IS NULL
+                               THEN 'RETURN_SOURCE_NOT_VERIFIED%' ELSE 'RETURN_CREDIT_UNIT_MISMATCH%' END) THEN
       RAISE EXCEPTION 'SMOKE_FAIL: public receive tamper guard raised %', v_reason;
     END IF;
   END;
@@ -980,8 +1022,10 @@ BEGIN
   EXCEPTION WHEN OTHERS THEN
     v_reason := SQLERRM;
     IF v_reason LIKE 'SMOKE_FAIL:%' THEN RAISE; END IF;
-    IF v_reason NOT LIKE 'RETURN_SOURCE_NOT_VERIFIED%' THEN
-      RAISE EXCEPTION 'SMOKE_FAIL: expected RETURN_SOURCE_NOT_VERIFIED, got %', v_reason;
+    -- 20270409110000 re-checks an invoice-line price against its lines and names it RETURN_SOURCE_LINE_CHANGED.
+    IF v_reason NOT LIKE (CASE WHEN to_regclass('public.return_item_sources') IS NULL
+                               THEN 'RETURN_SOURCE_NOT_VERIFIED%' ELSE 'RETURN_SOURCE_LINE_CHANGED%' END) THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: expected tampered return price refusal, got %', v_reason;
     END IF;
   END;
   UPDATE return_items
@@ -1024,13 +1068,28 @@ BEGIN
   -- Ordinary non-credit sale lines remain fail-closed below current cost. The
   -- next credit is exempt only by the transaction-local server context.
   BEGIN
-    -- Per delivery: the order is already billed per delivery, and a whole-order
-    -- invoice now trips ORDER_INVOICE_OVERLAPS_DELIVERY_INVOICE first.
+    -- Every delivered unit of the main sale is already billed, so the probe bills a scratch sale of its own
+    -- (rolled back with this block); otherwise the delivered cap answers before the below-cost guard.
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO orders (order_number, customer_id, salesman_id)
+    VALUES ('SMK-RCC-BELOW-O-' || v_suffix, v_customer_id, v_admin) RETURNING id INTO v_uuid;
+    INSERT INTO order_items (order_id, product_id, product_name, price_per_unit, total_units_needed,
+      unit_size, total_price, quantity_delivered, quantity_remaining)
+    VALUES (v_uuid, v_product_id, '[SMOKE] RCC below-cost line ' || v_suffix, 10, 1, 'Gal', 10, 1, 0)
+    RETURNING id INTO v_by;
+    INSERT INTO deliveries (delivery_number, order_id, customer_id, scheduled_date, status, completed_at, signed_by, created_by)
+    VALUES ('SMK-RCC-BELOW-D-' || v_suffix, v_uuid, v_customer_id, current_date, 'completed', now(), '[SMOKE]', v_admin)
+    RETURNING id INTO v_target_invoice_item_id;
+    INSERT INTO delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size)
+    VALUES (v_target_invoice_item_id, v_by, v_product_id, 1, 1, 'Gal');
+    SET LOCAL session_replication_role = origin;
+    -- The earlier save_invoice left its pricing context set in this one transaction; a new request has none.
+    PERFORM set_config('app.crx_below_cost_operation', '', true);
     INSERT INTO invoices (invoice_number, customer_id, order_id, delivery_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by)
-    VALUES ('SMK-RCC-BELOW-' || v_suffix, v_customer_id, v_order_id, v_delivery_id, 'chemical_sale', 'draft', current_date, current_date, 1000, v_admin)
+    VALUES ('SMK-RCC-BELOW-' || v_suffix, v_customer_id, v_uuid, v_target_invoice_item_id, 'chemical_sale', 'draft', current_date, current_date, 1000, v_admin)
     RETURNING id INTO v_target_invoice_id;
     INSERT INTO invoice_items (invoice_id, order_item_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, unit_size)
-    VALUES (v_target_invoice_id, v_order_item_1, v_product_id, '[SMOKE] ordinary below cost', 1, 1000, 1000, 500, 'Gal');
+    VALUES (v_target_invoice_id, v_by, v_product_id, '[SMOKE] ordinary below cost', 1, 1000, 1000, 500, 'Gal');
     RAISE EXCEPTION 'SMOKE_FAIL: ordinary below-cost invoice line was accepted';
   EXCEPTION WHEN OTHERS THEN
     v_reason := SQLERRM;
@@ -1142,9 +1201,20 @@ BEGIN
   -- 20261022075000: a completion names its saved proof; a rollback-scoped ticket photo.
   INSERT INTO storage.objects (bucket_id, name, owner_id, metadata)
   VALUES ('delivery-photos', 'delivery-photos/' || v_followup_delivery_id || '/smoke-rcc-followup-ticket.jpg', v_admin::text, '{"size": 1024, "mimetype": "image/jpeg"}'::jsonb);
-  INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
-  VALUES (v_followup_delivery_id, 'delivery-photos/' || v_followup_delivery_id || '/smoke-rcc-followup-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
-  RETURNING id INTO v_ticket_photo;
+  -- 20270315083100: the photo carries the lines the screen showed. Older proof schemas lack the column.
+  IF EXISTS (SELECT 1 FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'delivery_photos' AND column_name = 'lines_seen') THEN
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order, lines_seen)
+    VALUES (v_followup_delivery_id, 'delivery-photos/' || v_followup_delivery_id || '/smoke-rcc-followup-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0,
+      (SELECT jsonb_agg(jsonb_build_object('order_item_id', di.order_item_id, 'product_id', di.product_id,
+              'quantity', di.quantity, 'delivered', di.quantity))
+         FROM public.delivery_items di WHERE di.delivery_id = v_followup_delivery_id))
+    RETURNING id INTO v_ticket_photo;
+  ELSE
+    INSERT INTO public.delivery_photos (delivery_id, storage_path, image_url, uploaded_by, caption, sort_order)
+    VALUES (v_followup_delivery_id, 'delivery-photos/' || v_followup_delivery_id || '/smoke-rcc-followup-ticket.jpg', 'x', v_admin, 'Signed paper delivery ticket', 0)
+    RETURNING id INTO v_ticket_photo;
+  END IF;
   v_res := public.complete_delivery(
     v_followup_delivery_id, '[SMOKE] RCC Follow-up Receiver', v_admin,
     NULL, NULL, NULL, 'smk-rcc-followup-complete-' || v_suffix, now(),
@@ -1278,6 +1348,7 @@ BEGIN
   -- transaction-local. A later negative line in this same transaction must
   -- hit the ordinary guard after issue_return_credit clears its flag.
   BEGIN
+    PERFORM set_config('app.crx_below_cost_operation', '', true);
     INSERT INTO invoices (invoice_number, customer_id, order_id, delivery_id, invoice_type, status, invoice_date, due_date, total_amount_cents, created_by)
     VALUES ('SMK-RCC-AFTER-' || v_suffix, v_customer_id, v_order_id, v_delivery_id, 'chemical_sale', 'draft', current_date, current_date, 0, v_admin)
     RETURNING id INTO v_target_invoice_id;
@@ -1473,8 +1544,12 @@ BEGIN
   -- customer year-end invoice set. The posted credit memo belongs to the
   -- current credit season, leaving the prior customer summary unchanged. The
   -- detailed statement keeps the same credit in its open-credit disclosure.
-  -- A sales rep reads ANY customer's year-end summary, assigned or not, alone
-  -- or in a batch (Mason, 2026-10-13; 20261013220000). The admin path is unchanged.
+  -- A sales rep reads a year-end summary only for an own customer, one whose commission split names them, alone
+  -- or in a batch (M14, Mason 2026-12-07; 20270420180000). Proof schemas from before M14 keep the 2026-10-13 rule
+  -- (any customer, 20261013220000). The admin path is unchanged.
+  UPDATE customers SET default_commission_split = jsonb_build_object('splits',
+    jsonb_build_array(jsonb_build_object('recipient_user_id', v_sales_rep, 'percentage', 100)))
+   WHERE id = v_customer_id;
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_sales_rep, 'role', 'authenticated')::text, true);
   v_res := public.get_customer_year_end_summary(v_customer_id, v_source_season);
@@ -1486,13 +1561,28 @@ BEGIN
      OR v_res #>> '{0,customer,id}' IS DISTINCT FROM v_customer_id::text THEN
     RAISE EXCEPTION 'SMOKE_FAIL: assigned-only sales-rep year-end batch returned %', v_res;
   END IF;
-  v_res := public.get_customer_year_end_summary(v_other_customer_id, v_season);
-  IF v_res #>> '{customer,id}' IS DISTINCT FROM v_other_customer_id::text THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: sales rep could not read an unassigned customer year-end summary: %', v_res;
-  END IF;
-  v_res := public.get_batch_year_end_summaries(ARRAY[v_customer_id, v_other_customer_id], v_season);
-  IF jsonb_array_length(v_res) <> 2 THEN
-    RAISE EXCEPTION 'SMOKE_FAIL: sales-rep mixed year-end batch returned %', v_res;
+  IF to_regprocedure('public.get_customer_opening_balances(uuid)') IS NOT NULL THEN
+    BEGIN
+      PERFORM public.get_customer_year_end_summary(v_other_customer_id, v_season);
+      RAISE EXCEPTION 'SMOKE_FAIL: sales rep read another rep''s customer year-end summary';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM <> 'CUSTOMER_SCOPE_DENIED' THEN RAISE; END IF;
+    END;
+    BEGIN
+      PERFORM public.get_batch_year_end_summaries(ARRAY[v_customer_id, v_other_customer_id], v_season);
+      RAISE EXCEPTION 'SMOKE_FAIL: sales-rep mixed year-end batch included another rep''s customer';
+    EXCEPTION WHEN OTHERS THEN
+      IF SQLERRM <> 'CUSTOMER_SCOPE_DENIED' THEN RAISE; END IF;
+    END;
+  ELSE
+    v_res := public.get_customer_year_end_summary(v_other_customer_id, v_season);
+    IF v_res #>> '{customer,id}' IS DISTINCT FROM v_other_customer_id::text THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: sales rep could not read an unassigned customer year-end summary: %', v_res;
+    END IF;
+    v_res := public.get_batch_year_end_summaries(ARRAY[v_customer_id, v_other_customer_id], v_season);
+    IF jsonb_array_length(v_res) <> 2 THEN
+      RAISE EXCEPTION 'SMOKE_FAIL: sales-rep mixed year-end batch returned %', v_res;
+    END IF;
   END IF;
   PERFORM set_config('request.jwt.claims',
     json_build_object('sub', v_admin, 'role', 'authenticated')::text, true);
@@ -1945,6 +2035,45 @@ BEGIN
   --    backdated before the hardening boundary -- must remain blocked.
   -- --------------------------------------------------------------------
   v_legacy_return_id := '0cb556ed-467a-4949-866d-8d9edbb09522'::uuid;
+  -- A freshly built database lacks that RMA: create the same rows the prover seeds (rolled back with the rest).
+  IF NOT EXISTS (SELECT 1 FROM returns WHERE id = v_legacy_return_id) THEN
+    INSERT INTO auth.users (id, email, raw_user_meta_data)
+    VALUES ('22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f', 'legacy-return-actor@example.invalid',
+            '{"full_name":"Legacy Return Actor","role":"admin"}')
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO profiles (id, email, role, is_active)
+    VALUES ('22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f', 'legacy-return-actor@example.invalid', 'admin', true)
+    ON CONFLICT (id) DO NOTHING;
+    INSERT INTO customers (id, farm_name)
+    VALUES ('df6087cb-232f-4962-bb33-c74580a06935', '[SMOKE] Exact Legacy Return Customer')
+    ON CONFLICT (id) DO NOTHING;
+    -- Triggers off: today's pricing trigger refuses a container size on a product with no cost.
+    SET LOCAL session_replication_role = replica;
+    INSERT INTO products (id, product_name, container_size, unit_size, inventory_unit, product_form)
+    VALUES ('fad3ea45-cd8c-4bb8-b0ce-8a515941586c', 'Gen Capture LFR: (Batallion LFC, Seguro) - 2.5 Gal', 2.5,
+            'Gal', 'Gal', 'liquid')
+    ON CONFLICT (id) DO NOTHING;
+    SET LOCAL session_replication_role = origin;
+    PERFORM set_config('app.return_rpc', 'true', true);
+    INSERT INTO returns (
+      id, return_number, customer_id, order_id, reason, requested_by,
+      approved_by, status, created_at, requested_at, approved_at, total_credit_cents
+    ) VALUES (
+      v_legacy_return_id, 'RMA-2026-0001', 'df6087cb-232f-4962-bb33-c74580a06935', NULL, 'overstock',
+      '22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f', '22c1fc50-4d2a-4baa-8ff8-341c0c7edd4f',
+      'approved', '2026-04-30 20:48:18.967975+00', '2026-04-30 20:48:18.967975+00',
+      '2026-07-10 16:45:29.044351+00', 0
+    );
+    INSERT INTO return_items (
+      id, return_id, order_item_id, product_id, product_name, quantity, unit,
+      unit_price_cents, extended_cents, condition, restock, restocked, sort_order, notes, created_at
+    ) VALUES (
+      'c4f6cc7d-0bbd-4c25-8bc0-c2c9e84aaadd', v_legacy_return_id, NULL,
+      'fad3ea45-cd8c-4bb8-b0ce-8a515941586c', 'Gen Capture LFR: (Batallion LFC, Seguro) - 2.5 Gal',
+      15.00, 'ea', 7597, 113955, 'unopened', true, false, 0, NULL, '2026-04-30 20:48:19.173027+00'
+    );
+    PERFORM set_config('app.return_rpc', 'false', true);
+  END IF;
   IF NOT EXISTS (
     SELECT 1 FROM returns
     WHERE id = v_legacy_return_id AND status = 'approved' AND order_id IS NULL
@@ -2193,7 +2322,7 @@ BEGIN
     total_units_needed, unit_size, total_price, quantity_delivered, quantity_remaining
   ) VALUES (
     v_rounding_order_id, v_product_id, '[SMOKE] RCC rounding product ' || v_suffix,
-    30, 5.01, 1.25, 'Gal', 37.50, 1.25, 0
+    30, 5.01, 1.25, 'Gal', 37.50, 0, 1.25
   ) RETURNING id INTO v_rounding_order_item_id;
 
   INSERT INTO deliveries (
@@ -2207,7 +2336,7 @@ BEGIN
     quantity_delivered, unit_size
   ) VALUES (
     v_rounding_delivery_id, v_rounding_order_item_id, v_product_id,
-    1.25, 1.25, 'Gal'
+    1, 1, 'Gal'
   );
   PERFORM set_config('app.admin_override', 'true', true);
   PERFORM set_config('crx.delivery_completion_authorized', v_rounding_delivery_id::text, true);
@@ -2220,6 +2349,9 @@ BEGIN
    WHERE id = v_rounding_delivery_id;
   PERFORM set_config('crx.delivery_completion_evidence', '', true);
   PERFORM set_config('crx.delivery_completion_authorized', '', true);
+  -- The line was booked undelivered (20270224100000 refuses a delivery beyond the line); record it as delivered.
+  -- 1 unit first, so the first return has no unit on no invoice to come off (20270409120000).
+  UPDATE order_items SET quantity_delivered = 1, quantity_remaining = 0.25 WHERE id = v_rounding_order_item_id;
   PERFORM set_config('app.admin_override', 'false', true);
 
   INSERT INTO invoices (
@@ -2257,6 +2389,33 @@ BEGIN
   IF COALESCE((v_res->>'cogs_reversed_cents')::bigint, 0) <> 251 THEN
     RAISE EXCEPTION 'SMOKE_FAIL: RETURN_CREDIT_COGS_BACKDATED_FIRST_EXPECTED_251 got %', v_res;
   END IF;
+
+  -- The last 0.25 unit goes out on a second delivery, billed by the backdated invoice below.
+  INSERT INTO deliveries (
+    delivery_number, order_id, customer_id, scheduled_date, status, created_by
+  ) VALUES (
+    'SMK-RCC-ROUND-D2-' || v_suffix, v_rounding_order_id, v_customer_id,
+    current_date, 'scheduled', v_admin
+  ) RETURNING id INTO v_rounding_delivery_id;
+  INSERT INTO delivery_items (
+    delivery_id, order_item_id, product_id, quantity,
+    quantity_delivered, unit_size
+  ) VALUES (
+    v_rounding_delivery_id, v_rounding_order_item_id, v_product_id,
+    0.25, 0.25, 'Gal'
+  );
+  PERFORM set_config('app.admin_override', 'true', true);
+  PERFORM set_config('crx.delivery_completion_authorized', v_rounding_delivery_id::text, true);
+  PERFORM set_config('crx.delivery_completion_evidence', v_rounding_delivery_id::text, true);
+  UPDATE deliveries
+     SET status = 'completed',
+         completed_at = now(),
+         signed_by = '[SMOKE] RCC Rounding Receiver'
+   WHERE id = v_rounding_delivery_id;
+  PERFORM set_config('crx.delivery_completion_evidence', '', true);
+  PERFORM set_config('crx.delivery_completion_authorized', '', true);
+  UPDATE order_items SET quantity_delivered = 1.25, quantity_remaining = 0 WHERE id = v_rounding_order_item_id;
+  PERFORM set_config('app.admin_override', 'false', true);
 
   INSERT INTO invoices (
     invoice_number, customer_id, order_id, invoice_type, status, season,

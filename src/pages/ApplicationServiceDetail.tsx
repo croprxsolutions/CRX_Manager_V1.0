@@ -16,7 +16,7 @@ import { useUnsavedChanges } from '../hooks/useUnsavedChanges';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { logActivity } from '../lib/activityLogger';
 import { supabase, checkMutationResult, assertRpcResult, sanitizeError, hasRpcCode, RpcErrorCodes } from '../lib/db';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { readDollarEntry } from '../lib/parseCents';
 import { Sentry } from '../lib/sentry';
 import { isServerRefusal } from '../lib/pendingRepeatSource';
 import {
@@ -81,7 +81,7 @@ function hasUnsavedServiceChanges(
 }
 
 // Money safety: all pricing stored as bigint cents, display divided by 100.
-// parseDollarsToCents now comes from the hardened canonical lib/parseCents
+// Typed dollars are read by the hardened canonical lib/parseCents
 // (positive-only, rejects scientific notation / multi-dot — no parseFloat).
 function formatCentsToDollars(cents: number): string {
   return (cents / 100).toFixed(2);
@@ -378,21 +378,21 @@ export default function ApplicationServiceDetail() {
     if (saving) return;
     if (!form.name.trim()) { toast('error', 'Service name is required'); return; }
     if (!isAdmin) { toast('error', 'Only admins can manage application services'); return; }
-    // Both money fields are refused (null) on more than two decimals. Neither may
-    // reach the RPC as 0: that would reprice the service to $0/acre.
-    const defaultRateCents = parseDollarsToCents(form.default_rate_per_acre);
-    if (defaultRateCents === null) { toast('error', `Default rate: ${MONEY_PRECISION_MESSAGE}`); return; }
+    // Both money fields are refused unless they are a plain dollar amount. Neither may
+    // reach the RPC as 0 by mistake: that would reprice the service to $0/acre.
+    const { cents: defaultRateCents, problem: rateProblem } = readDollarEntry(form.default_rate_per_acre);
+    if (defaultRateCents === null) { toast('error', `Default rate: ${rateProblem}`); return; }
     // NULL means "leave the cost alone" — it is NOT a synonym for zero. If the
     // cost RPC failed on load, form.cost_per_acre is blank and would parse to
     // 0, which would silently replace the real cost. Sending NULL carries the
     // costKnown write-lock into the database instead of relying on the client
-    // to skip a second call. A refused (excess-precision) cost is NOT that null:
+    // to skip a second call. A refused (mistyped) cost is NOT that null:
     // it stops the save here so it can never overwrite the real cost.
     let costCents: number | null = null;
     if (costKnown) {
-      const parsedCost = parseDollarsToCents(form.cost_per_acre);
-      if (parsedCost === null) { toast('error', `Cost per acre: ${MONEY_PRECISION_MESSAGE}`); return; }
-      costCents = parsedCost;
+      const typedCost = readDollarEntry(form.cost_per_acre);
+      if (typedCost.cents === null) { toast('error', `Cost per acre: ${typedCost.problem}`); return; }
+      costCents = typedCost.cents;
     }
     const expectedVersion = loadedVersionRef.current;
     if (!isNew && !expectedVersion) { toast('error', SERVICE_CHANGED_MESSAGE); return; }
@@ -425,11 +425,11 @@ export default function ApplicationServiceDetail() {
   };
 
   const handleAddOverride = async () => {
-    if (!newOverride.customer_id || !newOverride.rate) { toast('error', 'Customer and rate are required'); return; }
+    if (!newOverride.customer_id || !newOverride.rate.trim()) { toast('error', 'Customer and rate are required'); return; }
     const dup = overrides.find((o) => o.customer_id === newOverride.customer_id && o.season === (parseInt(newOverride.season) || computeSeason()));
     if (dup) { toast('error', 'This customer already has a rate for this season. Remove the existing one first.'); return; }
-    const overrideRateCents = parseDollarsToCents(newOverride.rate);
-    if (overrideRateCents === null) { toast('error', `Rate: ${MONEY_PRECISION_MESSAGE}`); return; }
+    const { cents: overrideRateCents, problem: overrideProblem } = readDollarEntry(newOverride.rate);
+    if (overrideRateCents === null) { toast('error', `Rate: ${overrideProblem}`); return; }
     try {
       const result = await supabase.from('customer_application_rates').insert({ customer_id: newOverride.customer_id, application_service_id: id!, rate_per_acre_cents: overrideRateCents, season: parseInt(newOverride.season) || computeSeason(), notes: newOverride.notes || null, created_by: profile?.id }).select('*, customer:customers(farm_name)').single();
       checkMutationResult(result, 'Add customer rate override');
@@ -475,11 +475,11 @@ export default function ApplicationServiceDetail() {
       <Card><div className="grid grid-cols-1 md:grid-cols-2 gap-5">
         <Input label="Service Name" value={form.name} onChange={(e) => updateField('name', e.target.value)} required placeholder="e.g. Hagie Y-Drop Nitrogen" />
         <div><label className="block text-sm font-medium text-nav-dark mb-1">Vehicle (optional)</label><select value={form.vehicle_id} onChange={(e) => updateField('vehicle_id', e.target.value)} className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"><option value="">No vehicle linked</option>{vehicles.map((v) => <option key={v.id} value={v.id}>{v.vehicle_name}</option>)}</select></div>
-        <Input label="Default Rate / Acre ($)" type="number" step="0.01" min={0} value={form.default_rate_per_acre} onChange={(e) => updateField('default_rate_per_acre', e.target.value)} placeholder="e.g. 12.00" />
+        <Input label="Default Rate / Acre ($)" type="text" inputMode="decimal" value={form.default_rate_per_acre} onChange={(e) => updateField('default_rate_per_acre', e.target.value)} placeholder="e.g. 12.00" />
         {/* Admin-only: non-admins never load a cost, so the field would render
             permanently blank with a "could not load" error that is not true for
             them — the column is simply not theirs to see. */}
-        {isAdmin && <Input label="Cost / Acre ($)" type="number" step="0.01" min={0} value={form.cost_per_acre} onChange={(e) => updateField('cost_per_acre', e.target.value)} placeholder={costKnown ? 'e.g. 6.50' : 'Unavailable'} disabled={!costKnown} error={costKnown ? undefined : 'Could not load the current cost — editing is locked so it cannot be overwritten. Reload to try again.'} />}
+        {isAdmin && <Input label="Cost / Acre ($)" type="text" inputMode="decimal" value={form.cost_per_acre} onChange={(e) => updateField('cost_per_acre', e.target.value)} placeholder={costKnown ? 'e.g. 6.50' : 'Unavailable'} disabled={!costKnown} error={costKnown ? undefined : 'Could not load the current cost — editing is locked so it cannot be overwritten. Reload to try again.'} />}
         <Input label="Sort Order" type="number" value={form.sort_order} onChange={(e) => updateField('sort_order', e.target.value)} placeholder="0" />
         <div><label className="block text-sm font-medium text-nav-dark mb-1">Status</label><select value={form.is_active ? 'active' : 'inactive'} onChange={(e) => updateField('is_active', e.target.value === 'active')} className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"><option value="active">Active</option><option value="inactive">Inactive</option></select></div>
         <ApplicationServiceBillingFields
@@ -513,7 +513,7 @@ export default function ApplicationServiceDetail() {
             placeholder="Search customer..."
             ariaLabel="Rate override customer"
           /></div>
-          <div className="w-28"><label className="block text-xs font-medium text-secondary mb-1">$/Acre</label><input type="number" step="0.01" min={0} value={newOverride.rate} onChange={(e) => setNewOverride((p) => ({ ...p, rate: e.target.value }))} placeholder="8.00" className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" /></div>
+          <div className="w-28"><label className="block text-xs font-medium text-secondary mb-1">$/Acre</label><input type="text" inputMode="decimal" aria-label="Customer rate per acre ($)" value={newOverride.rate} onChange={(e) => setNewOverride((p) => ({ ...p, rate: e.target.value }))} placeholder="8.00" className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" /></div>
           <div className="w-24"><label className="block text-xs font-medium text-secondary mb-1">Season</label><input type="number" value={newOverride.season} onChange={(e) => setNewOverride((p) => ({ ...p, season: e.target.value }))} className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" /></div>
           <div className="flex-1"><label className="block text-xs font-medium text-secondary mb-1">Notes</label><input type="text" value={newOverride.notes} onChange={(e) => setNewOverride((p) => ({ ...p, notes: e.target.value }))} placeholder="Optional note" className="w-full px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" /></div>
           <Button size="sm" icon={<Plus className="w-3 h-3" />} onClick={handleAddOverride}>Add</Button>

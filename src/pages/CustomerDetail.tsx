@@ -36,7 +36,7 @@ import CustomerHeaderActions from '../components/customers/CustomerHeaderActions
 import type { Customer, CustomerAddress, CommissionSplit, Quote, Order, Delivery, DeliveryRemainder, Field, LinkedEntityType, ActivityFeedItem, ARAgingRow, ARAgingPricedRow } from '../types';
 import type { Json } from '../types/supabase';
 import { Sentry } from '../lib/sentry';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { readDollarEntry } from '../lib/parseCents';
 import { formatUSD as fmt } from '../lib/money';
 import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
 import { fetchCustomerStatement } from '../lib/customerStatement';
@@ -171,20 +171,22 @@ function scrollToSection(section: CustomerSection | 'info') {
 
 /** Style D band that opens or folds one section of the customer page. */
 /** A labelled number field with a unit before or after it ("$", "%", "days"), as on the Billing card. */
-function AffixField({ label, id, before, after, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string; id: string; before?: string; after?: string }) {
+function AffixField({ label, id, before, after, error, ...props }: InputHTMLAttributes<HTMLInputElement> & { label: string; id: string; before?: string; after?: string; error?: string | null }) {
   return (
     <div className="w-full">
       <label htmlFor={id} className="mb-1 block text-sm font-medium text-secondary">{label}</label>
-      <div className="flex rounded-lg border border-gray-300 bg-white transition-colors focus-within:border-crx-green focus-within:ring-2 focus-within:ring-crx-green/20 has-[:disabled]:bg-gray-50 has-[:disabled]:opacity-50">
+      <div className="flex rounded-lg border border-gray-300 bg-white transition-colors focus-within:border-crx-green focus-within:ring-2 focus-within:ring-crx-green/20 has-[:disabled]:bg-gray-50 has-[:disabled]:opacity-50 has-[[aria-invalid=true]]:border-red-500">
         {before && <span id={`${id}-before`} className="flex items-center pl-3 text-sm text-secondary">{before}</span>}
         <input
           id={id}
-          aria-describedby={[before && `${id}-before`, after && `${id}-after`].filter(Boolean).join(' ') || undefined}
+          aria-describedby={[before && `${id}-before`, after && `${id}-after`, error && `${id}-error`].filter(Boolean).join(' ') || undefined}
           className="min-h-11 min-w-0 flex-1 rounded-lg bg-transparent px-3 py-2.5 text-right text-sm text-nav-dark focus:outline-none md:min-h-0"
+          aria-invalid={error ? true : undefined}
           {...props}
         />
         {after && <span id={`${id}-after`} className="flex items-center whitespace-nowrap rounded-r-lg border-l border-gray-200 bg-cream px-3 text-sm text-secondary">{after}</span>}
       </div>
+      {error && <p id={`${id}-error`} className="mt-1 text-xs font-medium text-red-600">{error}</p>}
     </div>
   );
 }
@@ -335,6 +337,8 @@ export default function CustomerDetail() {
 
   // Track dirty state for unsaved changes warning
   const [isDirty, setIsDirty] = useState(false);
+  // The credit limit as typed, until the box is left with an amount in it. Save refuses one it cannot read.
+  const [creditLimitText, setCreditLimitText] = useState<string | null>(null);
   const [financingDirty, setFinancingDirty] = useState(false);
   const [financingSaving, setFinancingSaving] = useState(false);
   const initialLoadDone = useRef(false);
@@ -462,6 +466,7 @@ export default function CustomerDetail() {
     // batch. There is no intermediate empty-address or partially-updated form.
     loadedCustomerRef.current = loadedCustomer;
     setCustomer(loadedCustomer);
+    setCreditLimitText(null);
     customerRowVersionRef.current = finalRowVersion;
     loadedDefaultSplitRef.current = loadedCustomer.default_commission_split ?? null;
     defaultSplitTouchedRef.current = false;
@@ -669,6 +674,7 @@ export default function CustomerDetail() {
     loadedCustomerRef.current = blank;
     loadedAddressesRef.current = noAddresses;
     setCustomer(blank);
+    setCreditLimitText(null);
     setAddresses(noAddresses);
     setCrops([]);
     setParentName('');
@@ -1108,6 +1114,12 @@ export default function CustomerDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, isNew, linkedSection, loading]);
 
+  const creditLimitProblem = readDollarEntry(creditLimitText ?? '').problem;
+  const creditLimitRefused = (): boolean => {
+    if (creditLimitProblem) toast('error', `Credit limit: ${creditLimitProblem}`);
+    return creditLimitProblem != null;
+  };
+
   const handleSave = async (skipDuplicateCheck = false) => {
     if (saving) return;
     // The save writes the CURRENT route id, so it must never carry a form that
@@ -1125,6 +1137,7 @@ export default function CustomerDetail() {
       return;
     }
 
+    if (creditLimitRefused()) return;
     // Email format validation
     if (customer.email) {
       const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1911,18 +1924,20 @@ export default function CustomerDetail() {
                   label="Credit limit"
                   id="customer-credit-limit"
                   before="$"
-                  type="number"
-                  min={0}
-                  step={100}
+                  type="text"
+                  inputMode="decimal"
                   disabled={!isAdmin}
-                  value={customer.credit_limit_cents != null ? (customer.credit_limit_cents as number) / 100 : ''}
+                  value={creditLimitText ?? (customer.credit_limit_cents != null ? (customer.credit_limit_cents as number) / 100 : '')}
                   onChange={(e) => {
-                    const cents = e.target.value ? parseDollarsToCents(e.target.value) : 0;
-                    // null = more than two decimals typed. Refuse the keystroke rather than
-                    // store 0: a $0 credit limit disables the credit check on quick deliveries.
-                    if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return; }
-                    update('credit_limit_cents', cents);
+                    setCreditLimitText(e.target.value);
+                    // Text that is no amount leaves the last good limit, and Save stops on it: a $0
+                    // credit limit turns off the credit check on quick deliveries.
+                    const { cents } = readDollarEntry(e.target.value);
+                    if (cents === null) setIsDirty(true);
+                    else update('credit_limit_cents', cents);
                   }}
+                  onBlur={() => { if (!creditLimitProblem) setCreditLimitText(null); }}
+                  error={creditLimitProblem}
                 />
                 <Input id="customer-payment-terms" label="Payment terms" className="min-h-11 md:min-h-0" value={customer.payment_terms || ''} onChange={(e) => update('payment_terms', e.target.value)} />
                 {/* Parent Customer (Farm Group) selector */}

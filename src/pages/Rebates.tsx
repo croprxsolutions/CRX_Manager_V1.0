@@ -954,7 +954,8 @@ function Rebates() {
           <div className="grid grid-cols-4 gap-4">
             <Input
               label="Rebate Amount ($)"
-              type="number"
+              type="text"
+              inputMode="decimal"
               value={pForm.rebate_amount}
               onChange={(e) => setPForm({ ...pForm, rebate_amount: e.target.value })}
             />

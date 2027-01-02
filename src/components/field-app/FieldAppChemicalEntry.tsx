@@ -8,9 +8,8 @@ import { PRODUCT_COLUMNS, withAdminCosts } from '../../lib/costFields';
 import { useAuth } from '../../contexts/AuthContext';
 import type { Product, ProductForm, UnitConversion } from '../../types';
 import { formatCents as fmt } from '../../lib/money';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
-import { useToast } from '../ui/Toast';
-import NumberBox from '../quotes/NumberBox';
+import { parseDollarsToCents } from '../../lib/parseCents';
+import { priceProblem } from '../../lib/priceProblem';
 import { toGallonOrLbEquivalent, fieldAppPricedQuantity } from '../../lib/chemCalculator';
 import { rateUnitOptionsForProduct } from '../../lib/units';
 import { isTierPriceMissing } from '../../lib/quoteCalc';
@@ -36,6 +35,8 @@ export interface ChemicalLine {
   quantity: number;
   unit: string;
   unit_price_cents: number;
+  /** The price as typed, until the box is left with an amount in it. Never sent: Save refuses one it cannot read. */
+  price_draft?: string | null;
   price_unit: string;
   inventory_unit?: string | null;
   extended_cents: number;
@@ -153,7 +154,6 @@ export default function FieldAppChemicalEntry({
   earliestHarvestDate = null,
   applicationDate = null,
 }: FieldAppChemicalEntryProps) {
-  const { toast } = useToast();
   const { role } = useAuth();
   const isAdmin = role === 'admin';
   const [searchQuery, setSearchQuery] = useState('');
@@ -345,6 +345,7 @@ export default function FieldAppChemicalEntry({
       unit: product.inventory_unit || '',
       // Exact cents; a price the whole-cent parser refuses previews as $0 (the server prices the line)
       unit_price_cents: parseDollarsToCents(String(tierPrice(product, primaryCustomerTier))) ?? 0,
+      price_draft: null,
       tier_prices: { tier1_price: product.tier1_price, tier2_price: product.tier2_price, tier3_price: product.tier3_price },
       price_unit: product.inventory_unit || '',
       inventory_unit: product.inventory_unit,
@@ -441,6 +442,7 @@ export default function FieldAppChemicalEntry({
             // the same kind (oz with pt, Dry oz with lb); anything else => 'cannot_compare'
             // (no false over-rate flag). A missing max => 'no_label_max' (soft note).
             const rateCmp = rateComparisons[lineIndex];
+            const priceNote = line.price_draft == null ? null : priceProblem(line.price_draft);
             const phiCheck = phiHarvestWarning(line.phi_days ?? null, earliestHarvestDate, applicationDate);
             const hasGuardrailInfo =
               line.product_id != null &&
@@ -599,23 +601,24 @@ export default function FieldAppChemicalEntry({
                   <div className="flex items-center gap-1">
                     <div className="relative flex-1">
                       <span className="absolute left-2 top-1/2 -translate-y-1/2 text-gray-400 text-sm pointer-events-none">$</span>
-                      {/* Keeps what is typed: rewriting it as "1.00" after the first key saved 12.50 as $1.00. */}
-                      <NumberBox
-                        key={line.product_id ?? ''}
-                        step="0.01"
-                        min={0}
+                      {/* Keeps exactly what is typed. Taking a key back turned a typed -12.50 into $2.50. */}
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        aria-label={`Unit price for ${line.product_name || 'this line'}`}
+                        aria-invalid={priceNote ? true : undefined}
+                        aria-describedby={priceNote ? `price-problem-${line.id}` : undefined}
                         disabled={readOnly}
-                        value={line.unit_price_cents ? (line.unit_price_cents / 100).toFixed(2) : ''}
-                        onText={(text) => {
-                          const cents = text ? parseDollarsToCents(text) : 0;
-                          // null = a third decimal digit was typed. Refuse the keystroke: the
-                          // controlled value stays at the last accepted price rather than
-                          // saving a $0 manual override — and say why, so the vanished
-                          // character is not mistaken for a typo.
-                          if (cents === null) { toast('error', MONEY_PRECISION_MESSAGE); return false; }
-                          updateLine(line.id, { unit_price_cents: cents, manual_override: true });
+                        value={line.price_draft ?? (line.unit_price_cents ? (line.unit_price_cents / 100).toFixed(2) : '')}
+                        onChange={(e) => {
+                          const typed = e.target.value;
+                          // Text that is no price leaves the last good one on the line, and Save stops on it.
+                          updateLine(line.id, priceProblem(typed)
+                            ? { price_draft: typed }
+                            : { price_draft: typed, unit_price_cents: parseDollarsToCents(typed) ?? 0, manual_override: true });
                         }}
-                        className="w-full pl-5 pr-2 py-1 border rounded text-right text-sm tabular-nums disabled:bg-gray-100 disabled:text-gray-500"
+                        onBlur={() => { if (line.price_draft != null && !priceNote) updateLine(line.id, { price_draft: null }); }}
+                        className={`w-full pl-5 pr-2 py-1 border rounded text-right text-sm tabular-nums disabled:bg-gray-100 disabled:text-gray-500 ${priceNote ? 'border-red-500' : ''}`}
                         title={line.manual_override ? 'Manual price override' : 'Tier preview - final price computed per customer on save'}
                       />
                     </div>
@@ -625,6 +628,7 @@ export default function FieldAppChemicalEntry({
                       </span>
                     )}
                   </div>
+                  <p id={`price-problem-${line.id}`} aria-live="polite" className="min-h-5 text-right text-xs font-medium leading-5 text-red-600">{priceNote}</p>
                   {line.manual_override && <p className="mt-0.5 text-[11px] text-gray-600">For every farm on this invoice</p>}
                   {/* Early warning only: the database refuses this line on save (INVOICE_PRICE_MISSING) */}
                   {line.tier_prices && isTierPriceMissing(line.tier_prices, primaryCustomerTier) && !line.manual_override && !readOnly && (

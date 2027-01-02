@@ -1888,6 +1888,34 @@ describe('CustomerDetail Billing card (billing UI redesign)', () => {
     expect(within(card).queryByText(REP_NOTE)).not.toBeInTheDocument();
   });
 
+  // Typed one key at a time over 500. Taking keys back turned -500 into $500,500 and .50 into $50,050.
+  it.each(['-500', '12-', '1e5', '1e', '5.005'])('a mistyped credit limit (%s) stays in the box and stops the save', async (text) => {
+    const limit = within(await billingCard()).getByLabelText('Credit limit') as HTMLInputElement;
+    fireEvent.change(limit, { target: { value: '500' } });
+    fireEvent.blur(limit);
+    expect(limit).toHaveValue('500');
+    fireEvent.change(limit, { target: { value: '' } });
+    for (const key of text) fireEvent.change(limit, { target: { value: limit.value + key } });
+    fireEvent.blur(limit);
+    expect(limit).toHaveValue(text);
+    expect(limit).toBeInvalid();
+    expect(limit).toHaveAccessibleDescription(/Enter /);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^Credit limit: Enter /));
+    expect(mockRpc).not.toHaveBeenCalledWith('save_customer', expect.anything());
+  });
+
+  it.each([['', 0], ['0', 0], ['.50', 50], ['1,250', 125000]])('a credit limit typed as "%s" saves %i cents', async (text, cents) => {
+    const limit = within(await billingCard()).getByLabelText('Credit limit') as HTMLInputElement;
+    fireEvent.change(limit, { target: { value: '500' } });
+    fireEvent.change(limit, { target: { value: '' } });
+    for (const key of text) fireEvent.change(limit, { target: { value: limit.value + key } });
+    fireEvent.blur(limit);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_customer', expect.anything()));
+    expect(savedPayload()).toMatchObject({ credit_limit_cents: cents });
+  });
+
   it('an admin edits every billing field; Save Changes carries all but the discount', async () => {
     const card = await billingCard();
     for (const label of ['Price tier', 'Credit limit', 'Payment terms', 'Standing discount', 'Finance charge rate', 'Grace period']) {

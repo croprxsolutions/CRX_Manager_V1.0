@@ -166,6 +166,15 @@ describe('NewVendorBill PO-overage handling', { timeout: 30_000 }, () => {
     expect((mockRpc.mock.calls[0][1] as { p_purchase_order_id?: string }).p_purchase_order_id).toBeUndefined();
   });
 
+  it('refuses a half-typed adjustment instead of saving the bill without it', async () => {
+    render(<NewVendorBill />);
+    await waitFor(() => expect(screen.getByText('Acme Chemical')).toBeTruthy());
+    fireEvent.change(screen.getByLabelText('Adjustment ($)'), { target: { value: '12-' } });
+    await fillAndSave();
+    expect(mockToast).toHaveBeenCalledWith('error', 'Enter the adjustment in dollars with no more than two decimal places');
+    expect(mockRpc).not.toHaveBeenCalled();
+  });
+
   it('prompts for a reason on an ordinary overage and sends the confirmation on retry', async () => {
     mockRpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'PO_CUMULATIVE_BILLING_CONFIRMATION_REQUIRED: cumulative active bills would reach 112% of the PO total' } });
     render(<NewVendorBill />);

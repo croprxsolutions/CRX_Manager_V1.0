@@ -118,6 +118,20 @@ describe('Rebates program and claim forms', () => {
     expect(mocks.insertCalls[0]).toEqual(expect.objectContaining({ rebate_amount: 0.02 }));
   });
 
+  it('refuses a half-typed amount instead of saving no amount; a blank box still saves none', async () => {
+    render(<Rebates />);
+    const dialog = await openAddProgram();
+    fillProgram(dialog, '12-');
+    fireEvent.click(within(dialog).getByRole('button', { name: /create program/i }));
+    expect(mocks.toast).toHaveBeenLastCalledWith('error', expect.stringContaining('Rebate amount must be a dollar amount'));
+    expect(mocks.insertCalls).toHaveLength(0);
+
+    fireEvent.change(within(dialog).getByLabelText(/rebate amount/i), { target: { value: '' } });
+    fireEvent.click(within(dialog).getByRole('button', { name: /create program/i }));
+    await waitFor(() => expect(mocks.insertCalls).toHaveLength(1));
+    expect(mocks.insertCalls[0]).toEqual(expect.objectContaining({ rebate_amount: 0 }));
+  });
+
   it('retries a lost reply with the same id and reports the saved program, without a second one', async () => {
     mocks.insertReplies = [
       () => Promise.resolve({ data: null, error: { message: 'Failed to fetch' } }),

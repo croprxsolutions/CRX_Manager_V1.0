@@ -148,6 +148,30 @@ describe('ApplicationServiceDetail billing fields', () => {
       expect.objectContaining({ p_sort_order: 43, p_expected_updated_at: '2026-12-02T11:00:00.654321+00:00' })));
   });
 
+  it.each([
+    ['Default Rate / Acre ($)', 'Default rate', '1e5'], ['Default Rate / Acre ($)', 'Default rate', '12-'],
+    ['Cost / Acre ($)', 'Cost per acre', '1e5'], ['Cost / Acre ($)', 'Cost per acre', '6.5.0'],
+  ])('refuses a mistyped %s and saves nothing, instead of saving zero', async (label, name, typed) => {
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    render(<ApplicationServiceDetail />, { wrapper });
+    const box = await screen.findByLabelText(label);
+    fireEvent.change(box, { target: { value: typed } });
+    expect(box).toHaveValue(typed);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    expect(mocks.toast).toHaveBeenCalledWith('error', `${name}: Enter a positive amount, such as $125.00.`);
+    expect(mocks.rpc.mock.calls.some(([fn]) => fn === 'admin_save_application_service')).toBe(false);
+  });
+
+  it('still saves an empty rate and a typed 0 cost as $0', async () => {
+    const { default: ApplicationServiceDetail } = await import('./ApplicationServiceDetail');
+    render(<ApplicationServiceDetail />, { wrapper });
+    fireEvent.change(await screen.findByLabelText('Default Rate / Acre ($)'), { target: { value: '' } });
+    fireEvent.change(screen.getByLabelText('Cost / Acre ($)'), { target: { value: '0' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
+    await waitFor(() => expect(mocks.rpc).toHaveBeenCalledWith('admin_save_application_service',
+      expect.objectContaining({ p_default_rate_per_acre_cents: 0, p_cost_per_acre_cents: 0 })));
+  });
+
   it('says nothing was saved when somebody changed the service since this tab opened it, and keeps what was typed (#2914)', async () => {
     const answer = mocks.rpc.getMockImplementation()!;
     mocks.rpc.mockImplementation((name: string, args: unknown) => (name === 'admin_save_application_service'

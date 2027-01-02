@@ -191,8 +191,8 @@ describe('ApplicationServiceDetail route changes', () => {
       });
     });
     expect(await screen.findByLabelText(/Service Name/)).toHaveValue('Service A');
-    expect(screen.getByLabelText('Default Rate / Acre ($)')).toHaveValue(15);
-    expect(screen.getByLabelText('Cost / Acre ($)')).toHaveValue(5);
+    expect(screen.getByLabelText('Default Rate / Acre ($)')).toHaveValue('15.00');
+    expect(screen.getByLabelText('Cost / Acre ($)')).toHaveValue('5.00');
     expect(screen.getByText('Farm A')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: 'Switch to service B' }));
@@ -221,8 +221,8 @@ describe('ApplicationServiceDetail route changes', () => {
       });
     });
     expect(await screen.findByLabelText(/Service Name/)).toHaveValue('Service B');
-    expect(screen.getByLabelText('Default Rate / Acre ($)')).toHaveValue(24);
-    expect(screen.getByLabelText('Cost / Acre ($)')).toHaveValue(7);
+    expect(screen.getByLabelText('Default Rate / Acre ($)')).toHaveValue('24.00');
+    expect(screen.getByLabelText('Cost / Acre ($)')).toHaveValue('7.00');
     expect(screen.getByLabelText('Sort Order')).toHaveValue(7);
     expect(screen.getByLabelText('Outside company')).toHaveValue('vendor-b');
     expect(screen.getByText('Farm B')).toBeTruthy();
@@ -492,8 +492,8 @@ describe('ApplicationServiceDetail route changes', () => {
     });
 
     expect(await screen.findByLabelText(/Service Name/)).toHaveValue('Service B');
-    expect(screen.getByLabelText('Default Rate / Acre ($)')).toHaveValue(24);
-    expect(screen.getByLabelText('Cost / Acre ($)')).toHaveValue(8);
+    expect(screen.getByLabelText('Default Rate / Acre ($)')).toHaveValue('24.00');
+    expect(screen.getByLabelText('Cost / Acre ($)')).toHaveValue('8.00');
     expect(screen.getByLabelText('Sort Order')).toHaveValue(7);
     expect((screen.getByLabelText('CRX bills the customer for this service') as HTMLInputElement).checked).toBe(false);
     expect(screen.getByLabelText('Outside company')).toHaveValue('vendor-b');

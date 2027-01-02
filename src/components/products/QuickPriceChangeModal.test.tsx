@@ -46,7 +46,7 @@ describe('QuickPriceChangeModal', () => {
     const onSubmit = setup();
     typeTierTwo(typed);
     review();
-    expect(screen.getByText(/Enter (an amount|a plain dollar amount)/)).toBeInTheDocument();
+    expect(screen.getByText(/Enter (an amount\.|a plain dollar amount)/)).toBeInTheDocument();
     expect(onSubmit).not.toHaveBeenCalled();
   });
 

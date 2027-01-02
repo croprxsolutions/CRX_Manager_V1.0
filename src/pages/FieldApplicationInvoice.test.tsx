@@ -594,6 +594,8 @@ describe('FieldApplicationInvoice — #33 discount on a NEW invoice reaches the 
   it.each([
     ['1.005', null],
     ['1e2', null],
+    ['12-', null],
+    ['', 0],
     ['1.01', 101],
     ['-5', 0],
   ])('a typed discount of %s is sent in exact cents, or refused before anything is saved', async (typed, cents) => {
@@ -1604,6 +1606,66 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(mockRpc).toHaveBeenCalledWith('save_field_app_invoice', expect.objectContaining({
       p_chemicals: [expect.objectContaining({ unit_size: sold, unit_price_cents: converted, manual_override: true })],
     }));
+  });
+
+  it('a mistyped chemical price stops Save, Preview, Print and Email; a blank and a real price still save', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-1', product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz',
+        quantity: 1, unit_size: 'Gal', unit_price_cents: 6500, extended_cents: 6500, cost_cents: 0, sort_order: 0,
+        price_source: 'tier', product_form: 'liquid',
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'Gal' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] } : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    // Preview shows once the invoice has a field.
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    await screen.findByRole('button', { name: /^Preview$/i });
+    fireEvent.click(screen.getByRole('button', { name: /^Chemicals/ }));
+    const price = () => screen.getByRole('textbox', { name: 'Unit price for Example chemical' }) as HTMLInputElement;
+    const type = (text: string) => {
+      fireEvent.change(price(), { target: { value: '' } });
+      for (const key of text) fireEvent.change(price(), { target: { value: price().value + key } });
+      fireEvent.blur(price());
+    };
+    const sent = (name: string) => mockRpc.mock.calls.filter((c) => c[0] === name);
+
+    vi.mocked(sendEmail).mockClear();
+    mockDownloadInvoicePdf.mockClear();
+    type('-12.50');
+    for (const button of [/^Save$/i, /^Preview$/i, /^Print$/i, /^Email$/i]) {
+      mockToast.mockClear();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
+      expect(mockToast).toHaveBeenCalledWith('error', "Price for Example chemical: Can't be negative");
+    }
+    expect(sent('save_field_app_invoice')).toHaveLength(0);
+    expect(sent('preview_field_app_invoice_split')).toHaveLength(0);
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(mockDownloadInvoicePdf).not.toHaveBeenCalled();
+    // Another tab and back: still there, still refused.
+    fireEvent.click(screen.getByRole('button', { name: /^Customers/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Chemicals/ }));
+    expect(price()).toHaveValue('-12.50');
+
+    type('12.50');
+    // A line just added, with no product or rate, is left off the invoice, so its price stops nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Add Chemical' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Unit price for this line' }), { target: { value: '1e5' } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+    expect(sent('save_field_app_invoice')[0][1]).toHaveProperty('p_chemicals.length', 1);
+    const line = (sent('save_field_app_invoice')[0][1] as { p_chemicals: Record<string, unknown>[] }).p_chemicals[0];
+    expect(line).toMatchObject({ unit_price_cents: 1250, manual_override: true });
+    expect(line).not.toHaveProperty('price_draft');
   });
 
   it('discards loaded invoice fields and its confirmation when the production route opens a new invoice', async () => {

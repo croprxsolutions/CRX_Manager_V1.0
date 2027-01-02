@@ -82,10 +82,6 @@ describe('parseDollarsToCents (positive-only default)', () => {
       expect(parseDollarsToCents('1.99')).toBe(199));
     it('still accepts one decimal "1.5"', () =>
       expect(parseDollarsToCents('1.5')).toBe(150));
-    it('refusal is distinct from the malformed-input 0', () => {
-      expect(parseDollarsToCents('1.2.3')).toBe(0);
-      expect(parseDollarsToCents('1.999')).not.toBe(0);
-    });
     it('exports the one shared refusal message', () =>
       expect(MONEY_PRECISION_MESSAGE).toBe('Enter an amount with no more than two decimal places.'));
   });
@@ -93,13 +89,18 @@ describe('parseDollarsToCents (positive-only default)', () => {
 
   describe('loose-input rejection (audit #20)', () => {
     it('rejects scientific notation "1e5" (was parsing as $15 after e-strip)', () =>
-      expect(parseDollarsToCents('1e5')).toBe(0));
+      expect(parseDollarsToCents('1e5')).toBeNull());
     it('rejects scientific notation "1E5"', () =>
-      expect(parseDollarsToCents('1E5')).toBe(0));
+      expect(parseDollarsToCents('1E5')).toBeNull());
     it('rejects multi-dot "1.2.3" (was parsing as $1.20)', () =>
-      expect(parseDollarsToCents('1.2.3')).toBe(0));
+      expect(parseDollarsToCents('1.2.3')).toBeNull());
     it('rejects multi-dot "1.2.3.4"', () =>
-      expect(parseDollarsToCents('1.2.3.4')).toBe(0));
+      expect(parseDollarsToCents('1.2.3.4')).toBeNull());
+    // Text it cannot read is refused like a fraction of a cent: a 0 here was saved as a real $0 price.
+    it.each(['12.3.4', 'abc', '$', '.', '12-34', '50-'])('refuses %j instead of reading it as zero', (text) =>
+      expect(parseDollarsToCents(text)).toBeNull());
+    it.each(['', '   ', '0', '0.00', '$0'])('still reads %j as zero', (text) =>
+      expect(parseDollarsToCents(text)).toBe(0));
     it('accepts legitimate decimal with currency formatting', () =>
       expect(parseDollarsToCents('$1,234.56')).toBe(123456));
   });
@@ -116,8 +117,8 @@ describe('parseDollarsToCents (positive-only default)', () => {
       expect(parseDollarsToCents('$-50')).toBe(5000));
     it('strips minus before currency ("-$50.00")', () =>
       expect(parseDollarsToCents('-$50.00')).toBe(5000));
-    it('treats lone "-" as zero (no digits)', () =>
-      expect(parseDollarsToCents('-')).toBe(0));
+    it('refuses a lone "-" (no digits)', () =>
+      expect(parseDollarsToCents('-')).toBeNull());
   });
 });
 
@@ -134,14 +135,14 @@ describe('parseDollarsToCentsSigned (negative-capable variant)', () => {
     expect(parseDollarsToCentsSigned('$-50')).toBe(-5000));
   it('preserves leading minus before currency ("-$50.00")', () =>
     expect(parseDollarsToCentsSigned('-$50.00')).toBe(-5000));
-  it('treats lone "-" as zero (no digits)', () =>
-    expect(parseDollarsToCentsSigned('-')).toBe(0));
-  it('treats lone "-." as zero', () =>
-    expect(parseDollarsToCentsSigned('-.')).toBe(0));
+  it('refuses a lone "-" (no digits)', () =>
+    expect(parseDollarsToCentsSigned('-')).toBeNull());
+  it('refuses a lone "-."', () =>
+    expect(parseDollarsToCentsSigned('-.')).toBeNull());
   it('rejects scientific notation', () =>
-    expect(parseDollarsToCentsSigned('1e5')).toBe(0));
+    expect(parseDollarsToCentsSigned('1e5')).toBeNull());
   it('rejects multi-dot input', () =>
-    expect(parseDollarsToCentsSigned('1.2.3')).toBe(0));
+    expect(parseDollarsToCentsSigned('1.2.3')).toBeNull());
   it('refuses more than two fractional digits on a negative "-1.999" (null, not -199)', () =>
     expect(parseDollarsToCentsSigned('-1.999')).toBeNull());
   it('refuses more than two fractional digits on a positive "1.999"', () =>
@@ -154,13 +155,13 @@ describe('parseDollarsToCentsSigned (negative-capable variant)', () => {
   // large negative (-123400), corrupting signed vendor-bill/discount adjustments.
   describe('rejects non-leading dash (malformed signed input)', () => {
     it('rejects an embedded dash "12-34" (was -123400)', () =>
-      expect(parseDollarsToCentsSigned('12-34')).toBe(0));
+      expect(parseDollarsToCentsSigned('12-34')).toBeNull());
     it('rejects a trailing dash "50-"', () =>
-      expect(parseDollarsToCentsSigned('50-')).toBe(0));
+      expect(parseDollarsToCentsSigned('50-')).toBeNull());
     it('rejects a double leading dash "--50"', () =>
-      expect(parseDollarsToCentsSigned('--50')).toBe(0));
+      expect(parseDollarsToCentsSigned('--50')).toBeNull());
     it('rejects an embedded dash with cents "5-0.50"', () =>
-      expect(parseDollarsToCentsSigned('5-0.50')).toBe(0));
+      expect(parseDollarsToCentsSigned('5-0.50')).toBeNull());
     it('still accepts a valid leading-minus value "-1234.56"', () =>
       expect(parseDollarsToCentsSigned('-1234.56')).toBe(-123456));
   });

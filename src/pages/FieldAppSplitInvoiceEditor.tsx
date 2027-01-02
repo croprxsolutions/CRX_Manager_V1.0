@@ -177,7 +177,7 @@ function dollarsToCents(raw: string): number | null {
   // value into the save RPC. parseDollarsToCents is positive-only and returns cents.
   if (raw == null || raw.trim() === '') return null;
   const cents = parseDollarsToCents(raw);
-  // More than two decimals is refused by the parser (null). Surface it the same
+  // More than two decimals, or text that is no amount, is refused by the parser (null). Surface it the same
   // way as "not entered": validateForSave() then names the line and blocks the
   // save, instead of a truncated price reaching the RPC.
   if (cents === null) return null;
@@ -188,11 +188,11 @@ function dollarsToCents(raw: string): number | null {
   return /^\s*-/.test(raw) ? -cents : cents;
 }
 
-/** True when the operator TYPED an amount the parser refuses (more than two decimals).
+/** True when the operator TYPED an amount the parser refuses for more than two decimals.
  *  dollarsToCents() returns null for both "not entered" and "refused"; validateForSave()
  *  checks this first so the operator is told the real cause (CodeRabbit on PR #588). */
 function hasExcessPrecision(raw: string): boolean {
-  return raw != null && raw.trim() !== '' && parseDollarsToCents(raw) === null;
+  return raw != null && /\.\d{3,}\s*$/.test(raw) && parseDollarsToCents(raw) === null;
 }
 
 /** What a refused save says it leaves off the job (SPLIT_LEFT_OFF): in words, and the keys that say yes to it. Null for any other error. */
@@ -646,8 +646,8 @@ function FieldAppSplitInvoiceEditor() {
         if (l.overridePrice) {
           if (hasExcessPrecision(l.unitPriceDollars)) return `A chemical line's override unit price: ${MONEY_PRECISION_MESSAGE}`;
           const c = dollarsToCents(l.unitPriceDollars);
-          // Reject <= 0 (not just < 0): a malformed entry like "1e5" parses to 0 and must NOT
-          // be accepted as a $0 override (would give product away) — Codex r2 #D.
+          // Reject <= 0 (not just < 0): a $0 override would give product away (Codex r2 #D).
+          // Text that is not an amount ("1e5") reads as null.
           if (c == null || (c <= 0 && !customersOwn)) return 'A chemical line has Override price on but no valid positive unit price.';
         }
       } else if (l.line_kind === 'service') {
@@ -670,8 +670,8 @@ function FieldAppSplitInvoiceEditor() {
         const sum = shareSumPct(l);
         if (Math.abs(sum - 100) > 0.01) return `A customized line's percentages sum to ${sum.toFixed(2)}% — they must total 100%.`;
         // Codex r4 P1: a per-PERSON price override must be a valid positive amount. dollarsToCents
-        // returns 0 for sci-notation ("1e5") and null for blank — both would otherwise post a $0
-        // override and give product away. The round-2 #D fix only covered the LINE-level override;
+        // returns null for a blank or for text that is not an amount ("1e5"); either would otherwise
+        // post a $0 override and give product away. The round-2 #D fix only covered the LINE-level override;
         // this covers the per-share path.
         // Codex round-6 P2: a per-share price override only affects per-unit lines (chemical/service);
         // the calculator ignores override_unit_price_cents for flat-fee lines (allocated from

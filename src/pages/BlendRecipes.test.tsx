@@ -147,6 +147,39 @@ describe('BlendRecipes unit picker', () => {
     })));
   });
 
+  describe('the price box', () => {
+    async function saveWithPrice(price: string) {
+      mockRpc.mockResolvedValue({ data: { recipe_id: 'r-1', created: true }, error: null });
+      render(<BlendRecipes />);
+      await openNewRecipeWithOneItem();
+      fireEvent.change(screen.getByPlaceholderText(/Corn Pre-Emerge Standard/), { target: { value: 'New Blend' } });
+      fireEvent.change(screen.getByRole('combobox', { name: 'Product 1' }), { target: { value: LIQUID_PRODUCT.id } });
+      fireEvent.change(await screen.findByLabelText(/^Unit for Liquid Product$/), { target: { value: 'Gal' } });
+      fireEvent.change(screen.getByPlaceholderText('$/unit'), { target: { value: price } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create Recipe' }));
+    }
+
+    it.each(['12.3.4', '1e5', 'abc', '12-', '-5', '12,50'])('refuses %j by name and saves nothing, instead of guessing or saving zero', async (price) => {
+      await saveWithPrice(price);
+      expect(mockToast).toHaveBeenCalledWith('error', 'Liquid Product price: Enter a positive amount, such as $125.00.');
+      expect(mockRpc).not.toHaveBeenCalled();
+      expect(screen.getByPlaceholderText('$/unit')).toHaveValue(price);
+    });
+
+    it('still refuses a fraction of a cent with its own message', async () => {
+      await saveWithPrice('12.345');
+      expect(mockToast).toHaveBeenCalledWith('error', 'Liquid Product price: Enter an amount with no more than two decimal places.');
+      expect(mockRpc).not.toHaveBeenCalled();
+    });
+
+    it.each([['', 0], ['0', 0], ['12.50', 1250], ['$1,234.56', 123456]])('saves %j as %d cents', async (price, cents) => {
+      await saveWithPrice(price as string);
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('save_blend_recipe', expect.objectContaining({
+        p_items: [expect.objectContaining({ price_per_unit_cents: cents })],
+      })));
+    });
+  });
+
   it('seeds a new item with NO unit, so no default can slip past the save guard', async () => {
     render(<BlendRecipes />);
     await openNewRecipeWithOneItem();

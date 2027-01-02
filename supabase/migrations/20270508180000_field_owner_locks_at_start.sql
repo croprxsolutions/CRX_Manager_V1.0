@@ -108,6 +108,17 @@ CREATE INDEX job_field_owners_owner_idx ON public.job_field_owners (owner_id);
 ALTER TABLE public.job_field_owners ENABLE ROW LEVEL SECURITY;
 CREATE POLICY job_field_owners_deny_api ON public.job_field_owners FOR ALL TO PUBLIC USING (false) WITH CHECK (false);
 REVOKE ALL ON TABLE public.job_field_owners FROM PUBLIC, anon, authenticated, service_role;
+-- Default privileges also give new tables to other roles (a reporting login on production): take those back too.
+DO $strip_grants$
+DECLARE v_role regrole;
+BEGIN
+  FOR v_role IN SELECT DISTINCT a.grantee::regrole FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+     WHERE c.oid = 'public.job_field_owners'::regclass AND a.grantee <> c.relowner AND a.grantee <> 0
+  LOOP
+    EXECUTE format('REVOKE ALL ON TABLE public.job_field_owners FROM %s', v_role);
+  END LOOP;
+END
+$strip_grants$;
 COMMENT ON TABLE public.job_field_owners IS
   'Private. Each field''s owner when its job started, or when the field joined the started job. Written once, never changed.';
 
@@ -924,8 +935,8 @@ BEGIN
     RAISE EXCEPTION 'OWNER_LOCK_POSTFLIGHT: a trigger is missing or off';
   END IF;
   IF NOT (SELECT c.relrowsecurity FROM pg_class c WHERE c.oid = 'public.job_field_owners'::regclass) OR EXISTS (
-       SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a LEFT JOIN pg_roles r ON r.oid = a.grantee
-        WHERE c.oid = 'public.job_field_owners'::regclass AND (a.grantee = 0 OR r.rolname IN ('anon', 'authenticated', 'service_role'))) THEN
+       SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(c.relacl) a
+        WHERE c.oid = 'public.job_field_owners'::regclass AND a.grantee <> c.relowner) THEN
     RAISE EXCEPTION 'OWNER_LOCK_POSTFLIGHT: the table is open';
   END IF;
 END

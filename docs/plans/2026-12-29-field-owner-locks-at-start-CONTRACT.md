@@ -172,3 +172,9 @@ Both read `5f82114a03`. Claude Opus (security and correctness): 0 BLOCKER, 0 HIG
 - **MED, put off:** a crew's WPS notice for a farm that pays only for the application. Field Setup does not let anybody save two different splits.
 - **MED, put off:** an unsaved program pick at Start, see round 5. Nothing saved changes.
 - **LOW and the 3 older:** see round 3 and round 6. Who may send a notice on another rep's job is Mason's rule: warn, never block.
+
+**Security review (Claude Opus), read at `a8b927fb1c`, on `Dev` with each farm's own price and spray rate: 0 BLOCKER, 0 HIGH, 0 MED, 6 LOW.**
+
+- **LOW, fixed:** the new private table could keep the read right that new tables give a reporting login by default. Every row was closed to it already. The migration now takes that right back and refuses to finish if any login but the owner has one. Proof case A2.
+- **LOW, as settled:** an owner set wrong at the moment of the start stays locked; the office then puts a split on the job or in Field Setup. A farm that a start replaced is not kept. The crew can see who a started job bills.
+- **LOW, put off:** the earlier owner's proof shows the field's boundary and harvest date of now; a field on a pass that was removed before the start gets a lock, which matters only when it is put back after a sale.

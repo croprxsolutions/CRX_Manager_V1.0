@@ -269,11 +269,13 @@ async function cases(x) {
   same('A1', 'Refused over any changed function it needs, a wrong result, an open table, a trigger that is off, or statement by statement; nothing changes',
     `${pins.map(() => 'true').join(' ')} | a function has the wrong body, mode, owner, settings or grants | the table is open | a trigger is missing or off | true | same same`,
     `${drift.join(' ')} | ${wrongAfter.split(':')[0]} | ${opened} | ${off} | ${/ERROR/.test(runSql(MINE_SQL).stderr)} | ${state() === stateBefore ? 'same' : 'CHANGED'} ${data() === dataBefore ? 'same' : 'ROWS CHANGED'}`);
-  // As if new functions went to a reporting login by default: the migration takes that grant back, and the state below has no trace of it.
-  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO metabase_ro;');
+  // As if new functions and tables went to a reporting login by default: the migration takes both grants back, and the state below has no trace of it.
+  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO metabase_ro; ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT SELECT ON TABLES TO metabase_ro;');
+  const leftOpen = applyText(MINE_SQL.replace(/DO \$strip_grants\$[\s\S]*?\n\$strip_grants\$;\n/, () => ''));
   const applied = applyText(MINE_SQL); const again = applyText(MINE_SQL);
-  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM metabase_ro;');
-  same('A2', 'Applies once, as one message, also where new functions go to a reporting login by default, and changes no row of any other table', 'applied | this migration was already applied | same', `${applied} | ${again} | ${data() === dataBefore ? 'same' : 'ROWS CHANGED'}`);
+  psql('ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM metabase_ro; ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE SELECT ON TABLES FROM metabase_ro;');
+  const reads = val("SELECT has_table_privilege('metabase_ro','public.job_field_owners','SELECT');");
+  same('A2', 'Applies once, as one message, also where new functions and tables go to a reporting login by default: that login cannot read the table, and the apply refuses if it still could. No row of any other table changes', 'the table is open | f | applied | this migration was already applied | same', `${leftOpen} | ${reads} | ${applied} | ${again} | ${data() === dataBefore ? 'same' : 'ROWS CHANGED'}`);
   const answersAfter = answers(); const OLD = { [oldTank.job]: 'started', [oldTankSaved.job]: 'started too', [oldTankOpen.job]: 'started, kept open', [oldClosed.job]: 'closed', [oldSplit.job]: 'closed, split added later',
     [oldHand.job]: 'planned, East picked', [oldSold.job]: 'planned, sold since',
     [oldTankPlan.job]: 'planned tank, East picked', ...Object.fromEntries(dayZero.map((id) => [id, 'quote job done'])),

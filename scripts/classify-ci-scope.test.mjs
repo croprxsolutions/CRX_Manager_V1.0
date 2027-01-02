@@ -12,7 +12,9 @@ import {
   classifyCiScope,
   classifyPathList,
   classifyPullRequestEvent,
+  draftProofArtifactName,
   fullProofArtifactName,
+  parseProofWaitMs,
   isDraftPullRequest,
   isFastDocumentationPath,
   parseChangedEntries,
@@ -315,8 +317,8 @@ equal(
         return response(artifactListing(321));
       },
     }),
-    false,
-    'a newer successful cheap run without an artifact blocks an older full proof',
+    true,
+    'a newer green edit run without its own proof does not hide the older full proof',
   );
 }
 equal(
@@ -359,6 +361,88 @@ await assert.rejects(
 );
 assertions += 1;
 
+// Reuse on real event orders. `polls` is what the run listing says at each successive lookup.
+{
+  const draftName = draftProofArtifactName(proofBase, proofHead);
+  equal(draftName, `crx-draft-ci-proof-${proofBase}-${proofHead}`, 'draft proof has its own name');
+  const prove = async ({ polls, proofs = { [proofName]: 100 }, jobs = {}, ...options }) => {
+    let clock = 0;
+    let poll = 0;
+    const seen = { sleeps: 0, tokens: new Set() };
+    const verdict = await verifyPriorFullCiProof({
+      repository: 'masonwells1/CRX_Manager_V1.0',
+      baseSha: proofBase,
+      headSha: proofHead,
+      currentRunId: '500',
+      now: () => clock,
+      sleep: async ms => { clock += ms; seen.sleeps += 1; },
+      fetchImpl: async (url, { headers }) => {
+        seen.tokens.add(headers.Authorization);
+        if (url.includes('/actions/workflows/')) {
+          const listed = polls[Math.min(poll, polls.length - 1)];
+          poll += 1;
+          if (listed instanceof Error) throw listed;
+          return response(workflowRunListing(listed));
+        }
+        const jobsOf = url.match(/\/actions\/runs\/(\d+)\/jobs/);
+        if (jobsOf) return response({ total_count: jobs[jobsOf[1]] });
+        const name = decodeURIComponent(new URL(url).searchParams.get('name'));
+        const artifacts = name in proofs
+          ? [{ name, expired: false, workflow_run: { id: proofs[name], head_sha: proofHead } }]
+          : [];
+        return response({ total_count: artifacts.length, artifacts });
+      },
+      ...options,
+    });
+    return { verdict, ...seen };
+  };
+  const running = id => workflowRun(id, { status: 'in_progress', conclusion: null });
+  const cancelled = id => workflowRun(id, { conclusion: 'cancelled' });
+  const wait = { waitMs: 1200000 };
+
+  equal((await prove({ polls: [[running(600), running(500), workflowRun(100)]] })).verdict, true, 'a newer edit queued behind this one does not block reuse');
+  equal((await prove({ polls: [[workflowRun(600), running(500)]], proofs: { [proofName]: 600 } })).verdict, false, 'a later run cannot vouch for an earlier one');
+
+  const waited = await prove({ polls: [[running(100)], [running(100)], [workflowRun(100)]], ...wait, token: 'abc' });
+  equal([waited.verdict, waited.sleeps].join(), 'true,2', 'an edit waits for the run in progress and reuses its pass');
+  equal([...waited.tokens].join(), 'Bearer abc', 'every lookup carries the read-only token');
+  equal((await prove({ polls: [[running(100)], [workflowRun(100, { conclusion: 'failure' })]], ...wait })).verdict, false, 'an edit never reuses a run that ends in failure');
+  const hopeless = await prove({ polls: [[running(200), workflowRun(100, { conclusion: 'failure' })]], ...wait });
+  equal([hopeless.verdict, hopeless.sleeps].join(), 'false,0', 'an older failure ends the wait at once');
+  equal([...(await prove({ polls: [[workflowRun(100)]] })).tokens].join(), '', 'no token, no authorization header');
+  const noWait = await prove({ polls: [[running(100)], [workflowRun(100)]] });
+  equal([noWait.verdict, noWait.sleeps].join(), 'false,0', 'without a wait setting an unfinished run means full CI at once');
+  const tooLong = await prove({ polls: [[running(100)]], ...wait });
+  equal([tooLong.verdict, tooLong.sleeps].join(), 'false,40', 'the wait ends after its limit and falls back to full CI');
+
+  equal((await prove({ polls: [[cancelled(200), workflowRun(100)]], jobs: { 200: 0 } })).verdict, true, 'an edit run replaced before it started is ignored');
+  equal((await prove({ polls: [[cancelled(200), workflowRun(100)]], jobs: { 200: 13 } })).verdict, false, 'a run cancelled partway blocks reuse');
+  equal((await prove({ polls: [[cancelled(200), workflowRun(100)]] })).verdict, false, 'an unknown job count blocks reuse');
+  equal((await prove({ polls: [[cancelled(200)]], jobs: { 200: 0 } })).verdict, false, 'a replaced edit run alone proves nothing');
+  equal((await prove({ polls: [[workflowRun(300), workflowRun(200, { conclusion: 'failure' }), workflowRun(100)]] })).verdict, false, 'an older failure still blocks an even older pass');
+  for (const conclusion of ['timed_out', 'skipped', 'neutral', 'action_required', 'stale', null]) {
+    equal((await prove({ polls: [[workflowRun(200, { conclusion }), workflowRun(100)]] })).verdict, false, `a run that ended ${conclusion} blocks reuse`);
+  }
+  equal((await prove({ polls: [[workflowRun(100, { head_sha: 'c'.repeat(40) })]] })).verdict, false, 'a run on another commit is ignored');
+  equal((await prove({ polls: [[workflowRun(100)]], baseSha: 'd'.repeat(40) })).verdict, false, 'a pass against another base is not reused');
+  equal((await prove({ polls: [[workflowRun(100, { pull_requests: [] })]] })).verdict, true, 'the proof name binds the base when GitHub lists no pull request');
+
+  const draftProofs = { [draftName]: 100 };
+  equal((await prove({ polls: [[workflowRun(100)]], proofs: draftProofs, draft: true })).verdict, true, 'an edit to a draft reuses the draft pass');
+  equal((await prove({ polls: [[workflowRun(100)]], proofs: draftProofs, draft: false })).verdict, false, 'an edit to a ready PR never reuses a draft pass');
+  equal((await prove({ polls: [[workflowRun(100)]], proofs: draftProofs })).verdict, false, 'draft reuse is off unless asked for');
+
+  const blip = new Error('network blip');
+  equal((await prove({ polls: [[running(100)], blip, blip, [workflowRun(100)]], ...wait })).verdict, true, 'two failed lookups while waiting are retried');
+  await assert.rejects(prove({ polls: [[running(100)], blip, blip, blip], ...wait }), /network blip/);
+  await assert.rejects(prove({ polls: [blip] }), /network blip/);
+  await assert.rejects(prove({ polls: [[]], waitMs: 1500001 }), /invalid proof wait/);
+  assertions += 3;
+
+  equal([undefined, '', '0', '1200'].map(parseProofWaitMs).join(), '0,0,0,1200000', 'wait setting is seconds and optional');
+  for (const value of ['-1', '1501', '12s', '1e3', ' 5']) throws(() => parseProofWaitMs(value), `wait setting ${value} is refused`);
+}
+
 equal(isDraftPullRequest('pull_request', { action: 'synchronize', pull_request: { draft: true } }), true, 'explicit draft PR is a draft');
 equal(isDraftPullRequest('pull_request', { action: 'ready_for_review', pull_request: { draft: false } }), false, 'a PR marked ready is not a draft');
 equal(isDraftPullRequest('pull_request', { action: 'synchronize', pull_request: {} }), false, 'missing draft flag runs Windows');
@@ -374,7 +458,7 @@ const workflow = readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.y
 for (const requiredFragment of [
   'types: [opened, reopened, synchronize, ready_for_review, edited]',
   'name: Classify CI scope',
-  'timeout-minutes: 5',
+  'GITHUB_TOKEN: ${{ github.token }}',
   '--event-path "$GITHUB_EVENT_PATH"',
   'name: Publish exact full-CI proof',
   'crx-full-ci-proof-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}',
@@ -449,6 +533,19 @@ equal(
     3,
     'full-CI proof is written and published only after the Windows parts ran',
   );
+  equal(
+    gate.split("if: ${{ needs.ci-scope.outputs.full_ci == 'true' && needs.ci-scope.outputs.windows_ci == 'false' && github.event_name == 'pull_request' }}").length,
+    3,
+    'draft proof is written and published only by a full run that skipped Windows',
+  );
+  equal(gate.indexOf('Bind all prerequisite results') < gate.indexOf('Write draft CI proof'), true, 'gate binds part results before writing the draft proof');
+  equal(workflow.split('name: crx-draft-ci-proof-${{ github.event.pull_request.base.sha }}-${{ github.event.pull_request.head.sha }}').length, 2, 'only the gate publishes the draft proof, under its own name');
+  // The wait must end well before the job limit, or a slow run turns the required check red.
+  const scopeJob = jobSlice('ci-scope');
+  const waitSeconds = Number(scopeJob.match(/CI_PROOF_WAIT_SECONDS: '(\d+)'/)?.[1]);
+  equal(parseProofWaitMs(String(waitSeconds)), waitSeconds * 1000, 'the workflow wait is a value the classifier accepts');
+  equal(Number(scopeJob.match(/timeout-minutes: (\d+)/)?.[1]) * 60 >= waitSeconds + 300, true, 'the scope job outlasts its wait by five minutes');
+  equal(/\n    permissions:\r?\n      contents: read\r?\n      actions: read\r?\n    outputs:/.test(scopeJob), true, 'the scope job token is read-only');
   // An older trusted-base classifier emits no windows_ci; both fallbacks run Windows.
   equal(workflow.split("echo 'windows_ci=true'").length, 3, 'bootstrap and pre-seeded routes run Windows');
   equal(jobSlice('lint-typecheck-build').includes("if: ${{ needs.phase3-private-artifact-containment.result == 'success' && needs.ci-scope.result == 'success' }}"), true, 'lint/build part runs in both lanes');
@@ -723,6 +820,38 @@ try {
       fetchImpl: async () => { throw new Error('simulated API timeout'); },
     });
     equal(result.fullCi, true, 'CLI wiring fails closed when proof lookup times out');
+    // The environment settings reach the lookup, and a bad wait value means full CI.
+    for (const [waitSeconds, expectedFull] of [['1200', false], ['', true], ['soon', true]]) {
+      let lookups = 0;
+      let clock = 0;
+      const waited = await runClassifier({
+        repoRoot: root,
+        eventName: 'pull_request',
+        baseSha: base,
+        headSha: head,
+        githubOutput: outputPath,
+        eventPath,
+        repository: 'masonwells1/CRX_Manager_V1.0',
+        currentRunId: '999',
+      }, {
+        env: { CI_PROOF_WAIT_SECONDS: waitSeconds, GITHUB_TOKEN: 'abc' },
+        now: () => clock,
+        sleep: async ms => { clock += ms; },
+        fetchImpl: async (url, { headers }) => {
+          equal(headers.Authorization, 'Bearer abc', 'CLI wiring passes the token');
+          if (url.includes('/actions/workflows/')) {
+            lookups += 1;
+            return response(workflowRunListing([workflowRun(777, {
+              head_sha: head,
+              ...(lookups === 1 ? { status: 'in_progress', conclusion: null } : {}),
+            })]));
+          }
+          const name = fullProofArtifactName(base, head);
+          return response({ total_count: 1, artifacts: [{ name, expired: false, workflow_run: { id: 777, head_sha: head } }] });
+        },
+      });
+      equal(waited.fullCi, expectedFull, `edit during a running CI with wait "${waitSeconds}"`);
+    }
     equal(readFileSync(outputPath, 'utf8').includes('prior_full_proof=false'), true, 'CLI output records timeout fallback');
   }
 

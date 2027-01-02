@@ -1,5 +1,5 @@
 /**
- * Reports > Financial > P&L: cents everywhere, and what makes up Commissions (docs/plans/2027-01-01-pnl-commission-detail-CONTRACT.md).
+ * Reports > Financial > P&L: cents everywhere, and what makes up Commissions (contract: docs/plans/2027-01-01-pnl-commission-detail-CONTRACT.md, which comes with the database step).
  * Invented sales on the local test copy, made through the app's own database functions. Needs 20270509130000.
  * Every amount is worked out by hand; `base` is what the copy already held, so the walk can run again on the same copy.
  */
@@ -91,6 +91,8 @@ test('the P&L shows cents, and Commissions opens to the entries that make it up'
     await openers(page).nth(1).click();
     await expectTotals(page, plus(18540, -1438));
     await expect(dialog(page).getByText(fixture.repName).first()).toBeVisible();
+    const search = dialog(page).getByPlaceholder('Search rep, order, job or invoice');
+    if (width < 768 && await search.count() > 0) await tall(search, `search at ${width}`);
     if (width <= 1180) await tall(dialog(page).getByRole('link', { name: new RegExp(o1) }).first(), `order link at ${width}`);
     await noSidewaysScroll(page, `detail at ${width}`);
     expect(await dialog(page).locator('[data-modal-body]').evaluate((el) => el.scrollWidth <= el.clientWidth), `detail fits at ${width}`).toBe(true);
@@ -184,6 +186,23 @@ test('an old sale returned now, an empty period, a failed and a late answer', as
   await page.unroute(DETAIL);
   await expect(dialog(page)).toHaveCount(0);
   await expect(page.getByText('$0.00', { exact: true })).toHaveCount(10);
+});
+
+test('figures in the millions fit every width', async ({ page }) => {
+  await page.route('**/rest/v1/rpc/get_bottom_line_pnl', (route) => route.fulfill({ json: [
+    ['Revenue', 1234567.89, 100], ['Cost of Goods Sold', 1000000.01, 81], ['Gross Profit', 234567.88, 19], ['Commissions', 4375.73, 0.4], ['Net Profit', -1230192.16, -99.6],
+  ].map(([line_item, amount, pct_of_revenue]) => ({ line_item, amount, pct_of_revenue })) }));
+  await signIn(page, process.env.LOCAL_TEST_EMAIL!, process.env.LOCAL_TEST_PASSWORD!);
+  await openPnl(page, '2001-01-01', '2001-01-31');
+  for (const width of [1440, 1180, 820, 430, 390, 360]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.getByText('-$1,230,192.16', { exact: true })).toHaveCount(2);
+    await noSidewaysScroll(page, `millions at ${width}`);
+    // nothing inside the P&L scrolls sideways either
+    expect(await page.evaluate(() => Array.from(document.querySelectorAll('main *')).filter((el) => el.textContent?.includes('1,230,192.16')
+      && el.scrollWidth > el.clientWidth + 1 && getComputedStyle(el).display !== 'inline').map((el) => `${el.tagName}.${el.className}`)), `millions fit at ${width}`).toEqual([]);
+    await page.screenshot({ path: test.info().outputPath(`millions-${width}.png`), fullPage: true });
+  }
 });
 
 test('a sales rep sees no P&L and is refused its commission detail', async ({ page }) => {

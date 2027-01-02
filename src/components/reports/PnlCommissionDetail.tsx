@@ -182,7 +182,7 @@ export default function PnlCommissionDetail({ startDate, endDate, shownPnl, onCl
 
   return (
     <Modal open onClose={onClose} size="large" title="Commissions" subtitle={`${day(startDate)} to ${day(endDate)}`}>
-      <div ref={body} tabIndex={-1} className="space-y-5 focus:outline-none" aria-busy={!detail && !failed}>
+      <div ref={body} tabIndex={-1} className="phone-touch space-y-5 focus:outline-none" aria-busy={!detail && !failed}>
         {failed ? <LoadFailedState title="The commission detail could not be loaded" onRetry={retry} /> : !detail ? (
           <div className="space-y-3" aria-hidden="true">
             <div className="h-20 rounded-lg bg-gray-100 motion-safe:animate-pulse" />

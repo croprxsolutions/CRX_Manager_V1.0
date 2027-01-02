@@ -106,6 +106,16 @@ describe('reading the commission detail', () => {
   });
 });
 
+describe('a day in the commission detail', () => {
+  const read = (date: string) => readPnlCommissionDetail(detail({ p_start_date: '2026-12-01', p_end_date: '2028-12-31' },
+    [entry('earned', 'c1', 1900, { date })]), '2026-12-01', '2028-12-31').entries[0].date;
+
+  it('has to exist', () => {
+    for (const day of ['2026-12-31', '2027-01-01', '2028-02-29']) expect(read(day)).toBe(day);
+    for (const day of ['2026-12-32', '2027-02-29', '2027-02-30', '2027-04-31', '2027-13-01', '2027-00-10', '2027-1-1']) expect(() => read(day)).toThrow(/refused/);
+  });
+});
+
 describe('P&L', () => {
   it('shows the cents of every figure, on the cards and in the table, and exports what it always did', async () => {
     await showPnl();
@@ -195,6 +205,10 @@ describe('P&L', () => {
     ['a part of a cent in another P&L line', { pnl: withAmount('Revenue', 1500.255) }],
     ['a P&L commission of the other sign', { pnl: withAmount('Commissions', -171.02) }],
     ['no P&L', { pnl: null }],
+    ['only the commission line of the P&L', { pnl: [pnl(17102)[3]] }],
+    ['a P&L line missing', { pnl: pnl(17102).slice(0, 4) }],
+    ['a P&L line twice', { pnl: [...pnl(17102).slice(0, 4), pnl(17102)[0]] }],
+    ['a P&L line too many', { pnl: [...pnl(17102), { line_item: 'Other', amount: 1, pct_of_revenue: 0 }] }],
     ['an entry twice', { entries: [SALE[0], SALE[1], SALE[1], entry('return', '3', -962)] }],
     ['an entry outside the dates', { entries: [{ ...SALE[0], date: '2027-02-01' }, SALE[1], SALE[2]] }],
     ['a part of a cent', { entries: [{ ...SALE[0], amount_cents: 18540.5 }, SALE[1], SALE[2]] }],
@@ -206,7 +220,8 @@ describe('P&L', () => {
     fireEvent.click(openers()[0]);
     expect(await screen.findByText('The commission detail could not be loaded')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).not.toHaveTextContent('$');
-    expect(screen.getAllByText('$171.02')).toHaveLength(2);
+    // the P&L on the page is left as it was, every line of it
+    for (const text of ['$1,500.25', '$1,000.10', '$500.15', '$171.02', '$329.13']) expect(screen.getAllByText(text)).toHaveLength(2);
   });
 
   it('updates the P&L behind it, and says so, when a return was credited in between', async () => {
@@ -295,6 +310,17 @@ describe('P&L', () => {
     fireEvent.change(screen.getByLabelText('Search rep, order, job or invoice'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
     expect(within(screen.getByRole('dialog')).getAllByRole('row')).toHaveLength(251);
+  });
+
+  it('lists the P&L on a phone, and opens the detail from its Commissions line', async () => {
+    H.phone = true;
+    await showPnl();
+    expect(screen.queryByRole('table')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('listitem').slice(-5).map((li) => li.textContent)).toEqual([
+      'Revenue$1,500.25100.0% of revenue', 'Cost of Goods Sold$1,000.1066.7% of revenue', 'Gross Profit$500.1533.3% of revenue',
+      'CommissionsView details$171.0211.4% of revenue', 'Net Profit$329.1321.9% of revenue']);
+    fireEvent.click(openers()[1]);
+    expect(await within(await screen.findByRole('dialog')).findByText('Net commission')).toBeInTheDocument();
   });
 
   it('lists the entries as cards on a phone', async () => {

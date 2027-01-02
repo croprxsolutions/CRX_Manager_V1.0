@@ -37,13 +37,33 @@ export default function PnlReport({ rows, startDate, endDate, loading, onFreshPn
     {
       key: 'line_item', header: 'Line Item', render: (r) => (r.line_item === COMMISSIONS_LINE ? (
         <button {...openDetail} className={`inline-flex min-h-11 flex-wrap items-center gap-x-3 rounded text-left ${FOCUS} disabled:opacity-50`}>
-          {r.line_item} <span className="text-sm max-sm:[&_svg]:hidden">{viewDetails}</span>
+          {r.line_item} <span className="text-sm">{viewDetails}</span>
         </button>
       ) : <span className={r.line_item === 'Net Profit' || r.line_item === 'Revenue' ? 'font-bold text-nav-dark' : ''}>{r.line_item}</span>),
     },
     { key: 'amount', header: 'Amount', render: (r) => <span className={`font-mono ${r.line_item === 'Net Profit' ? 'text-crx-green font-bold text-lg' : ''}`}>{formatExactUSD(r.amount)}</span> },
     { key: 'pct_of_revenue', header: '% of Revenue', render: (r) => `${r.pct_of_revenue.toFixed(1)}%` },
   ];
+
+  const phoneRow = (r: PnLRow) => {
+    const strong = r.line_item === 'Net Profit' || r.line_item === 'Revenue';
+    const line = (
+      <>
+        <span className="min-w-0">
+          <span className={`block ${strong ? 'font-bold' : ''} text-nav-dark`}>{r.line_item}</span>
+          {r.line_item === COMMISSIONS_LINE && <span className="block text-sm">{viewDetails}</span>}
+        </span>
+        <span className="min-w-0 text-right">
+          <span className={`block break-words font-mono ${r.line_item === 'Net Profit' ? 'text-lg font-bold text-crx-green' : 'text-nav-dark'}`}>{formatExactUSD(r.amount)}</span>
+          <span className="block text-xs text-secondary">{r.pct_of_revenue.toFixed(1)}% of revenue</span>
+        </span>
+      </>
+    );
+    const layout = 'flex w-full items-center justify-between gap-3 px-4 py-3';
+    return r.line_item === COMMISSIONS_LINE
+      ? <button {...openDetail} className={`${layout} rounded text-left ${FOCUS} disabled:opacity-50`}>{line}</button>
+      : <div className={layout}>{line}</div>;
+  };
 
   return (
     <>
@@ -62,7 +82,7 @@ export default function PnlReport({ rows, startDate, endDate, loading, onFreshPn
       )}
       <Card padding={false}>
         <div className="p-5">
-          <DataTable data={rows as unknown as Record<string, unknown>[]} columns={columns as unknown as Column<Record<string, unknown>>[]} emptyTitle="No P&L data" emptyDescription="Select a date range to generate P&L" loading={loading} />
+          <DataTable data={rows as unknown as Record<string, unknown>[]} columns={columns as unknown as Column<Record<string, unknown>>[]} mobileRow={(row) => phoneRow(row as unknown as PnLRow)} emptyTitle="No P&L data" emptyDescription="Select a date range to generate P&L" loading={loading} />
         </div>
       </Card>
       {detailOpen && <PnlCommissionDetail startDate={startDate} endDate={endDate} shownPnl={rows} onClose={() => setDetailOpen(false)} onFreshPnl={onFreshPnl} />}

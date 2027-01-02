@@ -5,7 +5,8 @@ Reports > Financial > P&L now shows every amount to the cent, on the cards and i
 Commissions opens from its card and from its table row. The window lists, for the same dates as the P&L, each
 rep's commission earned on the day it was billed and each return adjustment: taken back when a credit was issued,
 given back when that credit was voided. It shows the three totals (earned, return adjustments, net), and each
-entry's date, rep, order, invoices and amount. Order and invoice numbers open in a new tab, so the report stays put.
+entry's date, rep, order or job and amount, with the invoices of an earned one (a return is recorded by order, so it
+names no invoice). Order and invoice numbers open in a new tab, so the report stays put.
 
 - The net always equals the P&L's Commissions. The window's answer carries the P&L read at the same moment; when
   the figures changed since the page was loaded, the page is brought up to date and the window says so.

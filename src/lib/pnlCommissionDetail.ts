@@ -30,9 +30,17 @@ export interface PnlCommissionDetail {
 }
 
 export const COMMISSIONS_LINE = 'Commissions';
+/** Every line of the P&L, in the order it shows them. */
+const PNL_LINES = ['Revenue', 'Cost of Goods Sold', 'Gross Profit', COMMISSIONS_LINE, 'Net Profit'];
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
+/** A day that exists, written YYYY-MM-DD. */
+const isDay = (v: unknown): v is string => {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const at = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(v);
+};
 const isCents = (v: unknown): v is number => Number.isSafeInteger(v);
 
 function refuse(why: string): never {
@@ -43,7 +51,7 @@ function readEntry(value: unknown, startDate: string, endDate: string): PnlCommi
   if (!isRecord(value)) refuse('an entry is not a record');
   const { kind, id, date, invoices, amount_cents: cents } = value;
   if ((kind !== 'earned' && kind !== 'return') || typeof id !== 'string' || id === '') refuse('an entry has no kind or id');
-  if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date) || date < startDate || date > endDate) refuse('an entry is outside the dates');
+  if (!isDay(date) || date < startDate || date > endDate) refuse('an entry is outside the dates');
   if (!isCents(cents)) refuse('an entry amount is not whole cents');
   if (![value.rep, value.order_id, value.order_number, value.job_id, value.job_number].every(isTextOrNull)) refuse('an entry label is not text');
   if (!Array.isArray(invoices) || !invoices.every((i) => isRecord(i) && typeof i.id === 'string' && isTextOrNull(i.number))) refuse('an entry has no invoice list');
@@ -54,6 +62,8 @@ function readPnl(value: unknown): PnLRow[] {
   if (!Array.isArray(value) || !value.every((r) => isRecord(r) && typeof r.line_item === 'string'
     && Number.isFinite(r.amount) && Number.isFinite(r.pct_of_revenue))) refuse('the P&L rows are missing');
   if (value.some((r: PnLRow) => formatExactUSD(r.amount) === 'Invalid amount')) refuse('a P&L amount is not whole cents');
+  // This replaces the P&L on the page, so a missing, repeated or unknown line may not get through.
+  if (value.length !== PNL_LINES.length || value.some((r: PnLRow, i) => r.line_item !== PNL_LINES[i])) refuse('the P&L lines are not complete');
   return value as PnLRow[];
 }
 
@@ -69,8 +79,8 @@ export function readPnlCommissionDetail(data: unknown, startDate: string, endDat
   const sum = (kind: PnlCommissionEntry['kind']) => entries.reduce((s, e) => (e.kind === kind ? s + e.amount_cents : s), 0);
   if (sum('earned') !== earned || sum('return') !== adjustments || earned + adjustments !== net) refuse('the entries do not add up');
   const pnl = readPnl(data.pnl);
-  const lines = pnl.filter((r) => r.line_item === COMMISSIONS_LINE);
-  if (lines.length !== 1 || formatExactUSD(lines[0].amount) !== formatExactCents(BigInt(net))) refuse('the total is not the P&L line');
+  const line = pnl.find((r) => r.line_item === COMMISSIONS_LINE);
+  if (formatExactUSD(line?.amount) !== formatExactCents(BigInt(net))) refuse('the total is not the P&L line');
   return { earnedCents: earned, adjustmentCents: adjustments, netCents: net, pnl, entries };
 }
 

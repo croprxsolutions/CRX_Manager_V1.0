@@ -139,7 +139,7 @@ try {
   const wasElse = others();
   like('apply, statement by statement: refused', applyText(readText(`supabase/migrations/${STEM}.sql`)), /SPLIT_LIKE_PREFLIGHT: run this file as one transaction/);
   // A changed helper, a second function of the name, and the older fee read.
-  const body = (sig) => scalar(`SELECT pg_get_functiondef('public.${sig}'::regprocedure);`);
+  const body = (sig) => JSON.parse(scalar(`SELECT to_json(pg_get_functiondef('public.${sig}'::regprocedure));`));
   for (const sig of ['save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '_field_work_price_on(uuid,date)', '_field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', 'compute_application_service_fee(uuid,uuid,numeric,integer)']) {
     const was = body(sig), mark = /AS (\$\w*\$)/.exec(was)[0];
     assert.equal(applyText(`${was.replace(mark, () => `${mark}\n-- changed`)};`), 'done');

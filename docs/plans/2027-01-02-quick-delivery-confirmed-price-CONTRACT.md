@@ -53,7 +53,7 @@ Read in code only:
 1. **New `preview_quick_delivery(p_customer_id, p_items, p_skip_invoice)`.** Read-only. Returns the figures above as one JSON object, by the same rules as the save: the same tier choice, `safe_cents_qty`, the stock unit, and the standing discount's own rounding and switch.
    - Its own body names no cost column. A signed-in user calls it with their own rights, and staff logins have no right to the cost columns. Inside the save it runs with the save's rights instead, so the promise "no cost" rests on its body, not on who calls it: the result is the same either way (D11).
    - It checks for the three roles itself.
-   - It is one statement, so the customer, products and switch are read at one moment.
+   - It is marked STABLE, so every read in it sees the same moment: customer, products and switch cannot mix old and new.
    - An inactive product or customer is refused by name.
    - With no invoice, the invoice part is empty and no discount is worked out.
 2. **`create_quick_delivery` gets one optional input, `p_confirmed jsonb DEFAULT NULL`:** the object the preview returned, exactly as shown to the user. For a new save that sends it:

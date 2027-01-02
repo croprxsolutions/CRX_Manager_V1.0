@@ -20347,6 +20347,7 @@ export type Database = {
       }
       create_quick_delivery: {
         Args: {
+          p_confirmed?: Json
           p_customer_id: string
           p_delivery_notes?: string
           p_driver_id?: string
@@ -21526,6 +21527,11 @@ export type Database = {
       get_job_payer_program_links: { Args: { p_job_id: string }; Returns: Json }
       get_program_progress_summary: { Args: never; Returns: Json }
       get_payer_program_completion: { Args: { p_season?: number }; Returns: Json }
+      // Source-verified pending 20270510170000 overlay (also create_quick_delivery p_confirmed); retain until live type regeneration.
+      preview_quick_delivery: {
+        Args: { p_customer_id: string; p_items: Json; p_skip_invoice?: boolean }
+        Returns: Json
+      }
       set_job_payer_program_link: {
         Args: {
           p_job_id: string

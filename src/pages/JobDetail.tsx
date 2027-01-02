@@ -2521,7 +2521,7 @@ export default function JobDetail() {
   // §5 (Codex P2): fetch the label max for THIS job's chemical products by id (no is_active
   // filter) so an inactive product still has its max for the rate-vs-max guardrail. Re-runs
   // when the set of product ids on the lines changes. A failed fetch => empty map (the row
-  // falls back to allProducts, then degrades to "no label max" — never blocks/errors).
+  // falls back to the product's own details, see labelMaxFor).
   const chemProductIdKey = Array.from(new Set(chemRows.map((c) => c.product_id).filter(Boolean))).sort().join(',');
   // Loaded only for the CURRENT id set. A boolean flag stayed true from the empty set
   // for the render in which the job's lines arrived, before this effect could clear it,
@@ -2552,23 +2552,25 @@ export default function JobDetail() {
     return () => { cancelled = true; };
   }, [chemProductIdKey]);
 
-  // §5: resolve a line's label max — the by-id fetch (inactive-safe) wins, then allProducts.
-  const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {
-    const fromJob = jobProductLabels.get(productId);
-    if (fromJob) return fromJob;
-    const lp = allProducts.find((p) => p.id === productId);
-    return { max_label_rate: lp?.max_label_rate ?? null, max_label_rate_unit: lp?.max_label_rate_unit ?? null };
-  }, [jobProductLabels, allProducts]);
-
-  // Resolve a line's product form the same inactive-safe way: the by-id fetch wins, then
-  // allProducts. Every caller that feeds a UNIT CONVERSION must come through here — reading
-  // allProducts directly is what mis-classified discontinued products (Codex P2, 2026-08-23).
   // allProducts holds active products only, so a line's discontinued product is fetched by id and kept here.
   const [discontinuedProducts, setDiscontinuedProducts] = useState<ReadonlyMap<string, Product>>(new Map());
   const keepDiscontinuedProducts = useCallback((found: Product[]) =>
     setDiscontinuedProducts((prev) => new Map([...prev, ...found.map((p) => [p.id, p] as const)])), []);
   const productFor = useCallback((productId: string): Product | undefined =>
     allProducts.find((p) => p.id === productId) ?? discontinuedProducts.get(productId), [allProducts, discontinuedProducts]);
+
+  // §5: resolve a line's label max: the by-id fetch wins, then the product itself. When that fetch failed, a
+  // discontinued product still has its own details here, and nothing is saved until those are read (issue 4784).
+  const labelMaxFor = useCallback((productId: string): { max_label_rate: number | null; max_label_rate_unit: string | null } => {
+    const fromJob = jobProductLabels.get(productId);
+    if (fromJob) return fromJob;
+    const lp = productFor(productId);
+    return { max_label_rate: lp?.max_label_rate ?? null, max_label_rate_unit: lp?.max_label_rate_unit ?? null };
+  }, [jobProductLabels, productFor]);
+
+  // Resolve a line's product form the same inactive-safe way: the by-id fetch wins, then
+  // allProducts. Every caller that feeds a UNIT CONVERSION must come through here — reading
+  // allProducts directly is what mis-classified discontinued products (Codex P2, 2026-08-23).
   const [missingProductAttempt, setMissingProductAttempt] = useState(0);
   const missingProductKey = lookupsLoading || isCrew ? '' : chemProductIdKey.split(',').filter((pid) => pid && !productFor(pid)).join(',');
   useEffect(() => {

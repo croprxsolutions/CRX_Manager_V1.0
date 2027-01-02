@@ -40,8 +40,24 @@ function pin(sql: string, fn: string, { definer = false, volatility = 'v', grant
 
 describe('quick delivery confirmed price migration', () => {
   // Text checks only; scripts/smoke/prove-quick-delivery-confirmed-price-real-schema.mjs runs the cases on the real schema.
-  it('keeps the receipt rules: the public function changes only by the new input', () => {
+  it('keeps the receipt rules: the public function changes only by the new input and how a found receipt is returned', () => {
+    const secondLookup = `    RETURN public.${IMPL}(
+      p_customer_id, p_items, p_driver_id, p_scheduled_date,
+      p_delivery_notes, p_performed_by, p_idempotency_key, p_skip_invoice
+    );
+  END IF;
+`;
+    const receiptRead = `    -- The role again, after the wait on the key. Then the receipt just read is the answer: looking it up a second time
+    -- could miss one that expired and was cleaned up meanwhile, and save a second delivery.
+    IF NOT EXISTS (SELECT 1 FROM public.profiles
+                    WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep', 'office')) THEN
+      RAISE EXCEPTION 'INSUFFICIENT_ROLE: only admins, office staff and sales reps can create quick deliveries';
+    END IF;
+    RETURN v_existing.result;
+  END IF;
+`;
     const undone = definition(migration, WRAPPER)
+      .replace(receiptRead, secondLookup)
       .replace(', p_confirmed jsonb DEFAULT NULL::jsonb)', ')')
       .replace("  v_confirmed jsonb := NULLIF(p_confirmed, 'null'::jsonb);  -- null, in either form, means not sent\n", '')
       .replace('convert_to((jsonb_build_object(', 'convert_to(jsonb_build_object(')
@@ -49,8 +65,8 @@ describe('quick delivery confirmed price migration', () => {
       .replaceAll('p_skip_invoice, v_confirmed\n', 'p_skip_invoice\n')
       .replaceAll(STEP, IMPL);
     expect(undone).toBe(definition(prior, WRAPPER));
-    // A found receipt still goes straight to the private step; only new saves go through the checks.
-    expect(definition(migration, WRAPPER).split(`public.${IMPL}(`)).toHaveLength(2);
+    // A found receipt never reaches the step that writes, so it can never save a second delivery.
+    expect(definition(migration, WRAPPER)).not.toContain(IMPL);
     expect(definition(migration, WRAPPER).split(`public.${STEP}(`)).toHaveLength(3);
   });
 
@@ -96,7 +112,7 @@ describe('quick delivery confirmed price migration', () => {
     const after = migration.slice(migration.indexOf('DO $postflight$'));
     for (const md5 of [wrapper, preview, saved, recovered]) expect(before).toContain(`'${md5}'`);
     for (const md5 of [wrapper, preview, saved, step]) expect(after).toContain(`'${md5}'`);
-    for (const md5 of [wrapper, step, recovered]) expect(recovery).toContain(`'${md5}'`);
+    for (const md5 of [wrapper, preview, saved, step, recovered]) expect(recovery).toContain(`'${md5}'`);
     expect(before).not.toContain(step);
   });
 

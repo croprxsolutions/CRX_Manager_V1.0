@@ -16,8 +16,11 @@
 --   _create_quick_delivery_confirmed (new, private): those checks around the unchanged private step.
 --   _quick_delivery_saved_figures (new, private): the same object built from the rows just saved.
 --
--- NOT CHANGED: who may create, how a price, tier, discount, tax, stock, credit, commission or invoice is worked out, the
---   receipt rules, and the fingerprint of a request that sends no confirmation (old receipts still match).
+--   A matching retry now returns the receipt create_quick_delivery already read, with the same answer and role check. The
+--     private step looked it up a second time, and could save a second delivery if the receipt was cleaned up in between.
+--
+-- NOT CHANGED: who may create, how a price, tier, discount, tax, stock, credit, commission or invoice is worked out, which
+--   receipt answers which request, and the fingerprint of a request that sends no confirmation (old receipts still match).
 --   _create_quick_delivery_intent_impl_20260802 stays byte for byte. No table, column, policy, trigger or row changes.
 --
 -- The new input changes the signature, so the old version is dropped and the new one created in this transaction: two
@@ -32,9 +35,17 @@
 --
 -- PINS: functions created or replaced here: the 20270430160000 expression (body without CR, security mode, strict,
 --   volatility, leakproof, owner, settings, arguments with defaults, EXECUTE grants). Functions it only relies on: the body.
+--   NOT PINNED, on purpose: the shared rules that act while any sale is written, _enforce_line_stock_unit (unit),
+--   _order_line_price_tier_20261026 and _stamp_price_tier_at_sale_20261026 (price level), _billing_m4_guard_20270117
+--   (discount switch) and _round_money_to_whole_cents (line totals). Other changes replace them for other reasons, so a pin
+--   would stop this apply when nothing here is wrong, and could not see a change made after it. If one of them comes to
+--   differ from the preview, the saved rows differ from the confirmation and the save is refused: no wrong amount is kept.
+--   The signed-in create with p_confirmed, required after the apply and before the screen, shows that at once.
 -- APPLY: as ONE transaction (the migration runner, or psql -1 with ON_ERROR_STOP).
 -- RECOVERY: scripts/smoke/quick-delivery-confirmed-price-recovery.sql (one transaction) takes out every check except the
 --   line prices, keeps both screens working and touches no row. This file can be applied again on top of it.
+--   It does not touch preview_quick_delivery, which the new screen needs before every save: a preview that fails or
+--   shows wrong figures needs a new migration of its own.
 -- ============================================================================
 
 SET LOCAL lock_timeout = '5s';
@@ -83,10 +94,10 @@ BEGIN
     FROM (VALUES
       ('both', 'public._create_quick_delivery_intent_impl_20260802(uuid,jsonb,uuid,date,text,uuid,text,boolean)', '4cd865a6a3b49cff3518b58666932066'),
       ('first', 'public.create_quick_delivery(uuid,jsonb,uuid,date,text,uuid,text,boolean)', '8b65b4cd8053cc0a6fae6086d05d6ae2'),
-      ('after recovery', 'public.create_quick_delivery(uuid,jsonb,uuid,date,text,uuid,text,boolean,jsonb)', 'bf96422afb266dffa6b248dd1909fccf'),
+      ('after recovery', 'public.create_quick_delivery(uuid,jsonb,uuid,date,text,uuid,text,boolean,jsonb)', '21bcb2e95303eb59cf213c9d1eca4158'),
       ('after recovery', 'public.preview_quick_delivery(uuid,jsonb,boolean)', '2bc60aa5122ac71fc4fb6b6682f3a0a7'),
-      ('after recovery', 'public._create_quick_delivery_confirmed(uuid,jsonb,uuid,date,text,uuid,text,boolean,jsonb)', 'f2fbe53fa921787a4be4dbbe8c977ac0'),
-      ('after recovery', 'public._quick_delivery_saved_figures(uuid,uuid,uuid)', '4f79ea0f05cc8410d6c8186e088418ef')) AS s(state, sig, md5)
+      ('after recovery', 'public._create_quick_delivery_confirmed(uuid,jsonb,uuid,date,text,uuid,text,boolean,jsonb)', 'e0f12f24c4d3fbdc7a78dd92b9634864'),
+      ('after recovery', 'public._quick_delivery_saved_figures(uuid,uuid,uuid)', 'b5d3fdc3c81a1b7397312c2be9d3abf8')) AS s(state, sig, md5)
    WHERE s.state IN ('both', v_state)
      AND (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text || '|' || p.proleakproof::text || '|' || p.proowner::regrole::text || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM unnest(p.proconfig) AS u(c)), '<none>') || '|' || pg_get_function_arguments(p.oid) || '|' || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((SELECT string_agg(g, chr(31) ORDER BY g) FROM (SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text AS g FROM aclexplode(p.proacl) a) x), '<empty>') END) FROM pg_proc p WHERE p.oid = to_regprocedure(s.sig)) IS DISTINCT FROM s.md5;
   IF v_bad IS NOT NULL THEN
@@ -177,13 +188,21 @@ CREATE OR REPLACE FUNCTION public._quick_delivery_saved_figures(p_order_id uuid,
  SET search_path TO 'public', 'pg_temp'
 AS $function$
   -- The preview's object, read from the saved rows. A line whose delivery line or invoice line is missing, doubled or
-  -- different from the order line comes out as null, which never equals a confirmation.
+  -- different from the order line comes out as null, which never equals a confirmation. So do all the lines when the
+  -- delivery or the invoice has a line that belongs to no line of this order (the two worked-out lines aside), even at $0.
   SELECT jsonb_build_object(
     'lines', (
-      SELECT jsonb_agg(CASE WHEN dl.same AND (p_invoice_id IS NULL OR il.same) THEN
+      SELECT CASE WHEN NOT EXISTS (
+               SELECT 1 FROM public.delivery_items di WHERE di.delivery_id = p_delivery_id
+                  AND NOT EXISTS (SELECT 1 FROM public.order_items o WHERE o.id = di.order_item_id AND o.order_id = p_order_id)
+             ) AND NOT EXISTS (
+               SELECT 1 FROM public.invoice_items ii WHERE ii.invoice_id = p_invoice_id
+                  AND (ii.charge_type IN ('standing_discount', 'sales_tax')) IS NOT TRUE
+                  AND NOT EXISTS (SELECT 1 FROM public.order_items o WHERE o.id = ii.order_item_id AND o.order_id = p_order_id)
+             ) THEN jsonb_agg(CASE WHEN dl.same AND (p_invoice_id IS NULL OR il.same) THEN
                jsonb_build_object('product_id', oi.product_id, 'quantity', oi.total_units_needed, 'unit', oi.unit_size,
                  'price_tier', oi.price_tier_at_sale, 'unit_price_cents', oi.price_per_unit * 100, 'amount_cents', oi.total_price * 100)
-               END ORDER BY oi.sort_order, oi.id)
+               END ORDER BY oi.sort_order, oi.id) END
         FROM public.order_items oi
         CROSS JOIN LATERAL (
           SELECT count(*) = 1 AND bool_and(di.product_id IS NOT DISTINCT FROM oi.product_id AND di.quantity IS NOT DISTINCT FROM oi.total_units_needed) AS same
@@ -388,10 +407,13 @@ BEGIN
                 'result', v_existing.result
               )::text;
     END IF;
-    RETURN public._create_quick_delivery_intent_impl_20260802(
-      p_customer_id, p_items, p_driver_id, p_scheduled_date,
-      p_delivery_notes, p_performed_by, p_idempotency_key, p_skip_invoice
-    );
+    -- The role again, after the wait on the key. Then the receipt just read is the answer: looking it up a second time
+    -- could miss one that expired and was cleaned up meanwhile, and save a second delivery.
+    IF NOT EXISTS (SELECT 1 FROM public.profiles
+                    WHERE id = v_actor AND is_active = true AND role IN ('admin', 'sales_rep', 'office')) THEN
+      RAISE EXCEPTION 'INSUFFICIENT_ROLE: only admins, office staff and sales reps can create quick deliveries';
+    END IF;
+    RETURN v_existing.result;
   END IF;
 
   v_result := public._create_quick_delivery_confirmed(
@@ -432,10 +454,10 @@ DECLARE
 BEGIN
   SELECT string_agg(s.sig, ', ') INTO v_bad
     FROM (VALUES
-      ('public.create_quick_delivery(uuid,jsonb,uuid,date,text,uuid,text,boolean,jsonb)', 'bf96422afb266dffa6b248dd1909fccf'),
+      ('public.create_quick_delivery(uuid,jsonb,uuid,date,text,uuid,text,boolean,jsonb)', '21bcb2e95303eb59cf213c9d1eca4158'),
       ('public.preview_quick_delivery(uuid,jsonb,boolean)', '2bc60aa5122ac71fc4fb6b6682f3a0a7'),
       ('public._create_quick_delivery_confirmed(uuid,jsonb,uuid,date,text,uuid,text,boolean,jsonb)', 'a65617920ecdebf5d9b3ade1c46e852b'),
-      ('public._quick_delivery_saved_figures(uuid,uuid,uuid)', '4f79ea0f05cc8410d6c8186e088418ef'),
+      ('public._quick_delivery_saved_figures(uuid,uuid,uuid)', 'b5d3fdc3c81a1b7397312c2be9d3abf8'),
       ('public._create_quick_delivery_intent_impl_20260802(uuid,jsonb,uuid,date,text,uuid,text,boolean)', '4cd865a6a3b49cff3518b58666932066')) AS s(sig, md5)
    WHERE (SELECT md5(replace(p.prosrc, chr(13), '') || '|' || p.prosecdef::text || '|' || p.proisstrict::text || '|' || p.provolatile::text || '|' || p.proleakproof::text || '|' || p.proowner::regrole::text || '|' || COALESCE((SELECT string_agg(c, chr(31) ORDER BY c) FROM unnest(p.proconfig) AS u(c)), '<none>') || '|' || pg_get_function_arguments(p.oid) || '|' || CASE WHEN p.proacl IS NULL THEN '<default>' ELSE COALESCE((SELECT string_agg(g, chr(31) ORDER BY g) FROM (SELECT CASE a.grantee WHEN 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END || ':' || a.privilege_type || ':' || a.is_grantable::text || ':' || a.grantor::regrole::text AS g FROM aclexplode(p.proacl) a) x), '<empty>') END) FROM pg_proc p WHERE p.oid = to_regprocedure(s.sig)) IS DISTINCT FROM s.md5;
   IF v_bad IS NOT NULL THEN

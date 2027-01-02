@@ -192,6 +192,7 @@ const NEW_CATALOG = [`_create_quick_delivery_confirmed|postgres|invoker|v|${PATH
   `preview_quick_delivery|postgres|invoker|s|${PATH}|authenticated+postgres`].join(' ## ');
 const definitions = () => scalar(`SELECT md5(string_agg(pg_get_functiondef(p.oid), '' ORDER BY p.proname)) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname ~ 'quick_delivery';`);
 
+const drift = (fn) => psql(`DO $d$ DECLARE d text := pg_get_functiondef('${fn}'::regproc); BEGIN EXECUTE replace(d, 'AS $function$', 'AS $function$ -- drift' || chr(10)); END $d$;`);
 function applyCandidate() {
   const r = applyAsOneMessage(CANDIDATE_PATH, { allowFailure: true });
   assert.equal(r.status, 0, `candidate failed to apply:\n${r.stdout}\n${r.stderr}`);
@@ -250,6 +251,10 @@ function proveTampering() {
     'invoice line unit price': line('invoice_items', 'unit_price_cents = 1014'),
     'two invoice amounts, same total': 'UPDATE public.invoice_items SET extended_cents = extended_cents + CASE sort_order WHEN 1 THEN 1 ELSE -1 END WHERE invoice_id = @i AND sort_order < 3',
     'a charge line added': "INSERT INTO public.invoice_items (invoice_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order, charge_type) VALUES (@i, 'Freight', 1, 500, 500, 0, 3, 'freight')",
+    'a delivery line of another order': `INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size) SELECT @d, o.id, o.product_id, 1, 0, 'Gal' FROM public.order_items o WHERE o.order_id <> @o ORDER BY o.id LIMIT 1`,
+    'an invoice line of another order, at $0': `INSERT INTO public.invoice_items (invoice_id, order_item_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order, unit_size) SELECT @i, o.id, o.product_id, 'Stray', 1, 0, 0, 0, 3, 'Gal' FROM public.order_items o WHERE o.order_id <> @o ORDER BY o.id LIMIT 1`,
+    'an invoice line with no order line, at $0': `INSERT INTO public.invoice_items (invoice_id, product_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order, unit_size) VALUES (@i, '${PROD.short}', 'Stray', 1, 0, 0, 0, 3, 'Gal')`,
+    'an invoice line with no product and no order line, at $0': "INSERT INTO public.invoice_items (invoice_id, description, quantity, unit_price_cents, extended_cents, cost_cents, sort_order) VALUES (@i, 'Stray', 1, 0, 0, 0, 3)",
     'order line removed': 'DELETE FROM public.order_items WHERE order_id = @o AND sort_order = 2',
     'order line quantity': line('order_items', 'total_units_needed = 9'),
     'order line price level': line('order_items', 'price_tier_at_sale = 3'),
@@ -270,6 +275,8 @@ function proveTampering() {
     // A second delivery line for one order line cannot be stored at all.
     check('D6 delivery line doubled', run(`INSERT INTO public.delivery_items (delivery_id, order_item_id, product_id, quantity, quantity_delivered, unit_size) SELECT delivery_id, order_item_id, product_id, quantity, 0, unit_size FROM public.delivery_items WHERE delivery_id = @d AND product_id = '${PROD.full}'`),
       'ok|23505 duplicate key value violates unique constraint "delivery_items_one_line_per_order_line" +detail, nothing left true');
+    check('D6 a delivery line with no order line cannot be stored', run(`INSERT INTO public.delivery_items (delivery_id, product_id, quantity, quantity_delivered, unit_size) VALUES (@d, '${PROD.short}', 1, 0, 'Gal')`),
+      'ok|23502 null value in column "order_item_id" of relation "delivery_items" violates not-null constraint +detail, nothing left true');
     for (const [name, sql] of Object.entries(cases)) {
       const whole = run(sql);
       const older = /^ok\|P0001 ((?:DELIVERY_INVOICE_EXCEEDS_DELIVERED|ORDER_INVOICE_LINE_INVALID)(?: \+detail)?)/.exec(whole)?.[1];
@@ -298,17 +305,20 @@ function proveRetries() {
     v := t || ', then ' || ${SHOWN} || ', orders made ' || ((SELECT count(*) FROM public.orders) - n);`), `ok|${CHANGED}, then order 125, invoice 118.75, orders made 1`);
 }
 
+/** Confirmations that are not the preview's answer (r3). */
+const ODD = {
+  'an empty object': `'{}'::jsonb`, 'a list': `'[]'::jsonb`, 'a number': `'5'::jsonb`, 'a word': `'"yes"'::jsonb`,
+  'lines missing': `r3 - 'lines'`, 'no lines': `jsonb_set(r3, '{lines}', '[]')`, 'an extra line': `jsonb_set(r3, '{lines}', (r3->'lines') || (r3->'lines'))`,
+  'a line that is null': `jsonb_set(r3, '{lines}', '[null]')`, 'a price as text': `jsonb_set(r3, '{lines,0,unit_price_cents}', '"1015"')`,
+  'the invoice part missing': `r3 - 'invoice'`, 'the invoice part null': `jsonb_set(r3, '{invoice}', 'null')`, 'something extra': `r3 || '{"x": 1}'`,
+  'lines that are a number': `jsonb_set(r3, '{lines}', '5')`, 'lines that are an object': `jsonb_set(r3, '{lines}', '{"a": 1}')`, 'only lines, a number': `'{"lines": 5}'::jsonb`,
+  'lines that are numbers': `jsonb_set(r3, '{lines}', '[5]')`,
+};
 function proveCallers() {
   console.log('\n[D10] no key, odd confirmations, and callers who may not');
   check('D10 no key, confirmed', attempt(OFFICE, `${asUser(`r3 := ${preview()};`)} ${asUser(`r := ${call({ confirmed: 'r3' })};`)} ${COMMIT_STEP} v := ${SHOWN};`), 'ok|order 101.5, invoice 96.42');
   check('D10 no key, price changed', attempt(OFFICE, `${asUser(`r3 := ${preview()};`)} ${quietly(MOVES['price falls'])} ${caught(`r := ${call({ confirmed: 'r3' })};`)} v := t;`), `ok|${CHANGED}`);
-  const odd = {
-    'an empty object': `'{}'::jsonb`, 'a list': `'[]'::jsonb`, 'a number': `'5'::jsonb`, 'a word': `'"yes"'::jsonb`,
-    'lines missing': `r3 - 'lines'`, 'no lines': `jsonb_set(r3, '{lines}', '[]')`, 'an extra line': `jsonb_set(r3, '{lines}', (r3->'lines') || (r3->'lines'))`,
-    'a line that is null': `jsonb_set(r3, '{lines}', '[null]')`, 'a price as text': `jsonb_set(r3, '{lines,0,unit_price_cents}', '"1015"')`,
-    'the invoice part missing': `r3 - 'invoice'`, 'the invoice part null': `jsonb_set(r3, '{invoice}', 'null')`, 'something extra': `r3 || '{"x": 1}'`,
-  };
-  for (const [name, sql] of Object.entries(odd)) {
+  for (const [name, sql] of Object.entries(ODD)) {
     check(`D10 ${name}`, attempt(ADMIN, `${asUser(`r3 := ${preview()};`)} ${caught(`r := ${call({ key: 'qdc-d10', confirmed: sql })};`)} v := t;`), `ok|${CHANGED}`);
   }
   check('D10 an invoice confirmed, none asked for', attempt(ADMIN, `${asUser(`r3 := ${preview()};`)} ${caught(`r := ${call({ skip: true, confirmed: 'r3' })};`)} v := t;`), `ok|${CHANGED}`);
@@ -357,6 +367,29 @@ function provePreview() {
     'ok|QUICK_DELIVERY_PRICE_CHANGED: the figures are not the ones that were confirmed. Check them and confirm again.');
 }
 
+/** The save's own refusals that the preview does not foresee. The screen shows each in plain words, not as a changed price. */
+function proveUnforeseen() {
+  console.log('\n[refusals the preview does not foresee] the preview answers, the save is refused by an existing rule');
+  const product = (set) => `UPDATE public.products SET ${set} WHERE id = '${PROD.full}';`;
+  const cases = {
+    'priced below cost': [product('tier1_price = 1'), 10, 'BELOW_COST'],
+    'no price set': [product('tier1_price = NULL, tier2_price = NULL, tier3_price = NULL'), 10, 'ORDER_PRICE_MISSING'],
+    'no cost set': [product('current_cost = NULL'), 10, 'COST_BASIS_REQUIRED'],
+    'part of a whole item': [product("inventory_unit = 'Ea', unit_size = 'Ea', product_form = 'each'"), 2.5, 'WHOLE_ITEMS_ONLY'],
+    'unit is not the stock unit': [product("unit_size = 'Qt'"), 10, 'LINE_UNIT_NOT_STOCK_UNIT'],
+    'commission shares do not add to 100%': [customer('plain', `default_commission_split = '{"splits":[{"recipient":"[UNDO] Rep","percentage":60}]}'`), 10, 'Customer commission splits must sum to 100'],
+  };
+  for (const [name, [change, qty, expected]] of Object.entries(cases)) {
+    for (const [role, uid] of Object.entries(ALLOWED)) {
+      const request = { lines: [['full', qty]] };
+      const seen = attempt(uid, `${quietly(change)} ${asUser(`r3 := ${preview(request)};`)} f0 := ${SNAP}; ${caught(`r := ${call({ ...request, key: 'qdc-unforeseen', confirmed: 'r3' })};`)} v := t || ', nothing left ' || (f0 = ${SNAP});`);
+      assert.ok(seen.includes(expected), `${role}, ${name}: ${seen}`);
+      check(`${role}, ${name}`, seen.slice(-17), ', nothing left true'.slice(-17));
+      console.log(`        ${seen}`);
+    }
+  }
+}
+
 /** D5: a committed run. Every save sends its own preview; half-way through each transaction the switch moves. */
 function proveManySaves() {
   console.log('\n[D5] many mixed saves, committed');
@@ -365,7 +398,10 @@ function proveManySaves() {
     INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, container_unit, current_cost, tier1_price, tier2_price, tier3_price, is_active)
       SELECT md5('p'||g)::uuid, '[QDC] Mixed P'||g, 'liquid', 'Gal', CASE WHEN g%6=0 THEN 'gal' ELSE 'Gal' END, 'Gal', 'Gal', 0.01, (ARRAY[0.01,0.05,3.33,5.50,25.75,1234.50])[1+g%6],
         CASE WHEN g%4=0 THEN NULL ELSE (ARRAY[0.02,5.51,7.77])[1+g%3] END, CASE WHEN g%5=0 THEN NULL ELSE 9.99 END, true FROM generate_series(1,24) g;
-    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked) SELECT md5('p'||g)::uuid, 'Main Warehouse', 1000000, 0 FROM generate_series(1,24) g;`);
+    INSERT INTO public.inventory (product_id, location, quantity_available, quantity_prebooked) SELECT md5('p'||g)::uuid, 'Main Warehouse', 1000000, 0 FROM generate_series(1,24) g;
+    INSERT INTO public.products (id, product_name, product_form, inventory_unit, unit_size, rate_unit, container_unit, current_cost, tier1_price, tier2_price, tier3_price, is_active,
+        no_cost_eligible, no_cost_item, no_cost_item_reason, no_cost_item_marked_by, no_cost_item_marked_at)
+      VALUES (md5('p25')::uuid, '[QDC] Mixed water', 'liquid', 'Gal', 'Gal', 'Gal', 'Gal', 0, 0, 0, 0, true, true, true, 'Invented water', '${ADMIN}', now());`);
   const batch = (from, to) => `BEGIN;
     DO $fuzz$
     DECLARE roles uuid[] := ARRAY['${ADMIN}', '${REP}', '${OFFICE}']::uuid[]; i int; n int; v_items jsonb; cust uuid; skip boolean; pv jsonb; r jsonb;
@@ -374,6 +410,7 @@ function proveManySaves() {
         IF i % 20 = 0 THEN UPDATE public.billing_m4_switch SET enabled = (i % 40 <> 0); END IF;
         cust := md5('c'||(1+i%21))::uuid; skip := i%5 = 0; n := CASE WHEN i = ${to} THEN 200 ELSE 1+i%5 END;
         SELECT jsonb_agg(jsonb_build_object('product_id', md5('p'||(1+(CASE WHEN i%4=0 THEN i%24 ELSE (i*7+k*5)%24 END)))::uuid, 'quantity', (ARRAY[1,10,2.5,1.13,1.63,1.1299,1.333333,1024.09,2.01])[1+(i+k)%9], 'unit_size', 'Gal', 'price_cents', 1)) INTO v_items FROM generate_series(1,n) k;
+        IF i % 7 = 3 THEN v_items := v_items || jsonb_build_object('product_id', md5('p25')::uuid, 'quantity', 5); END IF; -- an admin-marked no-cost item sells at $0
         PERFORM set_config('request.jwt.claims', jsonb_build_object('sub', roles[1+i%3], 'role', 'authenticated')::text, true);
         PERFORM set_config('request.jwt.claim.sub', roles[1+i%3]::text, true);
         SET LOCAL ROLE authenticated;
@@ -393,8 +430,8 @@ function proveManySaves() {
   check('D5 audit rows added at commit', scalar(`SELECT sum((SELECT count(*) FROM public.financial_audit_log WHERE entity_id IN ((r->>'order_id')::uuid, (r->>'delivery_id')::uuid, (r->>'invoice_id')::uuid)) - f.audit)::text FROM undo_paths.fuzz f;`), '0');
   check('D5 most standing discount lines on one draft', scalar(`SELECT max(n)::text FROM (SELECT count(*) n FROM public.invoice_items WHERE charge_type = 'standing_discount' GROUP BY invoice_id) s;`), '1');
   const mix = scalar(`SELECT concat_ws(', ', count(*) FILTER (WHERE (pv#>>'{invoice,discount_cents}')::bigint > 0) > 50, count(*) FILTER (WHERE r->>'invoice_id' IS NULL) > 40, count(*) FILTER (WHERE (pv#>>'{invoice,total_cents}') = '0' AND (pv->>'order_total_cents')::bigint > 0) > 5,
-    count(*) FILTER (WHERE jsonb_array_length(pv->'lines') = 200) >= 1, count(*) FILTER (WHERE (pv#>>'{invoice,discount_pct}')::numeric > 0 AND (pv#>>'{invoice,discount_cents}') = '0') > 0) FROM undo_paths.fuzz;`);
-  check('D5 the mix held discounts, no-invoice saves, $0 drafts, a 200-line order and a rate that rounds to nothing', mix, 't, t, t, t, t');
+    count(*) FILTER (WHERE jsonb_array_length(pv->'lines') >= 200) >= 1, count(*) FILTER (WHERE pv->'lines' @> '[{"unit_price_cents": 0}]') > 20, count(*) FILTER (WHERE (pv#>>'{invoice,discount_pct}')::numeric > 0 AND (pv#>>'{invoice,discount_cents}') = '0') > 0) FROM undo_paths.fuzz;`);
+  check('D5 the mix held discounts, no-invoice saves, $0 drafts, a 200-line order, $0 no-cost lines and a rate that rounds to nothing', mix, 't, t, t, t, t, t');
   // The draft total worked out again here, in whole cents, from the saved order lines.
   const rows = JSON.parse(scalar(`SELECT jsonb_agg(jsonb_build_object('lines', (SELECT jsonb_agg((total_price * 100)::bigint::text) FROM public.order_items WHERE order_id = (r->>'order_id')::uuid), 'pct', pv#>>'{invoice,discount_pct}', 'total', (SELECT total_amount_cents::text FROM public.invoices WHERE id = (r->>'invoice_id')::uuid))) FROM undo_paths.fuzz WHERE r->>'invoice_id' IS NOT NULL;`));
   const wrong = rows.filter(({ lines, pct, total }) => {
@@ -407,45 +444,103 @@ function proveManySaves() {
   check(`D5 draft totals worked out again outside the database, of ${rows.length} that differ`, String(wrong.length), '0');
 }
 
+/** One more real connection, inside a transaction. */
+function openSession(app, user = 'postgres') {
+  const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', user, '-d', 'postgres', '-X', '-q', '-A', '-t'], { cwd: ROOT, timeout: 60_000 });
+  let out = '';
+  for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (c) => { out += c; });
+  child.stdin.on('error', (e) => { out += e.message; });
+  const done = new Promise((resolve) => child.once('close', () => resolve(out)));
+  child.stdin.write(`SET application_name = '${app}';\nBEGIN;\n`);
+  return { child, done, output: () => out, run: (sql) => child.stdin.write(`${sql}\n`) };
+}
+async function until(sql, message, session) {
+  for (const deadline = Date.now() + 25_000; Date.now() < deadline; await setTimeout(50)) if (scalar(sql) === 't') return;
+  throw new Error(`${message}\n${session?.output() ?? ''}`);
+}
+const idle = (app, mark) => `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = '${app}' AND state = 'idle in transaction' AND query LIKE '%${mark}%');`;
+const waitsOn = (caller, holder) => `SELECT EXISTS (SELECT 1 FROM pg_stat_activity a, pg_stat_activity b WHERE a.application_name = '${holder}' AND b.application_name = '${caller}'
+  AND b.wait_event_type = 'Lock' AND a.pid = ANY (pg_blocking_pids(b.pid)));`;
+
+/**
+ * D7: a matching retry reads its receipt, and the receipt expires and is cleaned up by another connection before the
+ * retry ends. check_idempotency, the second lookup, gets a pause of its own here so the clean-up lands exactly between
+ * the two lookups; a version that looks only once never reaches the pause.
+ */
+async function proveCleanedReceipt(when, { confirm, expected }) {
+  const key = `qdc-expiring-${when.replace(/[^a-z]+/g, '-')}`;
+  const lines = [['full', 10, 1015]];
+  const original = docker(fileArgs('-A', '-t'), { input: "SELECT pg_get_functiondef('public.check_idempotency'::regproc);" }).stdout;
+  const confirmed = confirm ? `$c$${scalar(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated; SELECT ${preview({ lines })}; COMMIT;`)}$c$::jsonb` : undefined;
+  const request = call({ key, lines, confirmed });
+  check(`${key} stored`, attempt(ADMIN, `${asUser(`r := ${request};`)} v := 'stored';`, { commit: true }), 'ok|stored');
+  const first = scalar(`SELECT result FROM public.idempotency_keys WHERE idempotency_key = '${key}';`);
+  const orders = Number(scalar('SELECT count(*) FROM public.orders;'));
+  psql(`DO $d$ BEGIN EXECUTE regexp_replace(pg_get_functiondef('public.check_idempotency'::regproc), 'BEGIN',
+    'BEGIN IF current_setting(''qdc.pause'', true) = ''on'' THEN PERFORM pg_advisory_xact_lock(4242424242); END IF;'); END $d$;
+    UPDATE public.idempotency_keys SET expires_at = clock_timestamp() + interval '2 seconds' WHERE idempotency_key = '${key}';`);
+  commitChange(MOVES['price rises']);
+  const sessions = [];
+  const open = (...args) => { const s = openSession(...args); sessions.push(s); return s; };
+  try {
+    const gate = open('qdc-gate');
+    gate.run('SELECT pg_advisory_xact_lock(4242424242);\nSELECT 1 /* gate-held */;');
+    const caller = open('qdc-caller');
+    caller.run(`SET LOCAL qdc.pause = 'on';\nSELECT 1 /* caller-began */;`); // its now() is before the expiry
+    await until(idle('qdc-gate', 'gate-held'), 'the gate was never held', gate);
+    await until(idle('qdc-caller', 'caller-began'), 'the caller never began', caller);
+    await until(`SELECT (expires_at < clock_timestamp()) FROM public.idempotency_keys WHERE idempotency_key = '${key}';`, 'the receipt never expired');
+    const cleaner = open('qdc-cleaner');
+    cleaner.run("DELETE FROM public.idempotency_keys WHERE expires_at < now();\nSELECT 1 /* cleaner-deleted */;");
+    await until(idle('qdc-cleaner', 'cleaner-deleted'), 'the clean-up never ran', cleaner);
+    caller.child.stdin.end(`${claims(ADMIN)}\nSET LOCAL ROLE authenticated;\nSELECT 'same answer ' || (${request} = $f$${first}$f$::jsonb);\nCOMMIT;\n`);
+    let paused = false;
+    for (const deadline = Date.now() + 25_000; Date.now() < deadline && !/same answer|ERROR/.test(caller.output()); await setTimeout(50)) {
+      if (scalar(waitsOn('qdc-caller', 'qdc-gate')) === 't') { paused = true; break; }
+    }
+    cleaner.child.stdin.end('COMMIT;\n');
+    await cleaner.done;
+    gate.child.stdin.end('COMMIT;\n');
+    const out = await caller.done;
+    const seen = /same answer \w+/.exec(out)?.[0] ?? /ERROR:\s+([^\n]*)/.exec(out)?.[1] ?? out;
+    const made = Number(scalar('SELECT count(*) FROM public.orders;')) - orders;
+    const extra = made ? ` at ${scalar('SELECT trim_scale(total_price) FROM public.orders ORDER BY created_at DESC LIMIT 1;')}` : '';
+    const receipt = scalar(`SELECT count(*) FROM public.idempotency_keys WHERE idempotency_key = '${key}';`);
+    check(`D7 ${when}: the receipt is cleaned up during a matching retry`, `${seen}, looked it up again ${paused}, more orders ${made}${extra}, receipts left ${receipt}`, expected);
+  } finally {
+    for (const s of sessions) s.child.kill();
+    psql(original, { user: 'supabase_admin' });
+    commitChange(price('full', 1, 10.15));
+  }
+}
+const ONE_DELIVERY = 'same answer true, looked it up again false, more orders 0, receipts left 0';
+
 /** D4: the caller waits on a lock a second connection holds; that connection makes the change and commits. */
-async function proveWait(name, { waitOn, change, expected, request = {}, callerSet = '' }) {
+async function proveWait(name, { waitOn, change, expected, request = {}, callerSet = '', uid = ADMIN, seeded = false }) {
   const key = `qdc-d4-${name.replace(/[^a-z]+/g, '-')}`;
   const full = { ...request, key };
-  const session = (app) => {
-    const child = spawn('docker', ['exec', '-i', NAME, 'psql', '-U', app === 'qdc-holder' ? 'supabase_admin' : 'postgres', '-d', 'postgres', '-X', '-q', '-A', '-t'], { cwd: ROOT, timeout: 60_000 });
-    let out = '';
-    for (const s of [child.stdout, child.stderr]) s.setEncoding('utf8').on('data', (c) => { out += c; });
-    child.stdin.on('error', (e) => { out += e.message; });
-    const done = new Promise((resolve) => child.once('close', () => resolve(out)));
-    child.stdin.write(`SET application_name = '${app}';\nBEGIN;\n`);
-    return { child, done, output: () => out };
-  };
-  let caller;
-  const until = async (sql, message) => {
-    for (const deadline = Date.now() + 25_000; Date.now() < deadline; await setTimeout(50)) if (scalar(sql) === 't') return;
-    throw new Error(`${message}\n${caller?.output() ?? ''}`);
-  };
-  const confirmed = scalar(`BEGIN; ${claims(ADMIN)} SET LOCAL ROLE authenticated; SELECT ${preview(full)}; COMMIT;`);
+  const confirmed = scalar(`BEGIN; ${claims(uid)} SET LOCAL ROLE authenticated; SELECT ${preview(full)}; COMMIT;`);
+  if (seeded) check(`${key} stored`, attempt(uid, `${asUser(`r := ${call({ ...full, confirmed: `$c$${confirmed}$c$::jsonb` })};`)} v := 'stored';`, { commit: true }), 'ok|stored');
   const rows = () => scalar(`SELECT concat_ws(' ', (SELECT count(*) FROM public.orders), (SELECT count(*) FROM public.deliveries), (SELECT count(*) FROM public.invoices), (SELECT count(*) FROM public.inventory_transactions),
     (SELECT sum(quantity_prebooked) FROM public.inventory), (SELECT count(*) FROM public.financial_audit_log), (SELECT count(*) FROM public.commissions), (SELECT count(*) FROM public.notifications), (SELECT count(*) FROM public.activity_feed), (SELECT count(*) FROM public.idempotency_keys));`);
   const before = rows();
-  const holder = session('qdc-holder');
+  const holder = openSession('qdc-holder', 'supabase_admin');
+  let caller;
   try {
     holder.child.stdin.write(`${waitOn === 'key' ? `SELECT pg_advisory_xact_lock(hashtextextended('crx:idempotency:${key}', 0));`
       : `SELECT 1 FROM public.inventory WHERE product_id = '${PROD.full}' FOR UPDATE;`}\nSELECT 1 /* qdc-ready */;\n`);
-    await until("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = 'qdc-holder' AND state = 'idle in transaction' AND query LIKE '%qdc-ready%');", 'the holder never got ready');
-    caller = session('qdc-caller');
-    caller.child.stdin.end(`${callerSet}\n${claims(ADMIN)}\nSET LOCAL ROLE authenticated;\nSELECT 'SAVED' WHERE ${call({ ...full, confirmed: `$c$${confirmed}$c$::jsonb` })} IS NOT NULL;\nCOMMIT;\n`);
+    await until(idle('qdc-holder', 'qdc-ready'), 'the holder never got ready', holder);
+    caller = openSession('qdc-caller');
+    caller.child.stdin.end(`${callerSet}\n${claims(uid)}\nSET LOCAL ROLE authenticated;\nSELECT 'SAVED' WHERE ${call({ ...full, confirmed: `$c$${confirmed}$c$::jsonb` })} IS NOT NULL;\nCOMMIT;\n`);
     if (!callerSet) {
-      await until(`SELECT EXISTS (SELECT 1 FROM pg_stat_activity a, pg_stat_activity b WHERE a.application_name = 'qdc-holder' AND b.application_name = 'qdc-caller'
-        AND b.wait_event_type = 'Lock' AND a.pid = ANY (pg_blocking_pids(b.pid)));`, 'the caller never waited');
+      await until(waitsOn('qdc-caller', 'qdc-holder'), 'the caller never waited', caller);
     } else await caller.done;
     holder.child.stdin.end(`${change ? quietly(change) : ''}\nCOMMIT;\n`);
     await holder.done;
     const out = (await caller.done).trim();
     const raised = /ERROR:\s+([^\n]*)/.exec(out)?.[1];
     const seen = raised === undefined ? (/SAVED/.test(out) ? 'SAVED' : out) : /below.*cost/i.test(raised) ? 'below cost' : raised.split(':')[0];
-    check(`D4 ${name}, waiting on the ${waitOn}`, `${seen}, nothing left ${before === rows()}`, `${expected}, nothing left ${expected !== 'SAVED'}`);
+    check(`D4 ${name}, waiting on the ${waitOn}`, `${seen}, nothing left ${before === rows()}`, `${expected}, nothing left ${seeded || expected !== 'SAVED'}`);
   } finally {
     holder.child.kill();
     caller?.child.kill();
@@ -454,7 +549,8 @@ async function proveWait(name, { waitOn, change, expected, request = {}, callerS
 }
 async function proveWaits() {
   console.log('\n[D4] two real connections');
-  const reset = `${price('full', 1, 10.15)} ${price('full', 2, 10.05)} ${customer('plain', 'assigned_tier = 1, standing_discount_pct = 5, is_active = true')} UPDATE public.products SET is_active = true WHERE id = '${PROD.full}';`;
+  const reset = `${price('full', 1, 10.15)} ${price('full', 2, 10.05)} ${customer('plain', 'assigned_tier = 1, standing_discount_pct = 5, is_active = true')} UPDATE public.products SET is_active = true WHERE id = '${PROD.full}';
+    UPDATE public.profiles SET is_active = true, role = 'sales_rep' WHERE id = '${REP}';`;
   const refused = 'QUICK_DELIVERY_PRICE_CHANGED';
   const productOff = `UPDATE public.products SET is_active = false WHERE id = '${PROD.full}';`;
   const customerOff = customer('plain', 'is_active = false');
@@ -474,6 +570,10 @@ async function proveWaits() {
     ['customer turned off', { waitOn: 'stock', change: customerOff, expected: 'CUSTOMER_INACTIVE_NEW_WORK' }],
     ['no invoice and the discount rate rises', { waitOn: 'stock', change: MOVES['discount rate rises'], request: { skip: true }, expected: 'SAVED' }],
     ['nothing changes', { waitOn: 'stock', expected: 'SAVED' }],
+    // A matching retry of a stored receipt: it returns the first answer and writes nothing, unless the user lost the right meanwhile.
+    ['a retry, price rises', { waitOn: 'key', seeded: true, uid: REP, change: MOVES['price rises'], expected: 'SAVED' }],
+    ['a retry, the user is deactivated', { waitOn: 'key', seeded: true, uid: REP, change: `UPDATE public.profiles SET is_active = false WHERE id = '${REP}';`, expected: 'INSUFFICIENT_ROLE' }],
+    ['a retry, the user becomes a driver', { waitOn: 'key', seeded: true, uid: REP, change: `UPDATE public.profiles SET role = 'driver' WHERE id = '${REP}';`, expected: 'INSUFFICIENT_ROLE' }],
   ];
   for (const [name, options] of cases) {
     await proveWait(name, options);
@@ -483,7 +583,7 @@ async function proveWaits() {
   check('D4 the same request after the timeout', attempt(ADMIN, `${asUser(`r := ${call({ ...full, confirmed: `$c$${confirmed}$c$::jsonb` })};`)} ${COMMIT_STEP} v := ${SHOWN};`), 'ok|order 101.5, invoice 96.42');
 }
 
-function proveRecovery() {
+async function proveRecovery() {
   console.log('\n[D12] the recovery file, and the migration again on top of it');
   const run = (...flags) => docker(fileArgs(...flags), { input: readFileSync(RECOVERY_PATH, 'utf8'), allowFailure: true });
   const was = definitions();
@@ -502,6 +602,17 @@ function proveRecovery() {
   };
   const save = (change, confirmed) => attempt(ADMIN, `${asUser(`r3 := ${preview()};`)} ${quietly(change)} ${caught(`r := ${call({ key: 'qdc-rec', confirmed, lines: [['full', 10, 1015]] })};`)}
     ${COMMIT_STEP} v := t || COALESCE(' ' || ${SHOWN}, '');`);
+  for (const fn of ['preview_quick_delivery', '_quick_delivery_saved_figures']) {
+    const original = docker(fileArgs('-A', '-t'), { input: `SELECT pg_get_functiondef('public.${fn}'::regproc);` }).stdout;
+    drift(`public.${fn}`);
+    assert.match(run('-1').stderr, /ERROR:\s+QUICK_DELIVERY_RECOVERY_PREFLIGHT: not the reviewed body/);
+    psql(original, { user: 'supabase_admin' });
+    check(`D12 recovery refuses when ${fn} drifted, and it is back`, String(definitions() === was), 'true');
+  }
+  psql('CREATE FUNCTION public.preview_quick_delivery(uuid) RETURNS jsonb LANGUAGE sql AS $x$ SELECT NULL::jsonb $x$;');
+  const second = run('-1').stderr;
+  psql('DROP FUNCTION public.preview_quick_delivery(uuid);');
+  check('D12 recovery refuses a second version of a function', /ERROR:\s+(QUICK_DELIVERY_RECOVERY_PREFLIGHT: [a-z ]+)/.exec(second)?.[1] ?? second, 'QUICK_DELIVERY_RECOVERY_PREFLIGHT: expected exactly one version of each function');
   const rowsBefore = scalar(`SELECT ${SNAP};`);
   const r = run('-1');
   assert.equal(r.status, 0, `recovery failed:\n${r.stderr}`);
@@ -512,8 +623,13 @@ function proveRecovery() {
     check(`D12 recovery, ${name}: price rises, still refused`, save(MOVES['price rises'], confirmed), `ok|${CHANGED}`);
     check(`D12 recovery, ${name}: the discount rate is no longer compared (known loss)`, save(MOVES['discount rate rises'], confirmed), 'ok|SAVED order 101.5, invoice 91.35');
   }
-  check('D12 recovery: a malformed confirmation is refused', attempt(ADMIN, `${caught(`r := ${call({ confirmed: `'{}'::jsonb` })};`)} v := t;`), `ok|${CHANGED}`);
+  for (const [name, sql] of Object.entries(ODD)) {
+    // The recovery version compares line prices only, so these three are the accepted loss.
+    const expected = ['the invoice part missing', 'the invoice part null', 'something extra'].includes(name) ? 'ok|SAVED' : `ok|${CHANGED}`;
+    check(`D12 recovery, confirmation is ${name}`, attempt(ADMIN, `${asUser(`r3 := ${preview()};`)} ${caught(`r := ${call({ key: 'qdc-rec-odd', confirmed: sql })};`)} v := t;`), expected);
+  }
   retries('recovery');
+  await proveCleanedReceipt('recovery', { confirm: true, expected: ONE_DELIVERY });
   assert.match(run('-1').stderr, /ERROR:\s+QUICK_DELIVERY_RECOVERY_PREFLIGHT/, 'a second recovery must be refused');
 
   psql(`DELETE FROM supabase_migrations.schema_migrations WHERE name = '${STEM}';`);
@@ -528,6 +644,7 @@ try {
   seedUsers();
   seedFixtures();
   proveOldFault();
+  await proveCleanedReceipt('previous version', { confirm: false, expected: 'same answer false, looked it up again true, more orders 1 at 125, receipts left 1' });
   console.log('\n[previous version] record every row the allowed roles\' requests write');
   const previous = rowsWritten(false);
   check('receipts stored before the change', attempt(ADMIN, `${asUser(`r := ${call({ key: 'qdc-old-bound', lines: [['full', 10, 1015]] })};`)} ${asUser(`r := ${call({ key: 'qdc-old-unowned' })};`)}
@@ -541,7 +658,6 @@ try {
   const oldDefinitions = definitions();
   assert.match(docker(fileArgs(), { input: readFileSync(CANDIDATE_PATH, 'utf8'), allowFailure: true }).stderr, /ERROR:\s+QUICK_DELIVERY_CONFIRMED_NOT_IN_TRANSACTION/, 'statement by statement must be refused');
   check('D12 refused statement by statement, nothing changed', String(definitions() === oldDefinitions), 'true');
-  const drift = (fn) => psql(`DO $d$ DECLARE d text := pg_get_functiondef('${fn}'::regproc); BEGIN EXECUTE regexp_replace(d, 'BEGIN', 'BEGIN -- drift' || chr(10)); END $d$;`);
   const restore = (fn, text) => psql(text, { user: 'supabase_admin' });
   for (const fn of ['_create_quick_delivery_intent_impl_20260802', '_standing_discount_expected_20261231']) {
     const original = docker(fileArgs('-A', '-t'), { input: `SELECT pg_get_functiondef('public.${fn}'::regproc);` }).stdout;
@@ -575,9 +691,12 @@ try {
   proveRetries();
   proveCallers();
   provePreview();
+  proveUnforeseen();
   await proveWaits();
+  await proveCleanedReceipt('new screen', { confirm: true, expected: ONE_DELIVERY });
+  await proveCleanedReceipt('todays app', { confirm: false, expected: ONE_DELIVERY });
   proveManySaves();
-  proveRecovery();
+  await proveRecovery();
   console.log(`\nQUICK_DELIVERY_CONFIRMED_PROOF_PASS ${checks} checks`);
 } finally {
   if (process.env.QUICK_CONFIRMED_KEEP !== '1') removeContainer();

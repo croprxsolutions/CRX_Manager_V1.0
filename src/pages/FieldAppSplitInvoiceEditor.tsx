@@ -882,7 +882,6 @@ function FieldAppSplitInvoiceEditor() {
     setInvoiceGroupId(null);
     setSavedSig(null);
     const leftOffOk = stillLeftOff(leftOffOkRef.current, sourceJobId, lines);
-    leftOffOkRef.current = { jobId: sourceJobId, keys: leftOffOk };
     const pricesBefore = billingSetId ? pricesRef.current : null;
     try {
       const validFields = fields.filter((f) => typedNumber(f.applied_acres) > 0);
@@ -904,6 +903,8 @@ function FieldAppSplitInvoiceEditor() {
       // Codex r5 P1: if the authoritative readback fails, invoiceGroupId/savedSig must stay unset so
       // Post can't act on stale/unseen amounts. loadResults throws on any read error (surfaced below).
       savingRef.current = 'saved';
+      // Only a save that went in ends an answer: after a refusal the draft still leaves the same things off.
+      leftOffOkRef.current = { jobId: sourceJobId, keys: leftOffOk };
       setBillingSetId(res.billing_set_id);
       let readbackComplete = false;
       try {
@@ -919,7 +920,8 @@ function FieldAppSplitInvoiceEditor() {
       }
       // Once the page is left, the note above has said what to check, and nothing more is said.
       if (shownRef.current) toast('success', 'Draft split invoice saved.');
-      if (readbackComplete) sayChangedPrices(pricesBefore);
+      // A new split made in place of a cancelled one changed no price.
+      if (readbackComplete && res.billing_set_id === billingSetId) sayChangedPrices(pricesBefore);
     } catch (err) {
       if (err instanceof SplitSaveStop) setSaveStop(err);
       else {
@@ -936,7 +938,7 @@ function FieldAppSplitInvoiceEditor() {
 
   const saveWithoutLeftOff = () => {
     if (!leftOff) return;
-    leftOffOkRef.current = { jobId: sourceJobId, keys: [...new Set([...leftOffOkRef.current.keys, ...leftOff.keys])] };
+    leftOffOkRef.current = { jobId: sourceJobId, keys: [...new Set([...stillLeftOff(leftOffOkRef.current, sourceJobId, lines), ...leftOff.keys])] };
     setLeftOff(null);
     void handleSave();
   };
@@ -1438,7 +1440,7 @@ function FieldAppSplitInvoiceEditor() {
                             <label className="block mt-2">
                               <span className="text-xs font-medium text-secondary">Unit price ($ / sold unit)</span>
                               <input type="number" min="0" step="0.01" value={l.unitPriceDollars} onChange={(e) => patchLine(l.uid, { unitPriceDollars: e.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
-                              <span className="mt-1 block text-xs text-secondary">For every farm on this split, instead of its own Firm quote or price level. To change one farm only, use its price override below.</span>
+                              <span className="mt-1 block text-xs text-secondary">For every farm on this split without its own price below, instead of its Firm quote or price level. To change one farm only, use its price override below.</span>
                             </label>
                           ) : (
                             <p className="mt-1 text-xs text-secondary">Set on save, for each farm: its own Firm quote, else its price level{sourceJobId ? ', at the prices of the day the job was sprayed' : ''}.</p>

@@ -58,6 +58,8 @@ Numbers are those in `scripts/smoke/prove-split-billing-like-create-invoice-real
 - **A flat fee is not a spraying charge.** When the charge is typed as a flat fee, the save asks about it.
 - **A switched-off service** can't be picked on a split, so the charge of a job that still has one is asked about and can only be billed as a flat fee there. On Mason's private findings list.
 - **The customer's own product** typed on a split is still billed like one of ours. Older than this change, on the private findings list.
+- **Under a cent.** A spray rate so small that it comes to $0 on every farm's acres is still asked about. Saving anyway is right then.
+- **An old page.** A page opened before this change is out shows the refusal without the question, and for a product with quotes in its name only a general error. Nothing is saved; a reload brings the question.
 - **A cent.** When farms pay different prices, Create Invoice rounds the whole line and shares it, and a split rounds each farm's amount. A farm's line can differ by a cent or so. The prices are the same.
 
 ## Decided (Mason, 2027-01-01)
@@ -72,7 +74,7 @@ One cold read by Astra (gpt-6.3-astra, high), 2027-01-01, with the contract, the
 | 3 | Another service on the split no longer hides the job's own charge: the line must be for the job's service. |
 | 4 | An answer carries the amount it was given for. After a correction of the job it no longer counts. |
 | 1, 2, 18 | The draft billed a product given at $0. Taken out again: Mason put that off on 2026-12-21, to come with blend tickets (S6). |
-| 49 | The season is worked out before the charge is asked about, so a job without one is asked about at the rate it would bill. |
+| 49 | The season is worked out before the charge is asked about, so a job without one is asked about at the rate it would bill. Sol, later: that is the current season, as on Create Invoice, not the one of the invoice date. |
 | 12 | The activity entry says "Not on the split", not "not billed": the charge may be on it as a flat fee. The question says it can't be billed later. |
 | 13 | The amount is shown as it is billed, to four decimals. |
 | 19, 26 | The page's words: a list price is of the spray day, the farm's level is today's, as on Create Invoice. |

@@ -149,6 +149,14 @@ try {
   seedSql(`CREATE FUNCTION public.${IMPL}(p_one uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT NULL::jsonb $f$;`);
   like('apply, a second function of the name: refused', apply(), /^SPLIT_LIKE_PREFLIGHT: there is another function named/);
   seedSql(`DROP FUNCTION public.${IMPL}(uuid);`);
+  // Before 20270507050000, which goes live after the app: the older fee read is taken too, and the charge is asked about.
+  const FEE = 'compute_application_service_fee(uuid,uuid,numeric,integer)', feeNow = body(FEE), feeFile = readText('supabase/migrations/20260728182141_secdef_pricing_reads_office_only.sql');
+  const feeFrom = feeFile.indexOf('CREATE OR REPLACE FUNCTION public.compute_application_service_fee('), feeEnd = '$function$;'; assert.ok(feeFrom > 0);
+  assert.equal(applyText(feeFile.slice(feeFrom, feeFile.indexOf(feeEnd, feeFrom) + feeEnd.length)), 'done'); assert.notEqual(body(FEE), feeNow);
+  same('apply before the switched-off service change', apply(), 'applied');
+  like('the charge is asked about there too', split(J1s, [chemical(A)]), /^SPLIT_LEFT_OFF: Not on this split: the spraying charge/);
+  same('undo there', undo(), 'done'); assert.equal(applyText(`${feeNow};`), 'done'); same('and everything is as it was', others(true), wasAll);
+  seedSql(`DELETE FROM supabase_migrations.schema_migrations WHERE version = '${STEM.slice(0, 14)}';`); // the undo leaves its ledger row
   same('apply', apply(), 'applied');
   like('apply again: refused', apply(), /SPLIT_LIKE_PREFLIGHT: not the body/);
   same('apply: no other function changed', others(), wasElse);
@@ -162,6 +170,7 @@ try {
   const J1c = job([{ product: A }, { product: B }, { product: UP }]);
   like('1c naming one of two is not enough, and both are named', refusedLeft(split(J1c, [chemical(A)], ok1(gal(B)))), /^SPLIT_LEFT_OFF: Not on this split: Left \(10 gal\), Mix \(10 gal\)\./);
   like('1c an answer that is not a list is no answer', split(J1, [chemical(A)], { invoice: { left_off_ok: true } }), /^SPLIT_LEFT_OFF/);
+  like('1c nor is one that says no to it', split(J1, [chemical(A)], { invoice: { left_off_ok: { [gal(B)]: false } } }), /^SPLIT_LEFT_OFF/);
   same('1d the spraying charge is named', refusedLeft(split(J1s, [chemical(A)])), 'SPLIT_LEFT_OFF: Not on this split: the spraying charge (Spraying). Saving closes the job, so it can\'t be billed later.');
   same('1d left off on purpose: saved', split(J1s, [chemical(A)], ok1(SPRAYING)), PAID_A);
   both('1d with its charge', J1s, [chemical(A), serviceLine], 'Home 6 x 3000 = 18000, Home 60 x 800 = 48000, North 4 x 2400 = 9600, North 40 x 950 = 38000');
@@ -201,6 +210,9 @@ try {
   like('2g a product given at $0 is still refused, and says what to do', split(J5, [chemical(A), chemical(FREE)]), /^SPLIT_CHEMICAL_PRICE_UNRESOLVED: Given .* is given at \$0, and a split can't bill that yet\. Take it off this split, then save again\.$/);
   const NO_YEAR = job([{ product: A }], { serviced: true }); seedSql(`UPDATE public.jobs SET season = NULL WHERE id = '${NO_YEAR.id}';`);
   like('2g a job without a season: the charge asked about is read for the season it would be billed in', split(NO_YEAR, [chemical(A)]), /^SPLIT_LEFT_OFF/);
+  const LAST_YEAR = { invoice: { invoice_date: scalar("SELECT ((now() AT TIME ZONE 'America/Chicago')::date - 400)::text;") } };
+  like('2g the same with an invoice date in another season', split(NO_YEAR, [chemical(A)], LAST_YEAR), /^SPLIT_LEFT_OFF/);
+  same('2g and its rates are Create Invoice\'s', split(NO_YEAR, [chemical(A), serviceLine], LAST_YEAR), createInvoice(NO_YEAR));
   same('2h a price typed on the line is for every farm', split(J2, [chemical(UP, { manual_override: true, source_unit_price_cents: 2250 })]), 'Home 6 x 2250 = 13500, North 4 x 2250 = 9000');
   same('2i a price typed for one farm leaves the other its own', split(J2, [chemical(UP, { shares: [{ customer_id: HOME }, { customer_id: NORTH, price_mode: 'override', override_unit_price_cents: 2250 }] })]), 'Home 6 x 3000 = 18000, North 4 x 2250 = 9000');
   same('2j a split without a job reads today, as before', split({ id: null, spots: owned(J2) }, [chemical(UP)]), 'Home 6 x 3300 = 19800, North 4 x 2700 = 10800');

@@ -9,8 +9,9 @@
 --   1. a CRX product or the spraying charge of the job that is on no line is refused (SPLIT_LEFT_OFF, naming it) until the save answers for it in
 --      p_invoice.left_off_ok. Then it saves, and the activity entry of the save says what is not on the split.
 --   2. a list price is the one of the first spray day, at each farm's own level.
+--   3. a job without a season is read at the current one, whatever the invoice date.
 --   For every split:
---   3. a product marked as given at $0 is still refused (Mason, 2026-12-21: later, with blend tickets), now in words that say to take it off.
+--   4. a product marked as given at $0 is still refused (Mason, 2026-12-21: later, with blend tickets), now in words that say to take it off.
 --
 -- NOT CHANGED: quotes, typed prices, service rates, how a line is shared, the public function with its checks and retry key, posting, owner,
 --   grants, settings and every row. A saved draft keeps its prices until it is saved again.
@@ -78,7 +79,7 @@ BEGIN
 END
 $others$;
 
--- 20270508160000's body with the three changes above.
+-- 20270508160000's body with the changes above.
 CREATE OR REPLACE FUNCTION public._save_field_app_split_invoice_impl(p_billing_set_id uuid, p_source_job_id uuid, p_invoice jsonb, p_fields jsonb, p_lines jsonb, p_performed_by uuid, p_application_service_id uuid, p_idempotency_key text, p_request_hash text)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -514,9 +515,10 @@ BEGIN
   -- Season for per-customer service-rate lookups AND the child invoice stamp (Codex round-3 P1):
   -- the SOURCE JOB's season if billing a job (captured above), else the invoice DATE's season, else
   -- current. current_season() alone mis-priced a backdated/prior-season job and filed the wrong year.
+  -- A job without a season is billed at the current one, as Create Invoice does, whatever the invoice date.
   v_season := COALESCE(
     v_season,
-    compute_season(COALESCE((p_invoice->>'invoice_date')::date, (now() AT TIME ZONE 'America/Chicago')::date)),  -- America/Chicago business date, never UTC (2026-09-03)
+    CASE WHEN p_source_job_id IS NULL THEN compute_season(COALESCE((p_invoice->>'invoice_date')::date, (now() AT TIME ZONE 'America/Chicago')::date)) END,  -- America/Chicago business date, never UTC (2026-09-03)
     current_season());
 
   -- Saving closes the source job, so a CRX product or the spraying charge left off is never billed (Mason, 2027-01-01: warn, and staff can
@@ -546,7 +548,7 @@ BEGIN
            AND EXISTS (SELECT 1 FROM unnest(v_members) AS m(cust)
                         WHERE (public.compute_application_service_fee(s.id, m.cust::uuid, 1, v_season)->>'rate_per_acre_cents')::bigint > 0)
       ) x;
-    IF v_left_off IS NOT NULL AND (COALESCE(p_invoice->'left_off_ok', '[]'::jsonb) ?& v_left_off) IS NOT TRUE THEN
+    IF v_left_off IS NOT NULL AND (jsonb_typeof(p_invoice->'left_off_ok') = 'array' AND p_invoice->'left_off_ok' ?& v_left_off) IS NOT TRUE THEN
       RAISE EXCEPTION 'SPLIT_LEFT_OFF: Not on this split: %. Saving closes the job, so it can''t be billed later.', v_left_off_said
         USING ERRCODE = 'P0001', DETAIL = to_jsonb(v_left_off)::text;
     END IF;
@@ -1556,7 +1558,7 @@ DO $postflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '766e6457c74c47d9949d9e3e6aac20ca')) AS pin(sig, body_md5)
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '50201bacfe7e0eab28f4e97852d92e4b')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];

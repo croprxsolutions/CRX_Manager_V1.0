@@ -116,6 +116,36 @@ it('the answer holds for the next save, not once the product is back on a line, 
   expect(sentOk(4)).toEqual([GROUND]);
 }, 15_000);
 
+it('a refused save that put the product back does not end the answer', async () => {
+  await open();
+  H.save.mockResolvedValueOnce(refusal('Other Stuff (10 gal)', [P2])).mockResolvedValueOnce(SAVED).mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'FIELD_APP_UNIT_UNCONVERTIBLE: no' } }).mockResolvedValue(SAVED);
+  save();
+  fireEvent.click(await screen.findByRole('button', { name: 'Save anyway' }));
+  await screen.findByRole('button', { name: /re-save draft/i });
+  await addProduct('Oth', /Other Stuff/);
+  save();
+  await waitFor(() => expect(H.save).toHaveBeenCalledTimes(3));
+  expect(sentOk(2)).toBeUndefined();
+  await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.anything()));
+  await waitFor(() => expect(screen.getAllByRole('button', { name: 'Remove line' })[1]).toBeEnabled());
+  fireEvent.click(screen.getAllByRole('button', { name: 'Remove line' })[1]);
+  save();
+  await waitFor(() => expect(H.save).toHaveBeenCalledTimes(4));
+  expect(sentOk(3)).toEqual([P2]);
+}, 15_000);
+
+it('a new split made in place of a cancelled one is not compared with it', async () => {
+  await open();
+  H.save.mockResolvedValueOnce(SAVED).mockResolvedValue({ data: { billing_set_id: 'set-2', invoice_group_id: 'g1' }, error: null });
+  save();
+  await screen.findByText('$24.00');
+  H.shares = [share(1, 3100), share(2, 2500)];
+  save();
+  await screen.findByText('$25.00');
+  await waitFor(() => expect(H.toast.mock.calls.filter(([, text]) => text === 'Draft split invoice saved.')).toHaveLength(2));
+  expect(H.toast).not.toHaveBeenCalledWith('warning', expect.anything(), expect.anything());
+}, 15_000);
+
 it('the answer is for its own job', async () => {
   await open();
   H.save.mockResolvedValueOnce(refusal('Other Stuff (10 gal)', [P2])).mockResolvedValue({ data: null, error: { code: 'P0001', message: 'FIELD_APP_UNIT_UNCONVERTIBLE: no' } });
@@ -151,7 +181,7 @@ it('a typed price says it is for every farm, in the box, on the result and when 
   expect(H.toast).not.toHaveBeenCalledWith('warning', expect.anything(), expect.anything());
 
   fireEvent.click(screen.getByLabelText('Override price'));
-  expect(screen.getByText(/^For every farm on this split, instead of its own Firm quote or price level\./)).toBeInTheDocument();
+  expect(screen.getByText(/^For every farm on this split without its own price below, instead of its Firm quote or price level\./)).toBeInTheDocument();
   type(screen.getByLabelText(/^Unit price/), '22.50');
   H.shares = [share(1, 2250, { base_price_source: 'manual' }), share(2, 2250, { base_price_source: 'manual' })];
   save();

@@ -1,7 +1,7 @@
 -- Undo of 20270510120000_split_billing_like_create_invoice. One transaction of its own: run it with psql -f. (Through the migration runner,
 -- leave out BEGIN and COMMIT: the runner adds its own.) It refuses while a later migration that replaced the same function is in place.
 -- Puts the 20270508160000 body of the split save back. Touches no row: splits saved meanwhile stay as they are. Something left off a split
--- is then saved without a word again, and list prices are today's at the next save. Its ledger row stays; deal with it as its own step.
+-- is then saved without a word again, and list prices are today's at the next save, and a job without a season goes by the invoice date. Its ledger row stays; deal with it as its own step.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 SET LOCAL search_path = public, pg_temp;
@@ -10,7 +10,7 @@ DO $preflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '766e6457c74c47d9949d9e3e6aac20ca')) AS pin(sig, body_md5)
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '50201bacfe7e0eab28f4e97852d92e4b')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];

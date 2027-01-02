@@ -234,6 +234,9 @@ async function priceSheetUploadErrorText(
 
 export default function Products() {
   const { role, profile } = useAuth();
+  const costAgeDateFormatter = new Intl.DateTimeFormat(undefined, {
+    month: 'numeric', day: 'numeric', year: '2-digit', timeZone: 'UTC',
+  });
   const navigate = useNavigate();
   const { toast } = useToast();
   const canBulkAction = role === 'admin' || role === 'sales_rep';
@@ -1189,7 +1192,7 @@ export default function Products() {
       ? [{
           key: 'cost_age',
           header: 'Cost as of',
-          render: (row: Product) => <CostAgeDot productId={row.id} />,
+          render: (row: Product) => <CostAgeDot productId={row.id} utcShortDateFormatter={costAgeDateFormatter} />,
         } satisfies EditableColumn<Product>]
       : []),
     ...(isAdmin && showSensitive
@@ -1214,7 +1217,9 @@ export default function Products() {
             key: 'cost_updated_date',
             header: 'Cost as of',
             sortable: true,
-            render: (row: Product) => <CostAgeBadge costUpdatedDate={row.cost_updated_date ?? null} />,
+            render: (row: Product) => (
+              <CostAgeBadge costUpdatedDate={row.cost_updated_date ?? null} utcShortDateFormatter={costAgeDateFormatter} />
+            ),
           } satisfies EditableColumn<Product>,
           {
             key: MARGIN_FLOOR_FIELD,

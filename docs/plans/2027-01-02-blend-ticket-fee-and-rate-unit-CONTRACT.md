@@ -6,8 +6,8 @@ Read at `origin/Dev` 092a251ac3 (2027-01-02). Two small changes that share one r
 
 - **A. Fee (Mason, 2027-01-02, "Still charge it").** A blend ticket that carries an application service is billed that service's per-acre fee, also when the service was switched off before the invoice was made. Same rule as jobs (`docs/manual/decision-log.d/2026-12-03-retired-service-keeps-job-fee.md`). The office can still pick "None" on the ticket before it makes the invoice.
   - Acceptance rule: for two otherwise identical tickets, switching the service off changes nothing on the invoice: same lines, acres, rate, cents, cost, totals, shares, service id and audit amounts.
-  - Smallest change: re-emit `create_invoice_from_blend_ticket` from `20270508160000` without the `is_active` test. Every other byte of the body, and its arguments, settings and grants, stay the same.
-- **B. Rate unit (issue 4784, part 1).** A recipe stores a rate but not its unit. Picking a recipe on a manual blend ticket leaves each line's rate unit blank, and the ticket cannot be saved while a line with a rate above zero has no rate unit. Lines typed by hand on that screen follow the same rule, as job lines do. The message names the products. Changing the product on a line clears its rate unit, so it is asked again.
+  - Smallest change: re-emit `create_invoice_from_blend_ticket` from `20270508160000` without the `is_active` test. Apart from one comment that states the rule, the rest of the body, and its arguments, settings and grants, stay the same.
+- **B. Rate unit (issue 4784, part 1).** A recipe stores a rate but not its unit. Picking a recipe on a manual blend ticket leaves each line's rate unit blank, and the ticket cannot be saved while a line with a rate above zero has no rate unit. Lines typed by hand on that screen follow the same rule, as job lines do. The message names the products. Picking or changing the product on a line clears its rate unit, so it is asked again.
   - Blank alone is not enough: the invoice reads a blank unit as the product's usual unit, which is the same guess.
 - **Who may act:** unchanged. The invoice function keeps its role, own-ticket and page checks; `create_blend_ticket` is not touched.
 - **Screen for A:** the ticket page reads only active services and calls a switched-off one "Saved service unavailable". It now shows the service's name with "(switched off)". It does not promise a charge: a customer's own rate can be zero, and grower-share acres carry no separate fee. A switched-off service is offered only on the ticket that already has it.
@@ -56,7 +56,7 @@ Screen (unit tests plus the running app):
 - S4. No check on the form compares the recipe's quantity with a guessed unit.
 - S5. The ticket page names a switched-off service on the ticket that has it, and does not offer it on others.
 
-- S6. Changing the product on a line clears its rate unit.
+- S6. Picking or changing the product on a line clears its rate unit.
 
 ## Out of scope
 

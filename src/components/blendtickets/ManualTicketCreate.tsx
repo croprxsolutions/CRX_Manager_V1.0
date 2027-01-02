@@ -838,8 +838,8 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
                   value={product.product_id || ''}
                   onChange={(value) => {
                     updateProduct(product.tempId, 'product_id', value || null);
-                    // The rate unit was picked for the other product; ask again.
-                    if (product.product_id && product.product_id !== value) updateProduct(product.tempId, 'rate_per_acre_unit', '');
+                    // The rate unit was picked for another product, or for none; ask again.
+                    if ((product.product_id || '') !== value) updateProduct(product.tempId, 'rate_per_acre_unit', '');
                     const selected = allProducts.find(p => p.id === value);
                     if (selected) {
                       updateProduct(product.tempId, 'product_name', selected.product_name);

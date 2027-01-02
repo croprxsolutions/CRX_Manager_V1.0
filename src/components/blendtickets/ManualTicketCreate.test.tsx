@@ -515,12 +515,14 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     await waitFor(() => expect(mocks.rpc).toHaveBeenCalledTimes(1));
   });
 
-  it('asks for the rate unit again when the product on a line is changed', async () => {
+  it('asks for the rate unit again when the product on a line is picked or changed', async () => {
     render(<ManualTicketCreate {...defaultProps} />);
     fireEvent.click(screen.getByRole('button', { name: /add product/i }));
     fireEvent.change(await screen.findByRole('combobox', { name: 'Rate unit per acre for product' }), { target: { value: 'oz' } });
     const productInput = await chooseSearchOption('Select Product', 'Roundup PowerMax');
-    expect(screen.getByRole('combobox', { name: 'Rate unit per acre for Roundup PowerMax' })).toHaveValue('oz');
+    const rateUnit = screen.getByRole('combobox', { name: 'Rate unit per acre for Roundup PowerMax' });
+    expect(rateUnit).toHaveValue('');
+    fireEvent.change(rateUnit, { target: { value: 'oz' } });
 
     fireEvent.click(productInput);
     fireEvent.change(productInput, { target: { value: 'Atraz' } });

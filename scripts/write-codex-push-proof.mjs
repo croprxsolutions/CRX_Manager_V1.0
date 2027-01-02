@@ -3784,16 +3784,24 @@ export function timeoutMessage(timeoutSec) {
   );
 }
 
+// A note someone wrote for this step, by its real path: a .md or .txt file that is not hidden. Naming .env.local or a key
+// file by mistake, or through a link, is refused before it is read, so it is neither printed nor sent (Luna MED, 2027-01-02).
+export function noteFile(file) {
+  const real = realpathSync.native(String(file ?? ""));
+  if (!/^[^.].*\.(?:md|txt)$/i.test(path.basename(real)) || !statSync(real).isFile()) throw new Error("Give a plain .md or .txt note, never another kind of file.");
+  return real;
+}
+
 // The cause is written from a model's answer, so it comes from a file and never through a shell command line (Sol HIGH,
 // 2027-01-02). One plain line: no control, format or line-separator characters, so it prints as one line.
 export function readRootCause(file) {
   let text = "";
   try {
-    const { size } = statSync(String(file ?? ""));
-    if (size <= 2000) text = readFileSync(file, "utf8").trim();
-  } catch { /* unreadable: refused below */ }
+    const note = noteFile(file);
+    if (statSync(note).size <= 2000) text = readFileSync(note, "utf8").trim();
+  } catch { /* unreadable or not a note: refused below */ }
   if (!text || text.length > 500 || /[\p{C}\p{Zl}\p{Zp}]/u.test(text)) {
-    throw new Error("--after-root-cause needs a file that holds the root cause in one plain line (at most 500 characters).");
+    throw new Error("--after-root-cause needs a .md or .txt file that holds the root cause in one plain line (at most 500 characters).");
   }
   return text;
 }

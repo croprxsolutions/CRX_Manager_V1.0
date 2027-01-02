@@ -207,11 +207,13 @@ if (part(1)) {
     assert.throws(() => readPacket(file), /Keep only the functions involved/);
     writeFileSync(file, "a\r\nb\r\n");
     assert.equal(readPacket(file), "a\nb");
+    writeFileSync(path.join(dir, ".env.local"), "SAMPLE=1");
     let calls = 0;
     const spawn = () => { calls += 1; return { status: 1, stdout: "", stderr: "" }; };
     assert.equal(main(["--root-cause", file], { resolveCodex: () => "codex-stub", spawn }), EXIT_DID_NOT_RUN, "root cause: a failed run exits 2");
     assert.equal(main(["--root-cause", path.join(dir, "none.md")], { resolveCodex: () => "codex-stub", spawn }), EXIT_DID_NOT_RUN, "root cause: a missing packet exits 2");
-    assert.equal(calls, 1, "root cause: a missing packet calls no model");
+    assert.equal(main(["--root-cause", path.join(dir, ".env.local")], { resolveCodex: () => "codex-stub", spawn }), EXIT_DID_NOT_RUN, "root cause: a settings file is refused");
+    assert.equal(calls, 1, "root cause: a missing packet or a settings file calls no model");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -70,6 +70,7 @@ import {
   createSanitizedReviewWorkspace,
   fixedGitExecutable,
   isReleaseReview,
+  noteFile,
   removeSanitizedReviewWorkspace,
   runCodexWithSandboxFallback,
   solTargetRef,
@@ -461,7 +462,7 @@ export function runLunaReview({
 // The packet quotes reviewed code, which may be hostile, so it is a file read here and sent on stdin: nothing in it
 // reaches a shell, and Astra runs with Sol's own locks (credential files denied, no connectors, no writes, no network).
 export function readPacket(file) {
-  const bytes = readFileSync(file);
+  const bytes = readFileSync(noteFile(file));
   if (bytes.length > PACKET_MAX_BYTES) throw new Error(`The packet is ${bytes.length} bytes; the limit is ${PACKET_MAX_BYTES}. Keep only the functions involved.`);
   const text = bytes.toString("utf8").replace(/\r/g, "").trim();
   if (!text) throw new Error("The packet file is empty.");

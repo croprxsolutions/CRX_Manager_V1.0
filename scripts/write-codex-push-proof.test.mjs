@@ -2676,9 +2676,17 @@ not json
         const causeFile = (text) => { const file = path.join(causeDir, "cause.txt"); writeFileSync(file, text); return file; };
         assert.equal(parseArgs(["--after-root-cause", causeFile("\uFEFFtwo places round `the` $(same) line\r\n")]).rootCause, "two places round `the` $(same) line", "root cause: the file's one line is read as is");
         for (const [text, why] of [["", "empty"], ["one\ntwo", "two lines"], ["a\u2028b", "a line separator"], ["a\u001b[2Jb", "a terminal code"], ["x".repeat(501), "too long"], ["x".repeat(5000), "far too long"]]) {
-          assert.throws(() => parseArgs(["--after-root-cause", causeFile(text)]), /needs a file that holds the root cause in one plain line/, `root cause: refuses ${why}`);
+          assert.throws(() => parseArgs(["--after-root-cause", causeFile(text)]), /needs a .md or .txt file that holds the root cause in one plain line/, `root cause: refuses ${why}`);
         }
-        for (const argv of [["--after-root-cause"], ["--after-root-cause", "--dry-run"], ["--after-root-cause", causeDir]]) assert.throws(() => parseArgs(argv), /needs a file that holds/, "root cause: a readable file is required");
+        // Never a credential file, named by mistake or through a link.
+        for (const name of [".env.local", ".env.txt", "id_rsa", "key.pem"]) {
+          writeFileSync(path.join(causeDir, name), "SAMPLE=1");
+          assert.throws(() => parseArgs(["--after-root-cause", path.join(causeDir, name)]), /needs a .md or .txt file/, `root cause: refuses ${name}`);
+        }
+        let linked = false;
+        try { symlinkSync(path.join(causeDir, "key.pem"), path.join(causeDir, "link.txt")); linked = true; } catch { /* Windows may not allow links */ }
+        if (linked) assert.throws(() => parseArgs(["--after-root-cause", path.join(causeDir, "link.txt")]), /needs a .md or .txt file/, "root cause: refuses a link to another kind of file");
+        for (const argv of [["--after-root-cause"], ["--after-root-cause", "--dry-run"], ["--after-root-cause", causeDir]]) assert.throws(() => parseArgs(argv), /needs a .md or .txt file that holds/, "root cause: a readable file is required");
       } finally {
         rmSync(causeDir, { recursive: true, force: true });
       }

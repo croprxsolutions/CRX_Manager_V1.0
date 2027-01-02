@@ -1,47 +1,63 @@
 #!/usr/bin/env node
 /**
- * Runs every smoke chain that names this file as its "container_prover" in smoke-specs.json.
- * Those chains create orders, quotes or invoices. A rollback does not give a document number back, so against the live
- * database each run would leave a gap in the real numbering; they are container_only and run here instead.
+ * Runs the smoke chains on a freshly built database; the "Database smoke chains" GitHub job runs this every night.
+ * Every chain in smoke-specs.json and every smoke-*.sql file here runs, except those listed with a reason in
+ * smoke-chains-not-run.json, so a new chain is covered without registering it anywhere else.
  * Builds the real schema through undo-paths/harness.mjs (production baseline, then this checkout's migrations except the
- * few that file lists as skipped) in a container with no network. Adds invented people and two products, one of them
- * without a stock row, then runs each chain in its own transaction. Removes only the container it made.
+ * few that file lists as skipped) in a container with no network, adds invented starter data, then runs each chain in
+ * its own rolled-back transaction. Removes only the container it made.
  * Run: node scripts/smoke/prove-smoke-chains-real-schema.mjs   (needs Docker). Prints SMOKE_CHAINS_PROOF_PASS.
+ * Name chain files to run only those, listed as not run or not: ... prove-smoke-chains-real-schema.mjs smoke-quote-line-math.sql
  */
-import { readFileSync } from 'node:fs';
-import { basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { interpretResult } from './interpret-result.mjs';
 
 process.env.UNDO_PATHS_CONTAINER ||= `crx-smoke-chains-${process.pid}-${Date.now().toString(36)}`;
-const { buildContainer, id, psql, removeContainer, seedUsers } = await import('./undo-paths/harness.mjs');
+const { buildContainer, psql, removeContainer, seedUsers } = await import('./undo-paths/harness.mjs');
 
-const SELF = basename(fileURLToPath(import.meta.url));
-const { specs } = JSON.parse(readFileSync(new URL('./smoke-specs.json', import.meta.url), 'utf8'));
-const chains = [...new Set(Object.values(specs).filter((s) => s.container_prover === SELF).map((s) => s.chain))];
-if (chains.length === 0) throw new Error(`no chain in smoke-specs.json names ${SELF}`);
+const here = (file) => new URL(`./${file}`, import.meta.url);
+const read = (file) => readFileSync(here(file), 'utf8').replaceAll('\r\n', '\n');
+const all = [...new Set([
+  ...Object.values(JSON.parse(read('smoke-specs.json')).specs).map((s) => s.chain),
+  ...readdirSync(here('')).filter((f) => /^smoke-.*\.sql$/.test(f)),
+])].sort();
+const missing = all.filter((f) => !existsSync(here(f)));
+if (missing.length > 0) throw new Error(`smoke-specs.json names chains that do not exist: ${missing.join(', ')}`);
+const { chains: notRun } = JSON.parse(read('smoke-chains-not-run.json'));
+const gone = Object.keys(notRun).filter((f) => !all.includes(f));
+if (gone.length > 0) throw new Error(`smoke-chains-not-run.json names chains that no longer exist: ${gone.join(', ')}`);
+
+const asked = process.argv.slice(2);
+const unknown = asked.filter((f) => !all.includes(f));
+if (unknown.length > 0) throw new Error(`no such smoke chain: ${unknown.join(', ')}`);
+const chains = asked.length > 0 ? asked : all.filter((f) => !Object.hasOwn(notRun, f));
+if (asked.length === 0) console.log(`NOT RUN ${all.length - chains.length} of ${all.length} chains; smoke-chains-not-run.json gives the reasons`);
 
 try {
   buildContainer();
   seedUsers();
-  psql(`SET session_replication_role = replica;
-    INSERT INTO public.customers (id, farm_name, is_active) VALUES
-      ('${id('c1')}', '[PROVER] Farm', true), ('${id('c2')}', '[PROVER] Landlord', true);
-    INSERT INTO public.products (id, product_name, sku, product_form, inventory_unit, unit_size, rate_unit, container_unit,
-        current_cost, tier1_price, tier2_price, tier3_price, pricing_version, is_active)
-      VALUES ('${id('f1')}', '[PROVER] Herbicide', 'PROVER-1', 'liquid', 'Gal', 'gal', 'oz', 'Gal', 6, 10, 10, 10, 1, true),
-             ('${id('f2')}', '[PROVER] No Stock Row', 'PROVER-2', 'liquid', 'Gal', 'gal', 'oz', 'Gal', 7, 10, 10, 10, 1, true);
-    INSERT INTO public.warehouses (name, is_active) SELECT 'Main Warehouse', true
-      WHERE NOT EXISTS (SELECT 1 FROM public.warehouses WHERE name = 'Main Warehouse');
-    INSERT INTO public.inventory (product_id, location, unit_size, quantity_available, quantity_prebooked, quantity_on_order)
-      VALUES ('${id('f1')}', 'Main Warehouse', 'gal', 100000, 0, 0);`, { user: 'supabase_admin' });
+  psql(read('fixtures/smoke-chains-starter-data.sql'), { user: 'supabase_admin' });
   const failed = chains.filter((chain) => {
-    const r = psql(readFileSync(new URL(`./${chain}`, import.meta.url), 'utf8'), { allowFailure: true });
-    const passed = r.status !== 0 && /^(?:psql:[^\n]*)?ERROR:\s+SMOKE_PASS_ROLLBACK\b/m.test(r.stderr);
-    console.log(passed ? `PASS ${chain}` : `FAIL ${chain}\n${r.stderr || r.stdout}`);
+    const sql = read(chain);
+    // One transaction per chain: psql stops at the first error and disconnects, which rolls everything back.
+    // A chain that opens its own transaction is sent as it is.
+    const r = psql(`SET statement_timeout = '120s';\n${/^BEGIN(?: (?:TRANSACTION|ISOLATION)[^;]*)?;/im.test(sql) ? '' : 'BEGIN;\n'}${sql}`, { allowFailure: true });
+    // Most chains close by raising SMOKE_PASS_ROLLBACK. A few roll back and then print a ..._PASS line, which psql reaches only
+    // if nothing before it failed.
+    const { pass, message } = interpretResult(r.stderr);
+    const passed = r.status === 0 ? /^\s*[A-Z0-9_]+_PASS(?:_ROLLBACK)?\s*$/m.test(r.stdout) : pass;
+    console.log(passed ? `PASS ${chain}` : `FAIL ${chain} :: ${r.status === 0 ? 'finished without its pass message' : message}`);
+    if (!passed) console.log(r.stderr.trimEnd());
     return !passed;
   });
-  if (failed.length > 0) throw new Error(`${failed.length} of ${chains.length} chains failed: ${failed.join(', ')}`);
-  console.log(`SMOKE_CHAINS_PROOF_PASS ${chains.length} chains`);
+  if (failed.length > 0) {
+    console.error(`${failed.length} of ${chains.length} chains failed. Each one checks a money, stock, quote or permission rule. If a`
+      + ' change on purpose moved the rule, update the chain. If a new chain needs its own starter data, list it with the reason in'
+      + ' scripts/smoke/smoke-chains-not-run.json.');
+    process.exitCode = 1;
+  } else {
+    console.log(`SMOKE_CHAINS_PROOF_PASS ${chains.length} chains`);
+  }
 } finally {
   removeContainer();
 }

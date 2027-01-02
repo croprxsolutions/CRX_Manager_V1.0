@@ -1608,6 +1608,55 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     }));
   });
 
+  it('a mistyped chemical price stops Save, Preview, Print and Email; a blank and a real price still save', async () => {
+    const existingFrom = mockFrom.getMockImplementation()!;
+    const linesFrom = makeFromMock({
+      invoice_items: { data: [{
+        id: 'chem-1', product_id: 'product-1', description: 'Example chemical', rate_per_acre: 16, rate_unit: 'oz',
+        quantity: 1, unit_size: 'Gal', unit_price_cents: 6500, extended_cents: 6500, cost_cents: 0, sort_order: 0,
+        price_source: 'tier', product_form: 'liquid',
+      }] },
+      products: { data: [{ id: 'product-1', inventory_unit: 'Gal' }] },
+    });
+    mockFrom.mockImplementation((table: string) =>
+      table === 'invoice_items' || table === 'products' ? linesFrom(table) : existingFrom(table),
+    );
+    mockRpc.mockImplementation(async (name: string) => ({
+      data: name === 'save_field_app_invoice' ? { invoice_ids: ['inv-solo'], invoice_group_id: null, saved_location_ids: [] } : { success: true },
+      error: null,
+    }));
+    await renderPage();
+    await screen.findByText(/Field Application INV-1001/);
+    // Preview shows once the invoice has a field.
+    fireEvent.click(screen.getByRole('button', { name: /Select Locations/i }));
+    fireEvent.click(await screen.findByTestId('mock-select-one-field'));
+    await screen.findByRole('button', { name: /^Preview$/i });
+    fireEvent.click(screen.getByRole('button', { name: /^Chemicals/ }));
+    const price = () => screen.getByRole('textbox', { name: 'Unit price for Example chemical' }) as HTMLInputElement;
+    const type = (text: string) => {
+      fireEvent.change(price(), { target: { value: '' } });
+      for (const key of text) fireEvent.change(price(), { target: { value: price().value + key } });
+      fireEvent.blur(price());
+    };
+    const sent = (name: string) => mockRpc.mock.calls.filter((c) => c[0] === name);
+
+    type('-12.50');
+    for (const button of [/^Save$/i, /^Preview$/i, /^Print$/i, /^Email$/i]) {
+      mockToast.mockClear();
+      await act(async () => fireEvent.click(screen.getByRole('button', { name: button })));
+      expect(mockToast).toHaveBeenCalledWith('error', "Price for Example chemical: Can't be negative");
+    }
+    expect(sent('save_field_app_invoice')).toHaveLength(0);
+    expect(sent('preview_field_app_invoice_split')).toHaveLength(0);
+    expect(price()).toHaveValue('-12.50');
+
+    type('12.50');
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+    const line = (sent('save_field_app_invoice')[0][1] as { p_chemicals: Record<string, unknown>[] }).p_chemicals[0];
+    expect(line).toMatchObject({ unit_price_cents: 1250, manual_override: true });
+    expect(line).not.toHaveProperty('price_draft');
+  });
+
   it('discards loaded invoice fields and its confirmation when the production route opens a new invoice', async () => {
     const page = render(<FieldApplicationInvoiceRoute />);
     await screen.findByText(/Field Application INV-1001/);

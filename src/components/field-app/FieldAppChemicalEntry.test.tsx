@@ -151,35 +151,35 @@ describe('FieldAppChemicalEntry', () => {
     for (let i = 1; i <= text.length; i++) {
       const step = text.slice(0, i);
       fireEvent.change(box, { target: { value: step } });
-      if (!step.endsWith('.')) expect(box.value).toBe(step); // jsdom blanks "12."; a browser keeps it
+      expect(box.value).toBe(step);
     }
     fireEvent.blur(box);
     expect(box.value).toBe((cents / 100).toFixed(2));
     expect(document.querySelector('output')!.textContent).toBe(String(cents));
   });
 
-  // Mason's 2026-09-03 decision: a price with more than two decimals is REFUSED.
-  // For a live-typing box that means the keystroke is ignored — the line keeps
-  // its last accepted price and NO $0 manual override is produced. Before this,
-  // "70.005" was truncated to 7000 cents and flagged as a manual override.
-  it('refuses a third decimal digit in the unit price: no change is emitted', async () => {
-    const onChange = vi.fn();
-    await renderEntry({ chemicals: [makeLine()], onChemicalsChange: onChange });
+  // Typed one key at a time over 65.00. Taking keys back turned -12.50 into $2.50, 1e55 into $5 and -50 into $0.
+  it.each([
+    ['-50', "Can't be negative"], ['-12.50', "Can't be negative"], ['1e5', 'Numbers only'], ['1e55', 'Numbers only'],
+    ['12.3.4', 'Numbers only'], ['50-', 'Numbers only'], ['70.005', '2 decimals max'],
+  ])('keeps a mistyped price (%s) in the box with a note, and leaving the box does not tidy it', async (text, note) => {
+    function Page() {
+      const [lines, setLines] = useState([makeLine()]);
+      return <FieldAppChemicalEntry chemicals={lines} onChemicalsChange={setLines} totalAppliedAcres={50} />;
+    }
+    await act(async () => { render(<ToastProvider><Page /></ToastProvider>); });
+    const box = screen.getByRole('textbox', { name: /^Unit price for/ }) as HTMLInputElement;
+    fireEvent.change(box, { target: { value: '' } });
+    for (const key of text) fireEvent.change(box, { target: { value: box.value + key } });
+    fireEvent.blur(box);
+    expect(box).toHaveValue(text);
+    expect(box).toBeInvalid();
+    expect(screen.getByRole('alert')).toHaveTextContent(note);
 
-    const priceInput = screen.getByDisplayValue('65.00');
-    fireEvent.change(priceInput, { target: { value: '70.005' } });
-
-    expect(onChange).not.toHaveBeenCalled();
-    // The box still shows the last accepted price.
-    expect(screen.getByDisplayValue('65.00')).toBeInTheDocument();
-  });
-
-  it('refuses "1e5" in the unit price instead of making it a $0 price for every farm', async () => {
-    const onChange = vi.fn();
-    await renderEntry({ chemicals: [makeLine()], onChemicalsChange: onChange });
-    fireEvent.change(screen.getByDisplayValue('65.00'), { target: { value: '1e5' } });
-    expect(onChange).not.toHaveBeenCalled();
-    expect(screen.getByDisplayValue('65.00')).toBeInTheDocument();
+    fireEvent.change(box, { target: { value: '' } });
+    fireEvent.blur(box);
+    expect(box).toHaveValue('');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('Phase 1 footer banner reflects primaryCustomerTier prop (tells applicator whose tier is previewed)', async () => {

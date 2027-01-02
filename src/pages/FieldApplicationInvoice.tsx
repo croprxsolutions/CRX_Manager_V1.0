@@ -27,6 +27,7 @@ import { fetchAllRows, pageWithList } from '../lib/pagedRead';
 import { belowCostRefusal } from '../lib/belowCostApproval';
 import { changedPricesMessage, linePrices, type LinePrices } from '../lib/fieldInvoicePrices';
 import { DISCOUNT_EARNED_INPUT_MESSAGE, parseDiscountEarnedCents } from '../lib/parseCents';
+import { linePriceProblem } from '../lib/priceProblem';
 import { invoiceDateTooFarProblem, latestInvoiceDate, todayInBusinessTz } from '../lib/dateUtils';
 import { RECEIPT_TERMS, dueDateFromTerms } from '../lib/paymentTerms';
 import { billableAcres, acreDivergence, appliedMatchesSystem } from '../lib/fieldGeometry';
@@ -831,10 +832,16 @@ export default function FieldApplicationInvoice() {
     navigate({ search: '' }, { replace: true });
   };
 
-  // A typed Discount Earned that is not a plain dollar amount. Save, Print and Email all refuse
+  const chemicalPriceRefused = (): boolean => {
+    const problem = linePriceProblem(chemicals.map((c) => ({ ...c, description: c.product_name })));
+    if (problem) toast('error', problem);
+    return problem != null;
+  };
+  // A mistyped chemical price, or a typed Discount Earned that is not a plain dollar amount. Save, Print and Email all refuse
   // while one is on screen, so a refused amount never becomes a silent $0 on a saved invoice or
   // on a PDF sent to the customer (Codex review, PR #893).
-  const discountInputRefused = (): boolean => {
+  const typedAmountRefused = (): boolean => {
+    if (chemicalPriceRefused()) return true;
     if (!Object.values(discountByCustomer).some((entry) => parseDiscountEarnedCents(entry.dollars) === null)) return false;
     toast('error', DISCOUNT_EARNED_INPUT_MESSAGE);
     return true;
@@ -1951,6 +1958,7 @@ export default function FieldApplicationInvoice() {
       toast('error', 'Select at least one location first');
       return;
     }
+    if (chemicalPriceRefused()) return;
     setPreviewing(true);
     // Snapshot the input version this request is being computed for. Any pricing change while
     // the RPC is in flight bumps previewReqRef, and the check at the response below then throws
@@ -2170,7 +2178,7 @@ export default function FieldApplicationInvoice() {
       toast('error', 'Enter a valid diluent / carrier-water rate (a number 0 or greater, gal/acre), or leave it blank.');
       return;
     }
-    if (discountInputRefused()) return;
+    if (typedAmountRefused()) return;
     // The invoice this save writes to: the routed one, or the one an earlier Save on this
     // still-/new page already created. Only when neither exists does the save CREATE.
     const targetInvoiceId = id || createdInvoiceIdRef.current;
@@ -2960,7 +2968,7 @@ export default function FieldApplicationInvoice() {
       toast('error', 'Save the invoice before printing.');
       return;
     }
-    if (discountInputRefused()) return;
+    if (typedAmountRefused()) return;
     // KI-14: a custom due date with no date would otherwise print the terms' date.
     const printTerms = termsFor(customerForThisInvoice ?? pdfSnapshot.customer_id);
     if (printTerms.choice === CUSTOM_DUE && !printTerms.dueDate) {
@@ -2999,7 +3007,7 @@ export default function FieldApplicationInvoice() {
       toast('info', 'This $0 invoice is recorded and shown in the account summary, but is not emailed.');
       return;
     }
-    if (discountInputRefused()) return;
+    if (typedAmountRefused()) return;
     await runCriticalAction({
       action: async () => {
         const { data: cust } = await supabase

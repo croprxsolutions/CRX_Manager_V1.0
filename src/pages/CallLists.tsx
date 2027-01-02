@@ -12,7 +12,7 @@ import { useToast } from '../components/ui/Toast';
 import { assertRpcResult, supabase } from '../lib/db';
 import { Sentry } from '../lib/sentry';
 import { formatCents } from '../lib/money';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../lib/parseCents';
+import { MONEY_PRECISION_MESSAGE, parseDollarsToCents, readDollarEntry } from '../lib/parseCents';
 import { ALLOWED_CROPS, type CropValue } from '../lib/crops';
 import { toSentryError } from '../lib/sentryError';
 import { DEFAULT_STALE_QUOTE_DAYS, getCallListStaleQuotes, rowsOf, type CallListBaseRow, type CallListPage, type CallListPayload, type StaleQuoteRow } from '../lib/callLists';
@@ -481,7 +481,7 @@ export default function CallLists() {
     let prepayThresholdCents: number | null = null;
     if (selectedList === 'prepay') {
       const parsedThreshold = minPriorSpend.trim() === '' ? DEFAULT_MIN_PRIOR_SPEND_CENTS : parseDollarsToCents(minPriorSpend);
-      if (parsedThreshold === null) { toast('error', `Minimum prior spend: ${MONEY_PRECISION_MESSAGE}`); return; }
+      if (parsedThreshold === null) { toast('error', `Minimum prior spend: ${readDollarEntry(minPriorSpend).problem ?? MONEY_PRECISION_MESSAGE}`); return; }
       prepayThresholdCents = Math.max(0, parsedThreshold);
     }
     requestSeq.current += 1;

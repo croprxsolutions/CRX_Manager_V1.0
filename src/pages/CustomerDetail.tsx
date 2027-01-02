@@ -36,7 +36,7 @@ import CustomerHeaderActions from '../components/customers/CustomerHeaderActions
 import type { Customer, CustomerAddress, CommissionSplit, Quote, Order, Delivery, DeliveryRemainder, Field, LinkedEntityType, ActivityFeedItem, ARAgingRow, ARAgingPricedRow } from '../types';
 import type { Json } from '../types/supabase';
 import { Sentry } from '../lib/sentry';
-import { POSITIVE_AMOUNT_MESSAGE, readDollarEntry } from '../lib/parseCents';
+import { readDollarEntry } from '../lib/parseCents';
 import { formatUSD as fmt } from '../lib/money';
 import { fetchAllRows, fetchAllRowsForIds } from '../lib/pagedRead';
 import { fetchCustomerStatement } from '../lib/customerStatement';
@@ -335,6 +335,8 @@ export default function CustomerDetail() {
 
   // Track dirty state for unsaved changes warning
   const [isDirty, setIsDirty] = useState(false);
+  // The credit limit as typed, until the box is left with an amount in it. Save refuses one it cannot read.
+  const [creditLimitText, setCreditLimitText] = useState<string | null>(null);
   const [financingDirty, setFinancingDirty] = useState(false);
   const [financingSaving, setFinancingSaving] = useState(false);
   const initialLoadDone = useRef(false);
@@ -462,6 +464,7 @@ export default function CustomerDetail() {
     // batch. There is no intermediate empty-address or partially-updated form.
     loadedCustomerRef.current = loadedCustomer;
     setCustomer(loadedCustomer);
+    setCreditLimitText(null);
     customerRowVersionRef.current = finalRowVersion;
     loadedDefaultSplitRef.current = loadedCustomer.default_commission_split ?? null;
     defaultSplitTouchedRef.current = false;
@@ -669,6 +672,7 @@ export default function CustomerDetail() {
     loadedCustomerRef.current = blank;
     loadedAddressesRef.current = noAddresses;
     setCustomer(blank);
+    setCreditLimitText(null);
     setAddresses(noAddresses);
     setCrops([]);
     setParentName('');
@@ -1122,6 +1126,12 @@ export default function CustomerDetail() {
     }
     if (!customer.farm_name) {
       toast('error', 'Farm name is required');
+      return;
+    }
+
+    const creditLimitProblem = readDollarEntry(creditLimitText ?? '').problem;
+    if (creditLimitProblem) {
+      toast('error', `Credit limit: ${creditLimitProblem}`);
       return;
     }
 
@@ -1911,19 +1921,19 @@ export default function CustomerDetail() {
                   label="Credit limit"
                   id="customer-credit-limit"
                   before="$"
-                  type="number"
-                  min={0}
-                  step={100}
+                  type="text"
+                  inputMode="decimal"
                   disabled={!isAdmin}
-                  value={customer.credit_limit_cents != null ? (customer.credit_limit_cents as number) / 100 : ''}
+                  value={creditLimitText ?? (customer.credit_limit_cents != null ? (customer.credit_limit_cents as number) / 100 : '')}
                   onChange={(e) => {
-                    // Half a number ("1e", "12-") reaches here as blank: refused too, so it is not read as $0.
-                    const { cents, problem } = e.target.validity.badInput ? { cents: null, problem: POSITIVE_AMOUNT_MESSAGE } : readDollarEntry(e.target.value);
-                    // null = more than two decimals, or not an amount. Refuse the keystroke rather than
-                    // store 0: a $0 credit limit disables the credit check on quick deliveries.
-                    if (cents === null) { toast('error', problem); return; }
-                    update('credit_limit_cents', cents);
+                    setCreditLimitText(e.target.value);
+                    // Text that is no amount leaves the last good limit, and Save stops on it: a $0
+                    // credit limit turns off the credit check on quick deliveries.
+                    const { cents } = readDollarEntry(e.target.value);
+                    if (cents === null) setIsDirty(true);
+                    else update('credit_limit_cents', cents);
                   }}
+                  onBlur={() => { if (!readDollarEntry(creditLimitText ?? '').problem) setCreditLimitText(null); }}
                 />
                 <Input id="customer-payment-terms" label="Payment terms" className="min-h-11 md:min-h-0" value={customer.payment_terms || ''} onChange={(e) => update('payment_terms', e.target.value)} />
                 {/* Parent Customer (Farm Group) selector */}

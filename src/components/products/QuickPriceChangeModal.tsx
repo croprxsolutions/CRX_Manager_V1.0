@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { MONEY_PRECISION_MESSAGE, parseDollarsToCents } from '../../lib/parseCents';
+import { MONEY_PRECISION_MESSAGE, readDollarEntry } from '../../lib/parseCents';
 import { pricingDollarInputToCents } from '../../lib/productPricing';
 import type { Product } from '../../types';
 import Button from '../ui/Button';
@@ -24,9 +24,8 @@ interface QuickPriceChangeModalProps {
 
 function amountProblem(typed: string): string | null {
   if (typed.trim() === '') return 'Enter an amount.';
-  if (parseDollarsToCents(typed) === null) return MONEY_PRECISION_MESSAGE;
-  // parseDollarsToCents reads junk as 0 and drops a minus sign; a price must never be saved from either.
-  return pricingDollarInputToCents(typed) === null ? 'Enter a plain dollar amount, such as 12.50.' : null;
+  if (pricingDollarInputToCents(typed) !== null) return null;
+  return readDollarEntry(typed).problem === MONEY_PRECISION_MESSAGE ? MONEY_PRECISION_MESSAGE : 'Enter a plain dollar amount, such as 12.50.';
 }
 
 /**

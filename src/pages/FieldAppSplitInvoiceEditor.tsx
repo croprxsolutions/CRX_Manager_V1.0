@@ -646,8 +646,8 @@ function FieldAppSplitInvoiceEditor() {
         if (l.overridePrice) {
           if (hasExcessPrecision(l.unitPriceDollars)) return `A chemical line's override unit price: ${MONEY_PRECISION_MESSAGE}`;
           const c = dollarsToCents(l.unitPriceDollars);
-          // Reject <= 0 (not just < 0): a malformed entry like "1e5" parses to 0 and must NOT
-          // be accepted as a $0 override (would give product away) — Codex r2 #D.
+          // Reject <= 0 (not just < 0): a $0 override would give product away (Codex r2 #D).
+          // Text that is not an amount ("1e5") reads as null.
           if (c == null || (c <= 0 && !customersOwn)) return 'A chemical line has Override price on but no valid positive unit price.';
         }
       } else if (l.line_kind === 'service') {
@@ -670,8 +670,8 @@ function FieldAppSplitInvoiceEditor() {
         const sum = shareSumPct(l);
         if (Math.abs(sum - 100) > 0.01) return `A customized line's percentages sum to ${sum.toFixed(2)}% — they must total 100%.`;
         // Codex r4 P1: a per-PERSON price override must be a valid positive amount. dollarsToCents
-        // returns 0 for sci-notation ("1e5") and null for blank — both would otherwise post a $0
-        // override and give product away. The round-2 #D fix only covered the LINE-level override;
+        // returns null for a blank or for text that is not an amount ("1e5"); either would otherwise
+        // post a $0 override and give product away. The round-2 #D fix only covered the LINE-level override;
         // this covers the per-share path.
         // Codex round-6 P2: a per-share price override only affects per-unit lines (chemical/service);
         // the calculator ignores override_unit_price_cents for flat-fee lines (allocated from

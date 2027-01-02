@@ -2026,6 +2026,8 @@ const MIGRATION_ONLY_RPCS_WITH_IDEMPOTENCY = new Set<string>([
   'invoice_field_job',
   'return_field_job_invoices',
   'set_field_billing_start_date',
+  // 20270510170000. Private step of create_quick_delivery, which checks the key and binds the receipt. Prune once generated types cover it.
+  '_create_quick_delivery_confirmed',
   // Private batch save implementation shares save_job's keyed receipt across stock paths.
   '_save_job_cost_step2_batch_impl',
   // Private body of refresh_watchdog_flags (20270507090000), re-emitted by 20270507170000: it checks and saves the public key.

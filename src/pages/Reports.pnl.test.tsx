@@ -45,13 +45,14 @@ import Reports from './Reports';
 import { readPnlCommissionDetail, sumCents } from '../lib/pnlCommissionDetail';
 import { exportToCSV } from '../lib/csvExport';
 
+const share = (cents: number) => Math.round((cents / 150025) * 1000) / 10;
 /** A P&L of $1,500.25 billed at a cost of $1,000.10, with this commission. */
 const pnl = (cents: number) => [
   { line_item: 'Revenue', amount: 1500.25, pct_of_revenue: 100 },
   { line_item: 'Cost of Goods Sold', amount: 1000.1, pct_of_revenue: 66.7 },
   { line_item: 'Gross Profit', amount: 500.15, pct_of_revenue: 33.3 },
-  { line_item: 'Commissions', amount: cents / 100, pct_of_revenue: 11.4 },
-  { line_item: 'Net Profit', amount: (50015 - cents) / 100, pct_of_revenue: 21.9 },
+  { line_item: 'Commissions', amount: cents / 100, pct_of_revenue: share(cents) },
+  { line_item: 'Net Profit', amount: (50015 - cents) / 100, pct_of_revenue: share(50015 - cents) },
 ];
 const withAmount = (line: string, amount: number, cents = 17102) => pnl(cents).map((r) => (r.line_item === line ? { ...r, amount } : r));
 const entry = (kind: 'earned' | 'return', id: string, amount_cents: number, more: Record<string, unknown> = {}) => ({
@@ -106,6 +107,20 @@ describe('reading the commission detail', () => {
   });
 });
 
+describe('the share of revenue', () => {
+  const read = (rows: [number, number][]) => readPnlCommissionDetail({ start_date: '2027-01-01', end_date: '2027-01-31', earned_cents: 0, adjustment_cents: 0, net_cents: 0, entries: [],
+    pnl: ['Revenue', 'Cost of Goods Sold', 'Gross Profit', 'Commissions', 'Net Profit'].map((line_item, i) => ({ line_item, amount: rows[i][0], pct_of_revenue: rows[i][1] })) }, '2027-01-01', '2027-01-31');
+
+  it('is taken as the database rounds it, with and without revenue', () => {
+    for (const rows of [
+      [[0, 100], [0, 0], [0, 0], [0, 0], [0, 0]],
+      [[-5, 100], [1, 0], [-6, 0], [0, 0], [-6, 0]],
+      [[20, 100], [0.01, 0.1], [19.99, 100], [0, 0], [19.99, 100]],  // halves: 0.05 and 99.95
+      [[0.03, 100], [0.01, 33.3], [0.02, 66.7], [0, 0], [0.02, 66.7]],
+    ] as [number, number][][]) expect(read(rows).pnl).toHaveLength(5);
+  });
+});
+
 describe('adding up the commission detail', () => {
   it('is exact when the parts are larger than a number can add', () => {
     const big = Number.MAX_SAFE_INTEGER;
@@ -120,6 +135,12 @@ describe('adding up the commission detail', () => {
 describe('a day in the commission detail', () => {
   const read = (date: string) => readPnlCommissionDetail(detail({ p_start_date: '2026-12-01', p_end_date: '2028-12-31' },
     [entry('earned', 'c1', 1900, { date })]), '2026-12-01', '2028-12-31').entries[0].date;
+
+  it('may be in a range that ends past the year 9999', () => {
+    const args = { p_start_date: '2027-01-01', p_end_date: '10000-12-31' };
+    expect(readPnlCommissionDetail(detail(args, SALE), args.p_start_date, args.p_end_date).entries).toHaveLength(3);
+    expect(() => readPnlCommissionDetail(detail(args, [entry('earned', 'c1', 1, { date: '2026-12-31' })]), args.p_start_date, args.p_end_date)).toThrow(/outside the dates/);
+  });
 
   it('has to exist', () => {
     for (const day of ['2026-12-31', '2027-01-01', '2028-02-29']) expect(read(day)).toBe(day);
@@ -233,6 +254,8 @@ describe('P&L', () => {
     ['an entry of nothing', { entries: [...SALE, entry('return', '3', 0)] }],
     ['a sale that earned less than nothing', { entries: [entry('earned', 'c1', 18541), entry('earned', 'c2', -1), SALE[1], SALE[2]] }],
     ['a sale with no invoice', { entries: [{ ...SALE[0], invoices: [] }, SALE[1], SALE[2]] }],
+    ['an invoice with no id', { entries: [{ ...SALE[0], invoices: [{ id: '', number: 'CS-2027-0001' }] }, SALE[1], SALE[2]] }],
+    ['a wrong share of revenue', { pnl: pnl(17102).map((r) => (r.line_item === 'Commissions' ? { ...r, pct_of_revenue: 11.5 } : r)) }],
     ['a return with an invoice', { entries: [SALE[0], { ...SALE[1], invoices: [{ id: 'i-1', number: 'CS-2027-0001' }] }, SALE[2]] }],
   ])('refuses an answer with %s', async (_what, wrong) => {
     serve((args) => ok(detail(args, SALE, wrong)));
@@ -275,6 +298,25 @@ describe('P&L', () => {
     await waitFor(() => expect(openers()[0]).toBeEnabled());
     expect(screen.getAllByText('$153.66')).toHaveLength(2);
     expect(screen.queryByText('$171.02')).not.toBeInTheDocument();
+  });
+
+  it('reads the detail again when the page reads newer figures while it is open', async () => {
+    let entries = SALE;
+    serve((args) => ok(detail(args, entries)), () => entries.reduce((s, e) => s + e.amount_cents, 0));
+    const view = await showPnl();
+    fireEvent.click(openers()[0]);
+    const dialog = await screen.findByRole('dialog');
+    (await within(dialog).findByRole('link', { name: /CS-2027-0001/ })).focus();
+    entries = [...SALE, entry('return', '3', -1736)];
+    H.auth.profile = { ...H.auth.profile };
+    H.toast = vi.fn();
+    view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
+    expect(await within(dialog).findByText(/The P&L has been updated to match/)).toBeInTheDocument();
+    expect(within(dialog).getByText('Net commission').parentElement).toHaveTextContent('$153.66');
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    expect(asked()).toHaveLength(2);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.getAllByText('$153.66')).toHaveLength(2);
   });
 
   it('ignores an answer that arrives after closing', async () => {
@@ -382,10 +424,13 @@ describe('P&L', () => {
     openers()[1].focus();
     fireEvent.click(openers()[1]);
     await screen.findByText('Net commission');
+    const dialog = screen.getByRole('dialog');
+    within(dialog).getByRole('link', { name: /CS-2027-0001/ }).focus();
     H.phone = false;
     H.auth.profile = { ...H.auth.profile };
     view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
     await waitFor(() => expect(document.querySelectorAll('button[aria-haspopup="dialog"]:enabled')).toHaveLength(2));
+    expect(dialog).toContainElement(document.activeElement as HTMLElement);
     fireEvent.keyDown(document, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(screen.getByRole('table')).toBeInTheDocument();

@@ -5,9 +5,10 @@ import Button from '../ui/Button';
 import DataTable, { type Column } from '../ui/DataTable';
 import { LoadFailedState } from '../ui/EmptyState';
 import Modal from '../ui/Modal';
+import { useIsPhone } from '../../hooks/useIsPhone';
 import { supabase, assertRpcResult } from '../../lib/db';
 import { formatExactCents } from '../../lib/money';
-import { entryLabel, readPnlCommissionDetail, searchEntries, sumCents, type PnlCommissionDetail as Detail, type PnlCommissionEntry } from '../../lib/pnlCommissionDetail';
+import { dayAt, entryLabel, readPnlCommissionDetail, searchEntries, sumCents, type PnlCommissionDetail as Detail, type PnlCommissionEntry } from '../../lib/pnlCommissionDetail';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import type { PnLRow } from '../../types';
@@ -16,9 +17,11 @@ const PAGE = 200;
 const SEARCH_FROM = 10;
 const LINK = 'text-crx-green font-medium underline underline-offset-2 hover:text-crx-green-hover rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green';
 const money = (cents: number | bigint) => formatExactCents(BigInt(cents));
-/** Read as written: a year such as 0027 stays 27. */
-const day = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+const day = (date: string) => dayAt(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const LABEL_TONE: Record<ReturnType<typeof entryLabel>, BadgeVariant> = { Earned: 'default', 'Taken back': 'warning', 'Given back': 'info' };
+
+/** The same lines with other amounts. */
+const differs = (rows: PnLRow[], others: PnLRow[]) => rows.some((row) => others.find((o) => o.line_item === row.line_item)?.amount !== row.amount);
 
 /**
  * Tab from a place that only holds focus (its button went away) when nothing after it can take focus: on to the
@@ -154,7 +157,7 @@ function Totals({ detail }: { detail: Detail }) {
 interface PnlCommissionDetailProps {
   startDate: string;
   endDate: string;
-  /** The P&L on the page when this opened. */
+  /** The P&L on the page. */
   shownPnl: PnLRow[];
   onClose: () => void;
   /** Takes the P&L that came with the detail. Must keep its identity while the dates stay the same. */
@@ -166,12 +169,14 @@ export default function PnlCommissionDetail({ startDate, endDate, shownPnl, onCl
   const [detail, setDetail] = useState<Detail | null>(null);
   const [failed, setFailed] = useState(false);
   const [openedOn] = useState(shownPnl);
-  const pnlChanged = detail !== null && detail.pnl.some((row) => openedOn.find((was) => was.line_item === row.line_item)?.amount !== row.amount);
+  const pnlChanged = detail !== null && differs(detail.pnl, openedOn);
   const request = useRef(0);
   const body = useRef<HTMLDivElement>(null);
+  const isPhone = useIsPhone();
 
   const load = useCallback(async () => {
     const mine = ++request.current;
+    if (body.current?.contains(document.activeElement)) body.current.focus();  // what held focus goes away
     setDetail(null);
     setFailed(false);
     try {
@@ -194,15 +199,20 @@ export default function PnlCommissionDetail({ startDate, endDate, shownPnl, onCl
     return () => { request.current += 1; };
   }, [load]);
 
-  const retry = () => {
-    body.current?.focus();  // the button that was pressed goes away
-    void load();
-  };
+  // The page read its P&L again while this was open: read the detail again, so the two always agree.
+  useEffect(() => {
+    if (detail && shownPnl.length > 0 && differs(detail.pnl, shownPnl)) void load();
+  }, [detail, shownPnl, load]);
+
+  // The table and the phone list are swapped for each other: focus that was on a link in the old one stays in the dialog.
+  useEffect(() => {
+    if (document.activeElement === document.body) body.current?.focus();
+  }, [isPhone]);
 
   return (
     <Modal open onClose={onClose} size="large" title="Commissions" subtitle={`${day(startDate)} to ${day(endDate)}`}>
       <div ref={body} tabIndex={-1} onKeyDown={keepTabInside} className="phone-touch space-y-5 focus:outline-none" aria-busy={!detail && !failed}>
-        {failed ? <LoadFailedState title="The commission detail could not be loaded" onRetry={retry} /> : !detail ? (
+        {failed ? <LoadFailedState title="The commission detail could not be loaded" onRetry={() => { void load(); }} /> : !detail ? (
           <div className="space-y-3" aria-hidden="true">
             <div className="h-20 rounded-lg bg-gray-100 motion-safe:animate-pulse" />
             {Array.from({ length: 4 }, (_, i) => <div key={i} className="h-12 rounded bg-gray-100 motion-safe:animate-pulse" />)}
@@ -216,7 +226,7 @@ export default function PnlCommissionDetail({ startDate, endDate, shownPnl, onCl
             )}
             <Totals detail={detail} />
             <p className="text-sm text-secondary">Commission counts on the day its sale is billed. A return counts on the day it is taken back or given back.</p>
-            <Entries detail={detail} datesReversed={startDate > endDate} />
+            <Entries detail={detail} datesReversed={dayAt(startDate) > dayAt(endDate)} />
           </>
         )}
         <p role="status" className="sr-only">{detail ? `Net commission ${money(detail.netCents)}` : failed ? '' : 'Loading commission detail'}</p>

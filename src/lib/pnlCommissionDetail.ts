@@ -36,11 +36,18 @@ const PNL_LINES = ['Revenue', 'Cost of Goods Sold', 'Gross Profit', COMMISSIONS_
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isTextOrNull = (v: unknown): v is string | null => v === null || typeof v === 'string';
+/** Midnight UTC of a YYYY-MM-DD day, in the year as written: 0027 is not 1927, and 10000 comes after 2027. */
+export function dayAt(day: string): Date {
+  const [year, month, date] = day.split('-').map(Number);
+  const at = new Date(0);
+  at.setUTCFullYear(year, month - 1, date);
+  return at;
+}
 /** A day that exists, written YYYY-MM-DD. */
 const isDay = (v: unknown): v is string => {
-  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
-  const at = new Date(`${v}T00:00:00Z`);
-  return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(v);
+  if (typeof v !== 'string' || !/^\d{4,6}-\d{2}-\d{2}$/.test(v)) return false;
+  const at = dayAt(v);
+  return at.getUTCMonth() + 1 === Number(v.slice(-5, -3)) && at.getUTCDate() === Number(v.slice(-2));
 };
 const isCents = (v: unknown): v is number => Number.isSafeInteger(v);
 
@@ -52,10 +59,10 @@ function readEntry(value: unknown, startDate: string, endDate: string): PnlCommi
   if (!isRecord(value)) refuse('an entry is not a record');
   const { kind, id, date, invoices, amount_cents: cents } = value;
   if ((kind !== 'earned' && kind !== 'return') || typeof id !== 'string' || id === '') refuse('an entry has no kind or id');
-  if (!isDay(date) || date < startDate || date > endDate) refuse('an entry is outside the dates');
+  if (!isDay(date) || dayAt(date) < dayAt(startDate) || dayAt(date) > dayAt(endDate)) refuse('an entry is outside the dates');
   if (!isCents(cents)) refuse('an entry amount is not whole cents');
   if (![value.rep, value.order_id, value.order_number, value.job_id, value.job_number].every(isTextOrNull)) refuse('an entry label is not text');
-  if (!Array.isArray(invoices) || !invoices.every((i) => isRecord(i) && typeof i.id === 'string' && isTextOrNull(i.number))) refuse('an entry has no invoice list');
+  if (!Array.isArray(invoices) || !invoices.every((i) => isRecord(i) && typeof i.id === 'string' && i.id !== '' && isTextOrNull(i.number))) refuse('an entry has no invoice list');
   // As the database writes them: no empty entry, a sale earns on its invoices, and a return is recorded by order, not invoice.
   if (cents === 0 || (kind === 'earned' ? cents < 0 || invoices.length === 0 : invoices.length > 0)) refuse('an entry is not one of its kind');
   return value as unknown as PnlCommissionEntry;
@@ -74,6 +81,9 @@ function readPnl(value: unknown, net: number): PnLRow[] {
   const [revenue, cost, gross, commissions, profit] = value.map((r: PnLRow) => parseDollarsToCentsSigned(String(r.amount)) ?? NaN);
   if (commissions !== net) refuse('the total is not the P&L line');
   if (revenue - cost !== gross || gross - commissions !== profit) refuse('the P&L does not add up');
+  // Each share of revenue is the database's, to one decimal: 100 for revenue itself, and 0 when there is none to share.
+  const parts = [revenue, cost, gross, commissions, profit];
+  if (value.some((r: PnLRow, i) => Math.abs(r.pct_of_revenue - (i === 0 ? 100 : revenue > 0 ? (parts[i] / revenue) * 100 : 0)) > 0.051)) refuse('a share of revenue is wrong');
   return value as PnLRow[];
 }
 

@@ -60,7 +60,7 @@ async function cases(x) {
   const refusal = (raw) => raw.replace(/^[^|]*\|/, '').match(/^[A-Z_]+/)?.[0] ?? raw;
 
   // --- Making and working jobs, through the real functions ------------------------------------------------------------------
-  // At every level what the jobs themselves say, $10: these cases are about who pays. Each farm's own price has cases of its own (M1 to M4).
+  // At every level what the jobs themselves say, $10: these cases are about who pays. Each farm's own price has cases of its own (M1 to M7).
   const PRODUCT = mkProduct({ price: 10 });
   const batchSwitch = (on) => psql(`UPDATE public.app_settings SET setting_value='${on}' WHERE setting_key='field_batch_stock_enabled';`);
   let no = 0;
@@ -510,8 +510,9 @@ async function cases(x) {
         sections: [{ section_name: 'S', field_id: f, items: [{ quote_item_id: item, product_id: product, price_per_unit: price, unit_size: 'Gal', price_unit: 'Gal' }] }] }))}::jsonb);`);
   }
   /** A job of Smith's on First's field: prepared, then sold to Buyer before or after the start, sprayed, closed and billed. */
-  function priced(kind, { soldFirst = false, split = null, product = LEVELS, prepare = () => {} } = {}) {
+  function priced(kind, { soldFirst = false, split = null, product = LEVELS, service = null, prepare = () => {} } = {}) {
     const J = quoted(kind, [field(FIRST, split)], product); prepare(J);
+    if (service) psql(`UPDATE public.jobs SET application_service_id='${service}' WHERE id='${J.job}';`);
     if (soldFirst) sell(J.fields[0], BUYER);
     START[kind === 'tank' ? 'load' : 'Start button'](J);
     if (!soldFirst) sell(J.fields[0], BUYER);
@@ -524,6 +525,16 @@ async function cases(x) {
   same('M2', 'Both farms have a Firm quote for the field: the one of the farm that pays counts, also once the field is no longer its own', 'First 17000 | First 17000 || Buyer 15000 | Buyer 15000', `${each(withQuotes(false))} || ${each(withQuotes(true))}`);
   same('M3', 'East picked by hand for the whole field before the start, at $10: the owner at the start pays, at its own $9', 'First 18000 | First 18000', each(() => ({ prepare: (J) => pageSave(J, [whole(J, EAST)]) })));
   same('M4', 'Half First and half Smith in Field Setup, sold after the start: each half at its own price, nothing for the buyer', 'First 9000+Smith 10000 | First 9000+Smith 10000', each(() => ({ split: { [FIRST]: 50, [SMITH]: 50 } })));
+
+  // --- ... and its own spray rate (20270508170000), in cents an acre: First 650, Buyer 550, Smith (the job's customer) 600, East 700; standard 1000 ---
+  const SPRAYING = nid();
+  asFixture(`INSERT INTO public.application_services(id,name,default_rate_per_acre_cents,cost_per_acre_cents,is_active,bills_customer) VALUES ('${SPRAYING}','[OL] Spraying',1000,300,true,true);
+    INSERT INTO public.customer_application_rates(customer_id,application_service_id,rate_per_acre_cents,season) VALUES ${[[FIRST, 650], [BUYER, 550], [SMITH, 600], [EAST, 700]].map(([c, rate]) => `('${c}','${SPRAYING}',${rate},public.compute_season('${DAY}'))`).join(',')};`);
+  const sprayed = (how = {}) => each(() => ({ service: SPRAYING, ...how }));
+  same('M5', 'With spraying, sold after the start: the owner at the start pays its own rate too, 20 acres at $6.50; sold before, the buyer at $5.50. Ordinary and tank job',
+    'First 31000 | First 31000 || Buyer 27000 | Buyer 27000', `${sprayed()} || ${sprayed({ soldFirst: true })}`);
+  same('M6', 'With spraying, East picked by hand before the start: the owner at the start pays at its own rate, not East\'s $7.00', 'First 31000 | First 31000', sprayed({ prepare: (J) => pageSave(J, [whole(J, EAST)]) }));
+  same('M7', 'With spraying, half First and half Smith, sold after the start: each half at its own price and its own rate', 'First 15500+Smith 16000 | First 15500+Smith 16000', sprayed({ split: { [FIRST]: 50, [SMITH]: 50 } }));
 
   // --- Deletes, and who may reach the table -------------------------------------------------------------------------------------------------------------
   const D = quoted('tank', [field(SMITH), field(EAST)]); START.load(D); const gone = D.fields[1]; pageSave(D, null, [D.fields[0]]); const NEWFARM = nid(); asFixture(`INSERT INTO public.customers(id,farm_name,is_active,assigned_tier) VALUES ('${NEWFARM}','Newfarm',true,1);`);

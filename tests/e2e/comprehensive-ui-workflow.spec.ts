@@ -643,12 +643,12 @@ test.describe.serial('Comprehensive UI Workflow (12 Acts)', () => {
       r => r.url().includes('/rpc/convert_quote_to_order'), { timeout: 20000 }
     ).catch(() => null);
 
-    const convertClicked = await btnIfVisible(page, /Draw from booking/i);
+    // T1.2: one Create order button; an accepted quote with no order converts the whole quote.
+    const convertClicked = await btnIfVisible(page, /^Create order$/);
     if (convertClicked) {
-      await page.getByRole('menuitem', { name: 'Whole booking' }).click().catch(() => {});
       await waitForPageStable(page, 1000);
       // Handle dialog confirmation
-      const dialogBtn = page.getByRole('dialog').getByRole('button', { name: /Create Order/i }).first();
+      const dialogBtn = page.getByRole('dialog').getByRole('button', { name: /^Create order$/ }).first();
       if (await dialogBtn.isVisible({ timeout: 3000 }).catch(() => false)) {
         await dialogBtn.click({ force: true });
       }

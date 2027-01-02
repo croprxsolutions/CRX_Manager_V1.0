@@ -18,7 +18,7 @@ import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
 import { supabase, supabaseUntyped, assertRpcResult, checkMutationResult, hasRpcCode, RpcErrorCodes } from '../lib/db';
 import { convertQuoteToOrderWithRowVersion } from '../lib/quoteLifecycleRpc';
-import { resendRequiredMessage } from '../lib/quotePriceLock';
+import { PRICE_REFUSAL_KEY, PRICE_REFUSAL_TOAST, refusalLead, refusalSteps, resendRequiredMessage } from '../lib/quotePriceLock';
 import { fetchAllRows, fetchAllRowsForIds, pageWithList } from '../lib/pagedRead';
 import { QUOTE_COLUMNS } from '../lib/costFields';
 import { quoteDisplayStatus, quoteStatusLabel, quoteBadgeVariant } from '../lib/quoteStatusLabel';
@@ -78,11 +78,12 @@ interface QuoteRow extends Pick<Quote, 'id' | 'quote_number' | 'customer_id' | '
   product_names: string;
 }
 
-// Today's row actions and conditions: Draw whole booking only for sent and revised.
+// Today's row actions and conditions: Draw whole booking only for sent and revised, and only when the page passes
+// onConvert (admins only, the same rule as "Convert whole booking" on the quote).
 // A component (not an inline items list) so the handlers stay event props, never render-time calls.
-function RowMenu({ row, onConvert, onDuplicate }: { row: QuoteRow; onConvert: (row: QuoteRow) => void; onDuplicate: (id: string) => void }) {
+function RowMenu({ row, onConvert, onDuplicate }: { row: QuoteRow; onConvert?: (row: QuoteRow) => void; onDuplicate: (id: string) => void }) {
   const items: ActionMenuItem[] = [
-    ...(row.status === 'sent' || row.status === 'revised'
+    ...(onConvert && (row.status === 'sent' || row.status === 'revised')
       ? [{ id: 'convert', label: 'Draw whole booking', icon: <PackageCheck className="w-4 h-4" />, onAction: () => onConvert(row) }]
       : []),
     { id: 'duplicate', label: 'Duplicate', icon: <Copy className="w-4 h-4" />, onAction: () => onDuplicate(row.id) },
@@ -310,9 +311,9 @@ export default function Quotes() {
       convertQuoteIdem.resetKey();
       const result = data;
       if (result.status === 'already_converted') {
-        toast('info', 'The whole booking was already drawn. Opening the order.');
+        toast('info', 'The whole booking was already drawn. Opening the order.', { key: PRICE_REFUSAL_KEY });
       } else {
-        toast('success', `Order ${result.order_number || ''} created`);
+        toast('success', `Order ${result.order_number || ''} created`, { key: PRICE_REFUSAL_KEY });
       }
       if (result.warnings && result.warnings.length > 0) {
         result.warnings.forEach((w) => toast('warning', `Inventory: ${w}`));
@@ -351,12 +352,15 @@ export default function Quotes() {
     } catch (err: unknown) {
       if (isBelowCostApprovalHandledError(err)) return;
       if (hasRpcCode(err, RpcErrorCodes.BOOKING_PARTIALLY_DRAWN)) {
-        toast('warning', 'This booking has already been partly drawn. Open it and use Draw from booking for what is left instead of drawing the whole booking.');
+        toast('warning', 'This booking has already been partly drawn. Open it and use Create order for what is left instead of drawing the whole booking.');
       } else if (hasRpcCode(err, RpcErrorCodes.BOOKING_CLOSED)) {
         toast('error', 'This booking is closed. You can draw only from a sent or revised quote.');
       } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_RESEND_REQUIRED)) {
         // The sent-price lock (20261027040000): an expected refusal with a plain-English instruction.
-        toast('error', resendRequiredMessage(err));
+        // Only admins convert from here, and an admin may change any quote.
+        const reader = { locked: convertTarget.status === 'sent', mayRevise: true, isPhone, canEmail: true, canOpenJobs: true };
+        const message = resendRequiredMessage(err);
+        toast('error', `Open ${convertTarget.quote_number}. ${refusalLead(message, reader)}${refusalSteps(message, reader)}`, PRICE_REFUSAL_TOAST);
       } else if (hasRpcCode(err, RpcErrorCodes.COST_BASIS_REQUIRED)) {
         toast('error', 'A line on this quote has no recorded cost. Open the quote, revise and save it, then draw the whole booking again.');
       } else if (hasRpcCode(err, RpcErrorCodes.QUOTE_STALE_WRITE)
@@ -630,7 +634,7 @@ export default function Quotes() {
     </Badge>
   );
 
-  const rowMenu = (row: QuoteRow) => <RowMenu row={row} onConvert={openConvert} onDuplicate={handleDuplicate} />;
+  const rowMenu = (row: QuoteRow) => <RowMenu row={row} onConvert={profile?.role === 'admin' ? openConvert : undefined} onDuplicate={handleDuplicate} />;
 
   const dataColumns: Column<QuoteRow>[] = [
     {

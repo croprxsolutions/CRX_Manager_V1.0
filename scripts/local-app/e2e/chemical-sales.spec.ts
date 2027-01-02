@@ -148,8 +148,9 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
       WHERE q.id=${sqlText(quoteId)}::uuid GROUP BY q.id, q.status`);
     expect(sentFacts.split('|')).toEqual(['sent', '1', '1']);
 
-    await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Whole booking', exact: true }).click();
+    // T1.2: converting a whole open booking sits under More (admins).
+    await page.getByRole('button', { name: 'More actions' }).first().click();
+    await page.getByRole('menuitem', { name: /Convert whole booking/ }).click();
     const converted = page.waitForResponse((response) => response.url().endsWith('/rpc/convert_quote_to_order'));
     await page.getByRole('button', { name: /^Create order$/i }).last().click();
     const convertedResponse = await converted;
@@ -282,8 +283,9 @@ test.describe.serial('chemical sales quote to invoice gauntlet (local invented r
     await page.getByRole('dialog', { name: 'Preview and send' }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
     await page.getByRole('alertdialog', { name: /1 section just quoting/i }).getByRole('button', { name: 'Mark as presented', exact: true }).click();
     await expect(page.getByText(/marked as presented/i)).toBeVisible({ timeout: 20_000 });
-    await page.getByRole('button', { name: 'Draw from booking', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Whole booking', exact: true }).click();
+    // T1.2: converting a whole open booking sits under More (admins).
+    await page.getByRole('button', { name: 'More actions' }).first().click();
+    await page.getByRole('menuitem', { name: /Convert whole booking/ }).click();
     await page.getByRole('button', { name: /^Create order$/i }).last().click();
     await page.getByRole('button', { name: 'Create order anyway', exact: true }).click();
     await expect(page).toHaveURL(/\/orders\/[0-9a-f-]+/i, { timeout: 25_000 });

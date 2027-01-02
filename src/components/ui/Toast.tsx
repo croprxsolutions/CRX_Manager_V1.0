@@ -9,10 +9,13 @@ interface Toast {
   type: ToastType;
   message: string;
   sticky?: boolean;
+  key?: string;
+  givesWay?: boolean;
 }
 
-/** sticky: stays until the user dismisses it (for a note they must act on later, not a passing confirmation). */
-type ToastOptions = { sticky?: boolean };
+/** sticky: stays until the user dismisses it (for a note they must act on later, not a passing confirmation).
+ *  key: takes the place of the last toast with that key, so an answer that stays is never doubled or left out of date. */
+type ToastOptions = { sticky?: boolean; key?: string };
 
 interface ToastContextValue {
   toast: (type: ToastType, message: string, options?: ToastOptions) => void;
@@ -64,7 +67,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const addToast = useCallback((type: ToastType, message: string, options?: ToastOptions) => {
     const id = nextId++;
-    setToasts((prev) => [...prev, { id, type, message, sticky: options?.sticky }]);
+    const key = options?.key;
+    // One that stays and has a key (a price refusal) is hidden while something it would cover is open (data-over-notes).
+    // Not one that comes while that is open already: it is the newest answer, so it is never hidden.
+    const givesWay = !!options?.sticky && !!key && !document.querySelector('[data-over-notes]');
+    setToasts((prev) => [...(key ? prev.filter((t) => t.key !== key) : prev), { id, type, message, sticky: options?.sticky, key, givesWay }]);
     if (options?.sticky) return;
     const timer = setTimeout(() => {
       hideTimers.current.delete(timer);
@@ -107,10 +114,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {/* Where they always were (phone: above the bottom nav; md+: bottom right), so they never cover a
           page's header buttons. While a dialog is open (any Modal marks its panel data-modal-panel) a
           dialog's footer buttons sit at the bottom, so toasts move to the top: inset from the right on
-          phone (clear of the X), top centre below the app header from md up. */}
+          phone (clear of the X), top centre below the app header from md up. A phone page with its own bottom bar
+          (data-bottom-bar) lifts them above it, so one that stays never covers Save. */}
       <div
         data-toast-viewport
-        className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom)+0.75rem)] z-[100] flex flex-col gap-2 md:inset-x-auto md:bottom-4 md:right-4 [body:has([data-modal-panel])_&]:bottom-auto [body:has([data-modal-panel])_&]:top-[calc(env(safe-area-inset-top)+0.75rem)] [body:has([data-modal-panel])_&]:max-md:right-[4.5rem] [body:has([data-modal-panel])_&]:md:top-[4.75rem] [body:has([data-modal-panel])_&]:md:right-1/2 [body:has([data-modal-panel])_&]:md:translate-x-1/2"
+        className="fixed inset-x-3 bottom-[calc(4.5rem+env(safe-area-inset-bottom)+0.75rem)] z-[100] flex flex-col gap-2 [body:has([data-bottom-bar]):not(:has([data-modal-panel]))_&]:max-md:bottom-[calc(9rem+env(safe-area-inset-bottom))] md:inset-x-auto md:bottom-4 md:right-4 [body:has([data-modal-panel])_&]:bottom-auto [body:has([data-modal-panel])_&]:top-[calc(env(safe-area-inset-top)+0.75rem)] [body:has([data-modal-panel])_&]:max-md:right-[4.5rem] [body:has([data-modal-panel])_&]:md:top-[4.75rem] [body:has([data-modal-panel])_&]:md:right-1/2 [body:has([data-modal-panel])_&]:md:translate-x-1/2"
         role="status"
         aria-live="polite"
       >
@@ -122,6 +130,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             className={`
               flex min-w-0 w-full items-center gap-3 rounded-xl border border-l-4 border-gray-200 ${accent[t.type]} bg-white py-2 pl-3 pr-1.5 shadow-lg md:w-auto md:max-w-sm md:py-3 md:pr-3
               motion-safe:transition-[translate,opacity] motion-safe:duration-200 starting:opacity-0 max-md:starting:-translate-y-2 md:starting:translate-x-4
+              ${t.givesWay ? '[body:has([data-over-notes])_&]:hidden' : ''}
             `}
           >
             <span aria-hidden="true" className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full ${iconCircle[t.type]}`}>{icons[t.type]}</span>

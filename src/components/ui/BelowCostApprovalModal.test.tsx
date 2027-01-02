@@ -52,6 +52,10 @@ describe('BelowCostApprovalModal — every below-cost line in the save (pricing 
     expect(within(dialog).queryByText(/reported this line first/)).not.toBeInTheDocument();
   });
 
+  it('is marked so an open price refusal gives way to it', () => {
+    expect(renderWith(listed).querySelector('[data-over-notes]')).toBeInTheDocument();
+  });
+
   it('counts the lines it could not list', () => {
     const dialog = renderWith({ ...listed, lines: listed.lines.slice(0, 1), more_count: 4, total_shortfall_cents: 9000 });
     expect(within(dialog).getByText(/5 lines in this save are priced below/)).toBeInTheDocument();

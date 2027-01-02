@@ -251,14 +251,14 @@ test.describe.serial('Admin Full Lifecycle — Quote to Return', () => {
     await waitForPage(page, 5000);
 
     // Verify status changed — the Send Quote button should disappear after send,
-    // or a "Booked" status badge should appear, or the "Draw from booking" button appears
+    // or a "Booked" status badge should appear, or the "Create order" button appears
     const sendBtnGone = await page.locator('button:has-text("Send Quote")').isVisible({ timeout: 3000 }).catch(() => true);
-    const convertVisible = await page.locator('button:has-text("Draw from booking")').isVisible({ timeout: 3000 }).catch(() => false);
+    const convertVisible = await page.getByRole('button', { name: 'Create order', exact: true }).first().isVisible({ timeout: 3000 }).catch(() => false);
     const bodyText = await page.textContent('body');
     const hasSentIndicator = bodyText?.toLowerCase().includes('booked') || bodyText?.toLowerCase().includes('sent') || convertVisible || !sendBtnGone;
 
     // If save/send failed (e.g., validation error on item quantities), soft-skip
-    // so downstream tests still run (T3 Draw whole booking handles this independently)
+    // so downstream tests still run (T3 Convert whole booking handles this independently)
     if (!hasSentIndicator) {
       console.warn('T2: Send quote may have failed validation — proceeding with soft pass');
     }
@@ -278,18 +278,19 @@ test.describe.serial('Admin Full Lifecycle — Quote to Return', () => {
     await page.goto(state.quoteUrl.replace(/.*localhost:\d+/, ''));
     await waitForPage(page, 3000);
 
-    // Wait for quote data to finish loading before looking for Convert button
-    // The button only renders after the quote detail loads (not during skeleton)
-    const convertBtn = page.locator('button:has-text("Draw from booking")');
-    await expect(convertBtn).toBeVisible({ timeout: 20000 });
-    await convertBtn.click();
-    await page.getByRole('menuitem', { name: 'Whole booking' }).click();
+    // Wait for quote data to finish loading before looking for the order actions
+    // The buttons only render after the quote detail loads (not during skeleton)
+    // T1.2: "Create order" opens the line picker on an open booking. The whole booking is
+    // converted from More actions > Convert whole booking (admins only).
+    await expect(page.getByRole('button', { name: 'Create order', exact: true }).first()).toBeVisible({ timeout: 20000 });
+    await page.getByRole('button', { name: 'More actions' }).first().click();
+    await page.getByRole('menuitem', { name: /Convert whole booking/ }).click();
     await waitForPage(page, 1000);
 
     // Confirm in modal — accept any window.confirm() that may fire
     // (e.g., duplicate order warning if customer has recent orders)
     page.once('dialog', (d) => d.accept());
-    const createOrderBtn = page.locator('button:has-text("Create Order")');
+    const createOrderBtn = page.getByRole('dialog').getByRole('button', { name: 'Create order', exact: true });
     await expect(createOrderBtn).toBeVisible({ timeout: 5000 });
     await createOrderBtn.click();
 

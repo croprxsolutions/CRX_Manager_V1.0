@@ -178,7 +178,7 @@ function FirstCycleTracker() {
 
   const steps = [
     { label: 'Quote sent', icon: <FileText className="w-6 h-6" />, path: '/quotes', hint: 'Build a quote and send it to a customer. Only quotes with a Firm section show as Booked.' },
-    { label: 'Order created', icon: <ShoppingCart className="w-6 h-6" />, path: '/orders', hint: 'Draw an order from a booked quote with Draw from booking.' },
+    { label: 'Order created', icon: <ShoppingCart className="w-6 h-6" />, path: '/orders', hint: 'Make an order from a booked quote with Create order.' },
     { label: 'Delivery completed', icon: <Truck className="w-6 h-6" />, path: '/deliveries', hint: 'Schedule a delivery, then Start and Complete it.' },
     { label: 'Invoice posted', icon: <Receipt className="w-6 h-6" />, path: '/invoices', hint: 'Post the draft invoice so it counts toward what customers owe.' },
     { label: 'Payment recorded', icon: <DollarSign className="w-6 h-6" />, path: '/payments', hint: 'Record the customer payment against the invoice.' },
@@ -406,8 +406,8 @@ export default function GettingStarted() {
           <GuideStep num={5} title="Send to customer">
             <p>Click <strong>&quot;Send Quote&quot;</strong>. This generates a PDF, emails it to the customer (if they have an email on file), and shows Booked for a Firm section, Maybe for tentative plans, or Presented for Just quoting. You can revise and resend as many times as needed.</p>
           </GuideStep>
-          <GuideStep num={6} title="Draw from booking">
-            <p>When the customer wants product, click <strong>&quot;Draw from booking&quot;</strong>. <strong>&quot;Whole booking&quot;</strong> creates an order with all the quoted items, releases any inventory holds, and books the prebooked quantities; the quote status changes to &quot;Accepted&quot;. <strong>&quot;Choose amounts&quot;</strong> sends only part, and the rest stays on the booking for later draws.</p>
+          <GuideStep num={6} title="Create an order">
+            <p>When the customer wants product, click <strong>&quot;Create order&quot;</strong>. Tick the lines to order and set each amount; Firm lines are ticked to start. The rest stays on the booking for later orders. An admin can also use <strong>&quot;Convert whole booking&quot;</strong> under More, which orders every line and changes the quote to &quot;Accepted&quot;.</p>
           </GuideStep>
           <Tip>Use the <strong>version history</strong> panel (top-right of the quote builder) to snapshot your quote before making changes. You can always restore a previous version.</Tip>
           <Tip>The <strong>&quot;Repeat last quote&quot;</strong> button at the top of the customer page creates a new quote pre-filled with the customer&apos;s most recent quote items — great for repeat orders.</Tip>

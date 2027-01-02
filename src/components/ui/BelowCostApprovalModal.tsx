@@ -71,7 +71,7 @@ export default function BelowCostApprovalModal({ open, detail, onCancel, onConfi
         </div>
       }
     >
-      <div className="space-y-4">
+      <div className="space-y-4" data-over-notes>
         {belowCostLines.length > 0 ? (
           <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
             <p className="font-medium">

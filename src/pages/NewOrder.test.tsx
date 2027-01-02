@@ -89,7 +89,7 @@ describe('NewOrder', () => {
 
   it('the open-booking button opens that booking at /quotes/:id?draw=1', async () => {
     renderPage();
-    fireEvent.click(await screen.findByRole('button', { name: /Draw from booking Q-9/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Create order from Q-9/ }));
     expect(H.navigate).toHaveBeenCalledWith('/quotes/booking-9?draw=1');
   });
 

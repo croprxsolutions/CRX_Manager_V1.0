@@ -92,17 +92,28 @@ export function blendQuotePriceSaveErrorMessage(error: unknown): string | null {
 /**
  * Plain-English reason create_invoice_from_blend_ticket refused for a reason added after Goal 3
  * pricing (migration 20261021070000), or `null` for any other error. `productNameById` names the
- * product a COST_BASIS_REQUIRED refusal points at (the database sends only its id).
+ * product a COST_BASIS_REQUIRED refusal points at (the database sends only its id). `viewOnly`
+ * is true when the ticket belongs to another rep, so this person cannot change it.
  */
 export function blendTicketInvoiceRefusalMessage(
   error: unknown,
   productNameById: ReadonlyMap<string, string> = new Map(),
+  viewOnly = false,
 ): string | null {
   if (rpcCodeDetail(error, RpcErrorCodes.BELOW_COST_APPROVAL_STALE) !== null) {
     return 'The $0 lines on this ticket changed while the approval was open, so nothing was invoiced. Create the invoice again to see and approve the current lines.';
   }
   if (rpcCodeDetail(error, RpcErrorCodes.BLEND_TICKET_PRODUCT_UNMATCHED) !== null) {
     return 'A line on this ticket is not matched to a product, so nothing was invoiced. Match every line to a product, then try again.';
+  }
+  const missingUnit = rpcCodeDetail(error, RpcErrorCodes.BLEND_TICKET_RATE_UNIT_MISSING);
+  if (missingUnit !== null) {
+    const names = missingUnit.split('Missing for: ').slice(1).join('Missing for: ').trim() || 'a product on this ticket';
+    // Filing locks the lines, and someone may have filed the ticket after this page loaded, so this is always said.
+    const filed = 'If it is already filed, an admin does this in order: Undo Filing, pick the unit and save, Create App Record, then the invoice.';
+    return viewOnly
+      ? `Nothing was invoiced. The rate unit (per acre) is missing for: ${names}. This ticket belongs to another sales rep, so ask an admin to pick it. ${filed}`
+      : `Nothing was invoiced. Pick the rate unit (per acre) for: ${names}. Then save the ticket and create the invoice again. ${filed}`;
   }
   const costProductId = rpcCodeDetail(error, RpcErrorCodes.COST_BASIS_REQUIRED);
   if (costProductId !== null) {

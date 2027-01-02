@@ -448,6 +448,8 @@ export const RpcErrorCodes = {
   // create_invoice_from_blend_ticket (20261021070000) — a line has no product; the $0 lines changed
   // between the approval window and Approve
   BLEND_TICKET_PRODUCT_UNMATCHED: 'BLEND_TICKET_PRODUCT_UNMATCHED',
+  // create_invoice_from_blend_ticket (20270510160000) — a line has a rate and no rate unit
+  BLEND_TICKET_RATE_UNIT_MISSING: 'BLEND_TICKET_RATE_UNIT_MISSING',
   BELOW_COST_APPROVAL_STALE: 'BELOW_COST_APPROVAL_STALE',
   // create_invoice_from_blend_ticket (20261022020000) — a line's quantity rounds to 0 at 4 decimals
   BLEND_INVOICE_QUANTITY_ROUNDS_TO_ZERO: 'BLEND_INVOICE_QUANTITY_ROUNDS_TO_ZERO',

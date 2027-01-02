@@ -88,11 +88,9 @@ interface ProductData {
    */
   product_form: string | null;
   /**
-   * The catalog product's default rate unit. Billing falls back to this when a line
-   * leaves its rate unit blank (`COALESCE(NULLIF(btrim(btp.rate_per_acre_unit), ''),
-   * p.rate_unit)` inside `create_invoice_from_blend_ticket`), so this check must use
-   * the same fallback — otherwise it goes quiet on exactly the rows that still bill.
-   * Neither ticket screen saves a rate without its unit, and both withhold such a rate here, so this applies to older saved lines.
+   * The catalog product's default rate unit. An older saved line with a blank rate unit is
+   * compared in this unit, so a quantity that is far off still gets a note. The invoice itself
+   * refuses such a line (20270510160000); neither ticket screen saves one any more.
    */
   product_rate_unit: string | null;
   /**
@@ -249,7 +247,7 @@ export function validateBlendMath(
       const name = product.product_name || 'Unnamed product';
       const form = asProductForm(product.product_form) ?? 'liquid';
 
-      // Billing's own fallback for a blank line rate unit.
+      // An older line with a blank rate unit is compared in the product's usual unit.
       const lineRateUnit = foldInvisibleUnitChars(product.rate_per_acre_unit ?? '').trim();
       const rateUnit = rateBaseUnit(lineRateUnit !== '' ? lineRateUnit : product.product_rate_unit);
       const qtyUnit = rateBaseUnit(product.unit);

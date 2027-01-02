@@ -43,7 +43,7 @@ interface ManualProduct {
   lot_number: string;
 }
 
-/** A rate with no unit: the invoice would work it out in the product's usual unit, which is a guess. */
+/** A rate with no unit: the product's usual unit would be a guess, so the invoice refuses it. */
 const rateNeedsUnit = (p: ManualProduct) => (p.rate_per_acre ?? 0) > 0 && !p.rate_per_acre_unit.trim();
 
 interface ManualTicketPayload {
@@ -501,7 +501,7 @@ export function ManualTicketCreate({ customers, onComplete, onLateSave }: Manual
       return;
     }
 
-    // The invoice reads a blank rate unit as the product's usual unit, so a rate is not saved without one.
+    // The invoice refuses a rate with no unit, so a rate is not saved without one.
     const missingRateUnit = attemptUncertain ? [] : products.filter(rateNeedsUnit);
     if (missingRateUnit.length > 0) {
       const names = missingRateUnit.map((p) => p.product_name || 'unnamed product').join(', ');

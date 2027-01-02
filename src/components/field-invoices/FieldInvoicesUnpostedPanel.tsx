@@ -42,6 +42,8 @@ import {
   type FieldInvoiceListFilters,
 } from '../../lib/fieldInvoiceList';
 import { requirePostVersion } from '../../lib/invoicePostVersion';
+import { postTargetsKey, POST_LIST_CHANGED_MESSAGE } from '../../lib/invoiceBatchPosting';
+import { creditPostWarning } from '../../lib/creditLimitGuard';
 import { toSentryError } from '../../lib/sentryError';
 
 // Field-app parity #22: the dedicated "Unposted Field Application Invoices"
@@ -109,6 +111,9 @@ export default function FieldInvoicesUnpostedPanel() {
   const [filters, setFilters] = useState<FieldInvoiceListFilters>(emptyFieldInvoiceFilters);
   const [busy, setBusy] = useState(false);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
+  const [postChecking, setPostChecking] = useState(false);
+  // What the post question was opened for, and the credit warning it shows.
+  const [postReviewed, setPostReviewed] = useState<{ key: string; warning: string | null }>({ key: '', warning: null });
   // Ticked invoices. Only invoices this tab may post can be ticked (see postAllPlan).
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [manualInvoiceMenuOpen, setManualInvoiceMenuOpen] = useState(false);
@@ -470,11 +475,28 @@ export default function FieldInvoicesUnpostedPanel() {
     <InvoiceRowCheckbox invoiceNumber={row.invoice_number} checked={selected.has(row.id)} disabled={busy} onToggle={() => toggleRow(row.id)} />
   );
 
+  // Posting over a credit limit is a warning in the post question, not a stop (Mason, 2027-01-02).
+  const postKey = postTargetsKey(selectedTargets);
+  const postKeyRef = useRef(postKey);
+  useEffect(() => { postKeyRef.current = postKey; }, [postKey]);
+  const openPostConfirm = async () => {
+    const targetIds = new Set(selectedTargets.map((t) => t.id));
+    setPostChecking(true);
+    const credit = await creditPostWarning(selectedRows.filter((row) => targetIds.has(row.id))
+      .map((row) => ({ customerId: row.customer_id, cents: row.total_amount_cents, payerName: row.customer_name })))
+      .finally(() => setPostChecking(false));
+    if (postKeyRef.current !== postKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
+    if (!credit.ok) { toast('error', credit.message); return; }
+    setPostReviewed({ key: postKey, warning: credit.warning });
+    setShowPostConfirm(true);
+  };
+
   // --- POST SELECTED (the ticked THIS-SEASON stand-alone invoices, after confirm). The same
   // calls, one post_invoice per invoice in list order, that Post All made for every target.
   const postSelected = async () => {
     setShowPostConfirm(false);
     if (!profile) { toast('error', 'Profile not loaded — please refresh.'); return; }
+    if (postReviewed.key !== postKey) { toast('info', POST_LIST_CHANGED_MESSAGE); return; }
     const individualTargets = selectedTargets;
     const targetCount = individualTargets.length;
     if (targetCount === 0) { toast('error', 'No invoices to post'); return; }
@@ -687,8 +709,8 @@ export default function FieldInvoicesUnpostedPanel() {
         selectedTotalCents={selectedTotalCents}
         onClear={() => setSelected(new Set())}
         postCount={postTargetCount}
-        onPost={() => setShowPostConfirm(true)}
-        posting={busy}
+        onPost={() => void openPostConfirm()}
+        posting={busy || postChecking}
       />
 
       {/* Table */}
@@ -880,6 +902,7 @@ export default function FieldInvoicesUnpostedPanel() {
         onConfirm={postSelected}
         title={`Post ${plural(postTargetCount, 'invoice')}?`}
         message={
+          (postReviewed.warning ? `${postReviewed.warning} ` : '') +
           'Posting commits them to accounts receivable and is logged.' +
           (skippedSeasonCount > 0
             ? ` ${skippedSeasonCount} invoice(s) not from this season (${otherSeasonLabels(postAllPlan.skippedRows)}) are NOT included.`
@@ -889,8 +912,8 @@ export default function FieldInvoicesUnpostedPanel() {
             : '') +
           (skippedSeasonCount > 0 ? ' To post an older invoice, open it and post it from its invoice page.' : '')
         }
-        confirmLabel={`Post ${plural(postTargetCount, 'invoice')}`}
-        variant="info"
+        confirmLabel={`Post ${plural(postTargetCount, 'invoice')}${postReviewed.warning ? ' anyway' : ''}`}
+        variant={postReviewed.warning ? 'warning' : 'info'}
         icon={ClipboardCheck}
         loading={busy}
       />

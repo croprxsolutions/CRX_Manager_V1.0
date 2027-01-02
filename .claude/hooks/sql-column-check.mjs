@@ -17,11 +17,24 @@
 // shortcut: a column added by a newer migration file is allowed even if that file
 // is not applied live yet; the hook cannot see live, and guessing would refuse valid queries.
 // Fail-open: no onFailure "block"; a crash allows the call.
-// @proven-by sql-column-check.test.mjs
+// Which snapshot: the database the call names, when it names one; otherwise CRX Dev's in a
+// Dev-based checkout and the live one elsewhere (schema-registry-lib.mjs, 2027-01-02).
+// @proven-by sql-column-check.test.mjs, schema-registry-lib.test.mjs
 
 import { existsSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
+import { DEV_PROJECT_REF, LIVE_PROJECT_REF, schemaReference } from "./schema-registry-lib.mjs";
+
+// Routes to production whatever the checkout: the servers fixed to it (.codex/config.toml,
+// staging-review-lock.mjs) and Codex's own connector names (production-action-guard.mjs).
+const LIVE_SERVER_RE = /(?:^|__)(?:supabase|crx-db-readonly|50e15046-cf2c-49da-b8df-ceef27768f63)_{1,2}execute_sql$/i;
+
+// "dev", "live", "other" for any other named project, or undefined when the call does not say.
+export function queryTarget(toolName, projectId) {
+  if (projectId) return projectId === DEV_PROJECT_REF ? "dev" : projectId === LIVE_PROJECT_REF ? "live" : "other";
+  return LIVE_SERVER_RE.test(toolName) ? "live" : undefined;
+}
 
 // Words that can follow a table name in FROM/JOIN but are not an alias.
 const NOT_ALIAS = new Set(("where on using join inner left right full outer cross natural lateral group order " +
@@ -209,12 +222,15 @@ export function findBadColumns(sql, columnsByTable) {
 // Migrations stamped after the registry's high water, comments removed: the
 // registry may not have their columns yet (see addedSinceRegistry). null when the
 // folder or any such file cannot be read: the caller then allows the query, since
-// the unread file may be the one that adds the column.
-export function newerMigrations(migrationsDir, highWater) {
+// the unread file may be the one that adds the column. Files in `appliedNames` (Dev
+// only) are already in the snapshot, later drops included, so they excuse nothing.
+export function newerMigrations(migrationsDir, highWater, appliedNames = []) {
   try {
     if (!highWater) return [];
+    const applied = new Set(appliedNames.map((n) => String(n).replace(/\.sql$/, "")));
     return readdirSync(migrationsDir)
       .filter((f) => f.endsWith(".sql") && (f.match(/^(\d+)/)?.[1] || "") > String(highWater))
+      .filter((f) => !applied.has(f.slice(0, -4)) && !applied.has(f.slice(0, -4).replace(/^\d{14}_/, "")))
       .map((f) => stripComments(readFileSync(path.join(migrationsDir, f), "utf8")).toLowerCase());
   } catch { return null; }
 }
@@ -239,25 +255,36 @@ function main() {
   if (!sql || hasSkipMarker(sql)) return;
 
   const here = path.dirname(fileURLToPath(import.meta.url));
-  let registry;
-  try { registry = JSON.parse(readFileSync(path.join(here, "..", "schema-registry.json"), "utf8")); } catch { return; }
+  const reference = schemaReference({
+    start: payload?.cwd, target: queryTarget(String(payload.tool_name), payload?.tool_input?.project_id),
+  });
+  const { registry } = reference;
+  const isDev = reference.project === "dev";
+  const allow = () => {
+    if (reference.notice) process.stdout.write(JSON.stringify({ systemMessage: `sql-column-check: ${reference.notice}` }));
+  };
 
   let bad = findBadColumns(sql, registry?.columns);
-  if (bad.length === 0) return;
-  const newer = newerMigrations(path.join(here, "..", "..", "supabase", "migrations"), registry?._meta?.migrations_high_water);
-  if (newer === null) return;
+  if (bad.length === 0) return allow();
+  const checkout = (isDev && reference.root) || path.join(here, "..", "..");
+  // A damaged name list cannot show that a migration is pending, so it excuses nothing.
+  const newer = reference.damaged.includes("applied_migration_names") ? [] : newerMigrations(path.join(checkout, "supabase", "migrations"),
+    isDev ? reference.pendingAfter : registry?._meta?.migrations_high_water,
+    isDev ? registry._meta.applied_migration_names : []);
+  if (newer === null) return allow();
   bad = bad.filter((b) => !addedSinceRegistry(newer, b.table, b.column));
-  if (bad.length === 0) return;
+  if (bad.length === 0) return allow();
 
   const lines = bad.map((b) => `\`${b.ref}\`: table ${b.table} has no column "${b.column}". Its columns: ${registry.columns[b.table].join(", ")}.`);
   process.stdout.write(JSON.stringify({
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: "COLUMN CHECK: " + lines.join(" | ") +
-        ` (source: .claude/schema-registry.json, generated ${registry?._meta?.generated_at || "unknown"}). ` +
-        "Fix the column name and retry. If the column is real and the registry is stale, run /regen-schema-registry " +
-        "or add `-- column-check: skip` to the query.",
+      permissionDecisionReason: "COLUMN CHECK: " + lines.join(" | ") + (isDev
+        ? ` Fix the column name and retry.${reference.hint}`
+        : ` (source: .claude/schema-registry.json, generated ${registry?._meta?.generated_at || "unknown"}). ` +
+          "Fix the column name and retry. If the column is real and the registry is stale, run /regen-schema-registry." +
+          reference.hint),
     },
   }));
 }

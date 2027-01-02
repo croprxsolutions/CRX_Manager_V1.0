@@ -2358,6 +2358,34 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
     await waitFor(() => expect(invoiceReads).toBeGreaterThan(readsBefore));
   });
 
+  for (const [now, said] of [
+    ['posted', 'Already posted: INV-0200.'],
+    ['voided', 'INV-0200 was voided. It is not posted.'],
+    ['cancelled', 'INV-0200 was cancelled. It is not posted.'],
+  ]) {
+    it(`says what is true now when a post is refused or its reply is lost and the invoice is ${now}`, async () => {
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice'
+        ? { throwOnError: () => Promise.reject(new TypeError('Failed to fetch')) } : Promise.resolve({ data: null, error: null })));
+      await openLoaded();
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => Promise.resolve({ data: [{ id: 'inv-123', invoice_number: 'INV-0200', status: now, deleted_at: null }], error: null }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+      const readsBefore = invoiceReads;
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post Invoice' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', said));
+      expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+      await waitFor(() => expect(invoiceReads).toBeGreaterThan(readsBefore));
+    });
+  }
+
   // To-Do 10.5 follow-up: a RUP check that could not read its data used to fall through to
   // the plain confirm, so a restricted-use sale could be posted with no license check at all.
   const RUP_FAILURES: Record<string, () => Record<string, unknown>> = {
@@ -2537,6 +2565,86 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
     });
 
+    it.each(['while the post runs', 'while its outcome is read'])('moving to another invoice %s never leaves it locked, and the reason names the first', async (when) => {
+      const shown = member('inv-123', 'INV-0200', 'Farm A', 10000);
+      mockGroup([shown, member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      let failPost = () => {};
+      const answerStatus: (() => void)[] = [];
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice_group'
+        ? new Promise((_ok, bad) => { failPost = () => bad(new TypeError('Failed to fetch')); }) : Promise.resolve({ data: null, error: null })));
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => new Promise((ok) => { answerStatus.push(() => ok({ data: null, error: { message: 'connection reset' } })); }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+      const router = createMemoryRouter([{ path: '/invoices/:id', element: <InvoiceDetail /> }], { initialEntries: ['/invoices/inv-999', '/invoices/inv-123'], initialIndex: 1 });
+      render(<RouterProvider router={router} />);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+      if (when === 'while its outcome is read') await act(async () => failPost());
+      shown.id = 'inv-999';
+      await act(async () => { await router.navigate(-1); });
+      if (when === 'while the post runs') await act(async () => failPost());
+      // The first invoice's outcome is still unread, and this one can already post.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      expect(mockToast).not.toHaveBeenCalled();
+      // It posts too and fails: the first invoice's late answer must not unlock it while its own outcome is read.
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockRpc.mock.calls.filter(([name]) => name === 'post_invoice_group')).toHaveLength(2));
+      await act(async () => failPost());
+      await waitFor(() => expect(answerStatus).toHaveLength(2));
+      await act(async () => answerStatus[0]());
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringMatching(/^INV-0200: /)));
+      const postButton = () => screen.queryByRole('button', { name: 'Post invoice…' }) as HTMLButtonElement | null;
+      expect(postButton()?.disabled ?? true).toBe(true);
+      await act(async () => answerStatus[1]());
+      await waitFor(() => expect(postButton()).toBeEnabled());
+    });
+
+    it('a late outcome reloads nothing once the page was left, so an edit made after coming back is kept', async () => {
+      const shown = member('inv-123', 'INV-0200', 'Farm A', 10000);
+      mockGroup([shown, member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      let answerStatus = () => {};
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice_group'
+        ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ data: null, error: null })));
+      const base = mockFrom.getMockImplementation()!;
+      let invoiceReads = 0;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        invoiceReads += 1;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => new Promise((ok) => { answerStatus = () => ok({ data: [{ id: 'inv-123', invoice_number: 'INV-0200', status: 'posted', deleted_at: null }], error: null }); }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+      const router = createMemoryRouter([{ path: '/invoices/:id', element: <InvoiceDetail /> }], { initialEntries: ['/invoices/inv-999', '/invoices/inv-123'], initialIndex: 1 });
+      render(<RouterProvider router={router} />);
+      const ready = () => waitFor(() => expect(screen.getByRole('button', { name: 'Post invoice…' })).toBeEnabled());
+      await ready();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+      await act(async () => {});
+      await act(async () => { await router.navigate(-1); });
+      await ready();
+      await act(async () => { await router.navigate(1); });
+      await ready();
+      const before = invoiceReads;
+      await act(async () => answerStatus());
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', 'Already posted: INV-0200.'));
+      expect(invoiceReads).toBe(before);
+    });
+
     it('a group of one keeps the one-invoice words', async () => {
       mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000)]);
       await openLoaded();
@@ -2568,6 +2676,33 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       const confirm = await screen.findByRole('alertdialog', { name: 'Post this invoice?' });
       expect(confirm).toHaveTextContent('Farm C $600.00 (INV-0202)');
       expect(within(confirm).getByRole('button', { name: 'Post anyway' })).toBeInTheDocument();
+    });
+
+    // currentInvoices is the one read of these columns; `now` null means that read fails.
+    const splitIsNow = (now: string | null) => {
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        return new Proxy(chain, { get: (t, prop) => (prop === 'select'
+          ? (cols: string) => (cols === 'id, invoice_number, status, deleted_at'
+            ? { eq: () => Promise.resolve(now ? { data: ['INV-0200', 'INV-0201'].map((n) => ({ id: n, invoice_number: n, status: now, deleted_at: null })), error: null } : { data: null, error: { message: 'connection reset' } }) }
+            : (t.select as (c: string) => unknown)(cols))
+          : t[prop as string]) });
+      });
+    };
+    it.each([
+      ['posted', 'info', 'Already posted: INV-0200, INV-0201.'],
+      [null, 'error', expect.any(String)],
+    ])('after a lost group reply with the split now %s, says what is known', async (now, type, said) => {
+      mockRpc.mockImplementation((name: string) => (name === 'post_invoice_group' ? Promise.reject(new TypeError('Failed to fetch')) : Promise.resolve({ data: null, error: null })));
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+      splitIsNow(now);
+      await openLoaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith(type, said));
+      expect(mockToast).toHaveBeenCalledTimes(1);
     });
 
     it('does not ask to post when the check for deleted invoices fails', async () => {

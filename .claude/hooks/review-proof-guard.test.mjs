@@ -154,6 +154,7 @@ const protectedPatchTargets = [
   { path: ".husky/pre-push", reason: /through a path field/ },
   { path: ".github/workflows/ci.yml", reason: /through a path field/ },
   { path: ".coderabbit.yaml", reason: /through a path field/ },
+  { path: ".claude/schema-registry.dev.json", reason: /through a path field/ },
   { path: ".claude/session-state/claude-review-push.json", reason: /review proof files are wrapper-owned/ },
   { path: ".claude/session-state/untrusted-state.json", reason: /review state directory/ },
 ];
@@ -1318,6 +1319,11 @@ for (const command of [
   "echo {} > .claude/schema-registry.json",
   "Remove-Item .claude\\schema-registry.json",
   "node -e \"1\" > .claude/schema-registry.json",
+  // Dev-based checkouts are checked against this one (2027-01-02).
+  "rm -f .claude/schema-registry.dev.json",
+  "mv .claude/schema-registry.dev.json /tmp/x.json",
+  "echo {} > .claude/schema-registry.dev.json",
+  "Remove-Item .claude\\schema-registry.dev.json",
   // Every .json directly in .claude is a guard input (Codex connector, PR #956).
   "rm -f .claude/caller-graph.json",
   "mv .claude/caller-graph.json /tmp/x",
@@ -1329,6 +1335,7 @@ for (const command of [
 }
 for (const command of [
   "cat .claude/schema-registry.json | head",
+  "cat .claude/schema-registry.dev.json | head",
   "grep -n customers .claude/schema-registry.json",
   "cat .claude/caller-graph.json | head",
   "cp .claude/caller-graph.json /tmp/backup.json",

@@ -61,7 +61,7 @@ These are not code bugs — they're *how an agent convinced itself something was
 
 - **Parallel-session blindness.** Check the current branch, worktrees, and open PRs before concluding a change is unshipped. Use the fleet workflow when checking work across sessions.
 
-- **Stale schema registry.** The registry is a schema snapshot used by the guards. Check whether a warned-about migration is pending or already applied. Use the `regen-schema-registry` skill's live introspection route when it needs refreshing. The timestamp-only script mode does not refresh schema facts.
+- **Stale schema registry.** The registry is a schema snapshot used by the guards. Check whether a warned-about migration is pending or already applied. Use the `regen-schema-registry` skill's live introspection route when it needs refreshing; for Dev work the guards use the Dev snapshot, refreshed with `node scripts/regenerate-schema-registry.mjs --dev`. The timestamp-only script mode does not refresh schema facts.
 
 - **Doc-count drift.** Never hardcode counts of migrations, pages, or functions into always-loaded agent files (`AGENTS.md`, `CLAUDE.md`) — they go stale immediately and `npm run check:docs` will catch the drift. Countermeasure: put volatile counts only in `docs/reference/` files that the check validates, or don't hardcode them at all.
 
@@ -88,7 +88,7 @@ If a guard blocks you, the correct response is to **fix the underlying problem t
 | Wrote or changed a migration | Migration Review and Ship | Specialist review and apply proofs. Dev and staging migrations run through CI after merge. A live apply belongs to Claude and follows the Ship gates. |
 | Preparing a Codex push | Codex Review and Ship | Review the whole committed branch against its current PR base with Luna at extra-high effort. A qualifying Sol proof can cover a Sol-list push under Ship's rules. |
 | Ordinary qualifying code | Ship | Terra final review under the workflow's off-list rules. |
-| A change on the Sol list | Ship | At most two Luna rounds, then Sol at high effort before opening the PR. The exact paths and when Sol must run again are linked in Ship. |
+| A change on the Sol list | Ship | One Luna round (a second only after big fixes), then Sol at high effort before opening the PR. The exact paths and when Sol must run again are linked in Ship. |
 | Whole-project or live health check | Audit or Spot Check Prod | Point-in-time health report. |
 | Foundation-wide review | Codex Gauntlet or Review Workflow | Wide review that complements review of a specific change. |
 | Compare Claude and Codex findings | Agent Pair Review | Reconciles evidence and verdicts. |

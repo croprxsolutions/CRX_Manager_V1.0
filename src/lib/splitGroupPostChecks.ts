@@ -46,7 +46,8 @@ export async function groupMemberRupFinding(inv: GroupMemberRupInput): Promise<s
 /** The member's invoice number when it puts its customer over the limit, null when it does not. */
 async function creditFinding(inv: GroupMember): Promise<string | null | typeof GROUP_CHECK_FAILED> {
   if (!inv.customer_id || Number(inv.total_amount_cents ?? 0) <= 0) return null;
-  const credit = await evaluateCreditLimit({ customerId: inv.customer_id, newAmountCents: Number(inv.total_amount_cents) });
+  // A saved draft is already in the customer's exposure, so it is not added again.
+  const credit = await evaluateCreditLimit({ customerId: inv.customer_id, newAmountCents: Number(inv.total_amount_cents), alreadyInExposure: true });
   if (credit.status === 'unverified') return GROUP_CHECK_FAILED;
   return credit.status === 'over' ? inv.invoice_number : null;
 }

@@ -8,9 +8,12 @@ import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 const {
   mockFrom, mockRpc, mockToast, mockNavigate,
   mockLogActivity, mockSanitizeError,
+  mockCredit,
 } = vi.hoisted(() => ({
   mockFrom: vi.fn(),
   mockRpc: vi.fn().mockImplementation(() => Promise.resolve({ data: null, error: null })),
+  // The credit check before the post question: no limit unless a test sets one.
+  mockCredit: vi.fn((..._args: unknown[]): Promise<unknown> => Promise.resolve({ data: { credit_limit_cents: null, exposure_cents: 0 }, error: null })),
   mockToast: vi.fn(),
   mockNavigate: vi.fn(),
   mockLogActivity: vi.fn(),
@@ -53,7 +56,7 @@ function buildPendingChain(): Record<string, unknown> {
 vi.mock('../lib/db', () => ({
   // The version-bearing reads use the invoices_postable view (20261022090000): same rows as invoices here.
   supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc },
-  supabaseUntyped: { from: (table: string) => mockFrom(table), rpc: mockRpc },
+  supabaseUntyped: { from: (table: string) => mockFrom(table), rpc: (name: string, ...rest: unknown[]) => (name === 'customer_credit_exposure' ? mockCredit(...rest) : mockRpc(name, ...rest)) },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),
   describePostInvoiceBlock: vi.fn(() => null),
@@ -386,12 +389,12 @@ describe('OrderDetail', () => {
     };
     const splitDrafts = [
       {
-        id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1',
+        id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1', customer_id: 'cust-1',
         status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15',
         due_date: null, total_amount_cents: 25000, balance_cents: 25000,
       },
       {
-        id: 'inv-2', invoice_number: 'INV-2', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-2',
+        id: 'inv-2', invoice_number: 'INV-2', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-2', customer_id: 'cust-2',
         status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15',
         due_date: null, total_amount_cents: 25000, balance_cents: 25000,
       },
@@ -431,7 +434,7 @@ describe('OrderDetail', () => {
       created_at: '2026-03-15T00:00:00Z', delivery_priority: 'normal', po_number: null,
     };
     const splitDrafts = [{
-      id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1',
+      id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: 'group-1', invoice_post_version: 'v1:inv-1', customer_id: 'cust-1',
       status: 'draft', invoice_type: 'chemical_sale', invoice_date: '2026-03-15',
       due_date: null, total_amount_cents: 25000, balance_cents: 25000,
     }];
@@ -451,6 +454,7 @@ describe('OrderDetail', () => {
     expect(mockToast).toHaveBeenCalledWith(
       'error',
       expect.stringContaining('Wait a moment and try again'),
+      { sticky: true },
     );
     expect(mockToast).not.toHaveBeenCalledWith('error', expect.stringContaining('RETURN_CREDIT_SOURCE_CONCURRENT'));
   });
@@ -730,6 +734,48 @@ describe('OrderDetail', () => {
       expect(await screen.findByRole('dialog', { name: 'Post 2 drafts on this sale?' })).toBeInTheDocument();
       fireEvent.click(screen.getByRole('button', { name: 'Post 2 drafts' }));
       await waitFor(() => expect(mockRpc.mock.calls.filter(([name]) => name === 'post_invoice')).toHaveLength(2));
+    });
+
+    it('names a customer over their limit before posting the drafts, and asks nothing when a limit cannot be read', async () => {
+      mockSale({ invoices: [{ id: 'inv-1', invoice_number: 'INV-1', invoice_group_id: null, invoice_post_version: 'v1:inv-1', customer_id: 'cust-1',
+        status: 'draft', invoice_type: 'chemical_sale', total_amount_cents: 25000, paid_amount_cents: 0, prepay_applied_cents: 0, balance_cents: 25000 }] });
+      renderOrderDetail();
+      mockCredit.mockResolvedValueOnce({ data: null, error: { message: 'connection reset' } });
+      fireEvent.click(await screen.findByRole('button', { name: 'Post 1 draft…' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('The credit limit could not be checked for')));
+      expect(screen.queryByRole('dialog', { name: 'Post 1 draft on this sale?' })).not.toBeInTheDocument();
+
+      mockCredit.mockResolvedValueOnce({ data: { credit_limit_cents: 20000, exposure_cents: 25000 }, error: null });
+      fireEvent.click(await screen.findByRole('button', { name: 'Post 1 draft…' }));
+      expect(await screen.findByText(/is \$50\.00 over their \$200\.00 credit limit, counting this invoice\./)).toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: 'Post 1 draft anyway' }));
+      await waitFor(() => expect(mockRpc.mock.calls.filter(([name]) => name === 'post_invoice')).toHaveLength(1));
+    });
+
+    it('says what became of each draft: one cancelled meanwhile is never called posted, and the rest still post', async () => {
+      const draft = (n: number) => ({ id: `inv-${n}`, invoice_number: `INV-${n}`, invoice_group_id: null, invoice_post_version: `v1:inv-${n}`, customer_id: 'cust-1',
+        status: 'draft', invoice_type: 'chemical_sale', total_amount_cents: 25000, paid_amount_cents: 0, prepay_applied_cents: 0, balance_cents: 25000, deleted_at: null });
+      mockSale({ invoices: [draft(1), draft(2), draft(3), draft(4)] });
+      const answered = { data: null, error: null };
+      mockRpc.mockImplementation(() => Object.assign(Promise.resolve(answered), { throwOnError: () => Promise.resolve(answered) }));
+      renderOrderDetail();
+      fireEvent.click(await screen.findByRole('button', { name: 'Post 4 drafts…' }));
+      const confirm = await screen.findByRole('button', { name: 'Post 4 drafts' });
+      const now: Record<string, object> = { 'inv-1': { ...draft(1), status: 'cancelled' }, 'inv-2': draft(2), 'inv-3': { ...draft(3), status: 'paid' }, 'inv-4': { ...draft(4), deleted_at: '2026-03-16T00:00:00Z' } };
+      const base = mockFrom.getMockImplementation()!;
+      mockFrom.mockImplementation((table: string) => {
+        const chain = base(table) as Record<string, unknown>;
+        if (table !== 'invoices') return chain;
+        const eq = chain.eq as (...a: unknown[]) => unknown;
+        chain.eq = (column: string, value: string) => (column === 'id' ? Promise.resolve({ data: [now[value]], error: null }) : eq(column, value));
+        return chain;
+      });
+      fireEvent.click(confirm);
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', 'INV-1 was cancelled. It is not posted.'));
+      expect(mockToast).toHaveBeenCalledWith('warning', 'INV-4 was deleted. It is not posted.');
+      expect(mockToast).toHaveBeenCalledWith('info', 'Already posted (1).');
+      expect(mockToast).toHaveBeenCalledWith('success', 'Posted 1 invoice(s).');
+      expect(mockRpc.mock.calls.filter(([name]) => name === 'post_invoice').map(([, args]) => (args as { p_invoice_id: string }).p_invoice_id)).toEqual(['inv-2']);
     });
 
     it('the Billing card shows the tax rate from Settings and the customer\'s standing discount', async () => {

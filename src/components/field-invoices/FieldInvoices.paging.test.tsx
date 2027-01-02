@@ -21,7 +21,9 @@ const { mockFrom, mockRpc, mockToast } = vi.hoisted(() => ({
 vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
   // The version-bearing reads use the invoices_postable view (20261022090000): same rows as invoices here.
-  return { ...actual, supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc } };
+  // The credit check before the post question: no customer here has a limit.
+  const supabaseUntyped = { rpc: async () => ({ data: { credit_limit_cents: null, exposure_cents: 0 }, error: null }) };
+  return { ...actual, supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc }, supabaseUntyped };
 });
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../../lib/activityLogger', () => ({ logActivity: vi.fn() }));

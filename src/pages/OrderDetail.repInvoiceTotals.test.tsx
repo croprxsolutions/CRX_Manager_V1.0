@@ -36,6 +36,8 @@ vi.mock('../lib/db', () => ({
     from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table),
     rpc: vi.fn(() => Promise.resolve({ data: [], error: null })),
   },
+  // The credit check before the post question: no customer here has a limit.
+  supabaseUntyped: { rpc: async () => ({ data: { credit_limit_cents: null, exposure_cents: 0 }, error: null }) },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),
   describePostInvoiceBlock: vi.fn(() => null),
@@ -71,7 +73,7 @@ const orderData = {
   created_at: '2026-03-15T00:00:00Z', delivery_priority: 'normal',
 };
 const paidInvoice = {
-  id: 'inv-1', order_id: 'ord-123', invoice_number: 'CS-0001', invoice_type: 'standard',
+  id: 'inv-1', order_id: 'ord-123', customer_id: 'cust-1', invoice_number: 'CS-0001', invoice_type: 'standard',
   status: 'paid', deleted_at: null, total_amount_cents: 50000, paid_amount_cents: 50000,
   prepay_applied_cents: 0, balance_cents: 0, write_off_cents: 0,
 };

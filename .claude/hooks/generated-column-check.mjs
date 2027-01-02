@@ -4,10 +4,11 @@
 // which is a GENERATED column — Postgres rejects every call (commit a419da8).
 
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import path from "node:path";
+import { schemaReference } from "./schema-registry-lib.mjs";
 
-function out(decision, reason, systemMessage) {
+let notice; // set once the reference is chosen, so an allowed call still shows it
+
+function out(decision, reason, systemMessage = notice) {
   const payload = decision === "block"
     ? { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } }
     // No objection prints nothing ("allow" would pre-approve the call and skip the
@@ -43,14 +44,11 @@ if (!content) out("allow");
 
 if (/(?:--|\/\/)\s*generated-column-check:\s*exempt/.test(content)) out("allow");
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const registryPath = path.join(here, "..", "schema-registry.json");
-let registry;
-try {
-  registry = JSON.parse(readFileSync(registryPath, "utf8"));
-} catch {
-  out("allow", null, REGISTRY_UNREADABLE_WARNING);
-}
+// Dev's snapshot in a Dev-based checkout, the live one elsewhere.
+const reference = schemaReference({ start: filePath });
+const { registry } = reference;
+notice = reference.notice && `generated-column-check: ${reference.notice}`;
+if (!registry) out("allow", null, notice || REGISTRY_UNREADABLE_WARNING);
 
 const generated = registry.generated_columns || [];
 if (generated.length === 0) out("allow");
@@ -77,8 +75,9 @@ if (violations.length > 0) {
   out("block",
     "GENERATED COLUMN VIOLATION: " + violations.join(" | ") +
     ". Postgres rejects writes to GENERATED columns at runtime. " +
-    "If you really mean to drop or alter the generated definition, do it in a separate migration " +
-    "and add the marker -- generated-column-check: exempt at the top.");
+    "If you really mean to drop or alter the generated definition, do it in a separate migration" +
+    (reference.project !== "live" ? "." : " and add the marker -- generated-column-check: exempt at the top.") +
+    reference.hint);
 }
 
 out("allow");

@@ -32,6 +32,7 @@ import {
   countSolRounds,
   nextSolRound,
   recordSolRound,
+  solBlockedHead,
   solRoundLine,
   solRoundGate,
   solRoundStatusLine,
@@ -2573,7 +2574,7 @@ not json
     assert.deepEqual(nextSolRound(reruns, [h1, h2, h3], h3), { round: 3, counted: 3 }, "rounds: a new head is the next round");
     assert.deepEqual(nextSolRound(reruns, [h1, h2], h2), { round: 2, counted: 2 }, "rounds: rerunning an already-reviewed head keeps its round");
     assert.deepEqual(nextSolRound("", [h1], h1), { round: 1, counted: 1 }, "rounds: the first run is round 1");
-    assert.equal(solRoundLine({ round: 2, counted: 2, prNumber: 1524 }), "Sol round 2 on PR #1524 (counted round 2 unless it ends clean; counted round 6 needs Mason).", "rounds: plain line");
+    assert.equal(solRoundLine({ round: 2, counted: 2, prNumber: 1524 }), "Sol round 2 on PR #1524 (counted round 2 unless it ends clean; counted round 3 needs a root-cause step or Mason, counted round 4 needs Mason).", "rounds: plain line");
     assert.match(solRoundLine({ round: 3, counted: 1, prNumber: null }), /^Sol round 3 on this branch \(no PR yet\) \(counted round 1 .*ask Mason the business trade-off/, "rounds: the third real round points at the stop rule, clean rounds or not");
     // A round that ended clean does not count; every other ending does (Mason, 2027-01-01).
     {
@@ -2620,8 +2621,8 @@ not json
           const rounds = nextSolRound(ledgerOf(...runs), shas, next);
           return { ...rounds, ...solRoundGate({ ...rounds, prNumber: 1653, decisionLog: "", today: "2026-11-09" }) };
         };
-        const fifth = stop([a, "clean"], [b, "clean"], [c, "clean"], [d, "blockers"], [e, "blockers"], [f, "blockers"], [g]);
-        assert.deepEqual([fifth.round, fifth.counted, fifth.refuse], [8, 5, false], "clean rounds: three clean and four others leave a fifth counted round");
+        const second = stop([a, "clean"], [b, "clean"], [c, "clean"], [d, "clean"], [e, "clean"], [f, "clean"], [g]);
+        assert.deepEqual([second.round, second.counted, second.refuse], [8, 2, false], "clean rounds: six clean and one other leave a second counted round");
         const sixth = stop([a, "clean"], [b, "clean"], [c, "blockers"], [d, "blockers"], [e, "blockers"], [f, "blockers"], [g]);
         assert.deepEqual([sixth.round, sixth.counted, sixth.refuse], [8, 6, true], "clean rounds: the sixth counted round still refuses");
         assert.match(sixth.message, /Sol round 8 on PR #1653 and counted round 6 \(a round that ended clean does not count\), so no Sol tokens were spent/, "clean rounds: the stop names both numbers");
@@ -2641,22 +2642,80 @@ not json
       assert.ok(body.includes("const blocked = !verdict && codexReviewIsBlockers({ status: result.status, stdout: result.stdout });\n  if (blocked) recordSolRound(ledger, headBefore, gatePr, runToken, \"blockers\");"), "clean rounds: a blocked run records blockers");
       assert.equal(body.split("recordSolRound(").length - 1, 3, "clean rounds: run() records nowhere else");
     }
-    // Hard stop from round 6 (Mason, 2026-12-09; round 5 from 2026-11-09, after PR 1653 reached round 8).
+    // Hard stop from round 4 (Mason, 2027-01-02; round 6 from 2026-12-09, round 5 from 2026-11-09, after PR 1653 reached round 8).
     const today = "2026-11-09";
+    // Two rounds not clean: the third needs a named root cause, the fourth needs Mason (Mason, 2027-01-02).
+    {
+      const gate = (counted, extra = {}) => solRoundGate({ round: counted + 3, counted, prNumber: 1653, decisionLog: "", today, ...extra });
+      for (const counted of [1, 2]) assert.deepEqual(gate(counted), { refuse: false, message: null }, `root cause: counted round ${counted} runs freely`);
+      const third = gate(3);
+      assert.equal(third.refuse, true, "root cause: counted round 3 refuses without the flag");
+      assert.match(third.message, /^SOL ROOT-CAUSE STOP: 2 Sol rounds .*no Sol tokens were spent.*Step 3C.*--after-root-cause .*counted round 4 needs Mason/, "root cause: says what to do next");
+      assert.deepEqual(gate(3, { rootCause: "two places round the same line" }), { refuse: false, message: null }, "root cause: the flag allows counted round 3");
+      const dry = gate(3, { dryRun: true });
+      assert.deepEqual([dry.refuse, /ROOT-CAUSE STOP/.test(dry.message)], [false, true], "root cause: a dry run reports, never refuses");
+      for (const counted of [4, 5]) {
+        const stop = gate(counted, { rootCause: "again" });
+        assert.deepEqual([stop.refuse, /ask Mason/.test(stop.message)], [true, true], `root cause: the flag never replaces Mason at counted round ${counted}`);
+      }
+      assert.equal(gate(2, { rootCause: "early" }).refuse, true, "root cause: the flag is refused before the stop asks for it");
+      const mason = `## ${today} — PR #1653 Sol round 4\n\n**Decision (Mason, ${today}):** go on.\n${PREPR_APPROVAL_LINE}\n`;
+      for (const counted of [3, 4]) assert.equal(gate(counted, { decisionLog: mason }).refuse, false, `root cause: Mason's own entry allows counted round ${counted}`);
+      // A decision to park or split is not a yes to another review (Sol MED, 2027-01-02).
+      for (const counted of [3, 4]) assert.equal(gate(counted, { decisionLog: `## ${today} — PR #1653\n\n**Decision (Mason, ${today}):** park it until spring.\n` }).refuse, true, `root cause: a park decision never unlocks counted round ${counted}`);
+      // The commit Sol just blocked is not a new try (Sol LOW, 2027-01-02).
+      const again = gate(3, { rootCause: "cause", headBlocked: true });
+      assert.deepEqual([again.refuse, /already blocked this exact commit/.test(again.message), /ask Mason/.test(again.message)], [true, true, true], "root cause: the same blocked commit needs Mason, flag or not");
+      assert.equal(gate(3, { headBlocked: true, decisionLog: mason }).refuse, false, "root cause: Mason may still allow it");
+      assert.equal(gate(2, { headBlocked: true }).refuse, false, "root cause: an earlier blocked commit may still be rerun");
+      const blockedLog = [{ head_sha: h1, run: "a" }, { head_sha: h1, run: "a", verdict: "blockers" }, { head_sha: h2, run: "b" }, { head_sha: h3, run: "c", verdict: "clean" }].map((entry) => JSON.stringify(entry)).join("\n");
+      assert.deepEqual([h1, h1.toUpperCase(), h2, h3].map((sha) => solBlockedHead(`${blockedLog}\nnot json`, sha)), [true, true, false, false], "root cause: only a recorded blocked verdict on that commit counts");
+      assert.equal(solBlockedHead(`${blockedLog}\n${JSON.stringify({ head_sha: h1, run: "d", verdict: "clean" })}`, h1), false, "root cause: a later clean verdict on the commit replaces the blocked one");
+      const late = [{ run: "old" }, { run: "new" }, { run: "new", verdict: "clean" }, { run: "old", verdict: "blockers" }].map((entry) => JSON.stringify({ head_sha: h1, ...entry })).join("\n");
+      assert.equal(solBlockedHead(late, h1), false, "root cause: an older run's late blocked verdict does not replace the newer clean one");
+      assert.equal(solBlockedHead(`${blockedLog}\n${JSON.stringify({ head_sha: h1, run: "t" })}`, h1), true, "root cause: a later run with no verdict leaves the commit blocked");
+      for (const hidden of [`<!--\n${PREPR_APPROVAL_LINE}\n-->`, `\`\`\`\n${PREPR_APPROVAL_LINE}\n\`\`\``]) {
+        assert.equal(gate(4, { decisionLog: `## ${today} — PR #1653\n\n**Decision (Mason, ${today}):** park it.\n${hidden}\n` }).refuse, true, "root cause: an approval line in a comment or example never unlocks");
+      }
+      // The cause comes from a file, as one plain line, so no model text passes through a shell.
+      const causeDir = tempDir("crx-root-cause-");
+      try {
+        const causeFile = (text) => { const file = path.join(causeDir, "cause.txt"); writeFileSync(file, text); return file; };
+        assert.equal(parseArgs(["--after-root-cause", causeFile("\uFEFFtwo places round `the` $(same) line\r\n")]).rootCause, "two places round `the` $(same) line", "root cause: the file's one line is read as is");
+        for (const [text, why] of [["", "empty"], ["one\ntwo", "two lines"], ["a\u2028b", "a line separator"], ["a\u001b[2Jb", "a terminal code"], ["x".repeat(501), "too long"], ["x".repeat(5000), "far too long"], [`${"ghp" + "_"}${"a".repeat(24)}`, "a key"]]) {
+          assert.throws(() => parseArgs(["--after-root-cause", causeFile(text)]), /needs a .md or .txt file that holds the root cause in one plain line/, `root cause: refuses ${why}`);
+        }
+        // Never a credential file, named by mistake or through a link.
+        for (const name of [".env.local", ".env.txt", "id_rsa", "key.pem"]) {
+          writeFileSync(path.join(causeDir, name), "SAMPLE=1");
+          assert.throws(() => parseArgs(["--after-root-cause", path.join(causeDir, name)]), /needs a .md or .txt file/, `root cause: refuses ${name}`);
+        }
+        let linked = false;
+        try { symlinkSync(path.join(causeDir, "key.pem"), path.join(causeDir, "link.txt")); linked = true; } catch { /* Windows may not allow links */ }
+        if (linked) assert.throws(() => parseArgs(["--after-root-cause", path.join(causeDir, "link.txt")]), /needs a .md or .txt file/, "root cause: refuses a link to another kind of file");
+        for (const argv of [["--after-root-cause"], ["--after-root-cause", "--dry-run"], ["--after-root-cause", causeDir]]) assert.throws(() => parseArgs(argv), /needs a .md or .txt file that holds/, "root cause: a readable file is required");
+      } finally {
+        rmSync(causeDir, { recursive: true, force: true });
+      }
+      assert.equal(parseArgs([]).rootCause, null, "root cause: off by default");
+      const source = readFileSync(fileURLToPath(new URL("./write-codex-push-proof.mjs", import.meta.url)), "utf8");
+      assert.equal(source.split("rootCause: options.rootCause, headBlocked,").length - 1, 2, "root cause: both the dry run and the full run pass the flag to the gate");
+    }
+    const prLog = (heading, body) => logWith(heading, `${body}\n${PREPR_APPROVAL_LINE}`);
     const logWith = (heading, body) => `# Decision Log\n\n## ${heading}\n\n${body}\n\n## 2026-11-01 — older\n\nPR #1653 old note.\n`;
-    const named = logWith("2026-11-09 — Rounding stays per line on #1653", "**Decision (Mason):** keep it.");
-    const r5 = solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Something else", "No PR here."), today });
+    const named = prLog("2026-11-09 — Rounding stays per line on #1653", "**Decision (Mason):** keep it.");
+    const r5 = solRoundGate({ round: 6, prNumber: 1653, decisionLog: prLog("2026-11-09 — Something else", "No PR here."), today });
     assert.equal(r5.refuse, true, "round stop: round 6 without a decision entry refuses");
     assert.match(r5.message, /Sol round 6 on PR #1653.*no Sol tokens were spent.*ask Mason the business trade-off.*AGENTS\.md, Operating Contract.*new file in docs\/manual\/decision-log\.d\/.*names #1653.*re-run/, "round stop: says round, ask Mason, record #n, rerun");
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: named, today }).refuse, false, "round stop: round 6 with today's entry naming #1653 proceeds");
-    assert.equal(solRoundGate({ round: 8, prNumber: 1653, decisionLog: logWith("2026-11-09 — Trade-off", "**Decision (Mason):** loss over duplicate for PR #1653."), today }).refuse, false, "round stop: 'PR #n' in the body counts");
-    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-10-13 (recorded 2026-11-09) — late record", "**Decision:** Mason keeps #1653 as is."), today }).refuse, false, "round stop: a recorded-today date counts");
-    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-08 — Yesterday", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an older entry naming the PR does not count");
+    assert.equal(solRoundGate({ round: 8, prNumber: 1653, decisionLog: prLog("2026-11-09 — Trade-off", "**Decision (Mason):** loss over duplicate for PR #1653."), today }).refuse, false, "round stop: 'PR #n' in the body counts");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: prLog("2026-10-13 (recorded 2026-11-09) — late record", "**Decision:** Mason keeps #1653 as is."), today }).refuse, false, "round stop: a recorded-today date counts");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: prLog("2026-11-08 — Yesterday", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an older entry naming the PR does not count");
     assert.equal(solRoundGate({ round: 6, prNumber: 165, decisionLog: named, today }).refuse, true, "round stop: #1653 does not name #165");
-    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Pending", "PR #1653; decision pending"), today }).refuse, true, "round stop: a mention with no **Decision line does not count (Luna MED)");
-    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Placeholder", "**Decision:** pending; no trade-off chosen yet. PR #1653"), today }).refuse, true, "round stop: a **Decision line that does not name Mason does not count (Luna HIGH r2)");
-    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-99-99 — Bad date", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an impossible date does not count (Luna LOW)");
-    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: logWith("2026-11-09 — Token", "**Decision (Mason):** #1653abc"), today }).refuse, true, "round stop: #1653abc does not name #1653 (Luna LOW)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: prLog("2026-11-09 — Pending", "PR #1653; decision pending"), today }).refuse, true, "round stop: a mention with no **Decision line does not count (Luna MED)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: prLog("2026-11-09 — Placeholder", "**Decision:** pending; no trade-off chosen yet. PR #1653"), today }).refuse, true, "round stop: a **Decision line that does not name Mason does not count (Luna HIGH r2)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: prLog("2026-99-99 — Bad date", "**Decision (Mason):** #1653"), today }).refuse, true, "round stop: an impossible date does not count (Luna LOW)");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: prLog("2026-11-09 — Token", "**Decision (Mason):** #1653abc"), today }).refuse, true, "round stop: #1653abc does not name #1653 (Luna LOW)");
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: "", today }).refuse, true, "round stop: an unreadable decision log refuses");
     assert.match(solRoundGate({ round: 6, prNumber: null, decisionLog: named, today }).message, /heading names only the open issue this branch fixes as #<issue> and only this exact branch in backticks/, "round stop: no PR yet says name the issue and branch");
     // Pre-PR unlock (Mason, 2026-12-11, #3330): an open issue plus the exact branch, verified on GitHub.
@@ -2809,20 +2868,22 @@ not json
       assert.equal(find({ headSha: "abc" }), null, "branch PR: a head that is not a full SHA refuses");
       assert.equal(find({ owner: "a b" }), null, "branch PR: an unsafe owner refuses");
       // The found PR takes the PR path: today's entry naming it unlocks; the pre-PR path never applies to it.
-      const named = logWith("2026-11-09 — PR #3947 Sol round 6", "**Decision (Mason, 2026-11-09):** run round 6 on #3947.");
+      const named = prLog("2026-11-09 — PR #3947 Sol round 6", "**Decision (Mason, 2026-11-09):** run round 6 on #3947.");
       assert.equal(solRoundGate({ round: 6, prNumber: find(), decisionLog: named, today }).refuse, false, "branch PR: today's decision naming the verified PR unlocks the real run");
       assert.equal(solRoundGate({ round: 6, prNumber: find(), decisionLog: named, today, dryRun: true }).message, null, "branch PR: the dry run agrees with the real run");
       assert.equal(solRoundGate({ round: 6, prNumber: find({ ancestor: false }) ?? undefined, decisionLog: named, today }).refuse, true, "branch PR: an unverified PR leaves the stop in place");
       assert.match(solRoundStatusLine({ round: 6, prNumber: find(), decisionLog: named, today }), /round 6 on PR #3947 .*: found\)\.$/, "branch PR: the status line names the PR");
     }
-    assert.deepEqual(solRoundGate({ round: 5, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 5 proceeds");
+    assert.deepEqual(solRoundGate({ round: 2, prNumber: 1653, decisionLog: "", today }), { refuse: false, message: null }, "round stop: round 2 proceeds");
     // #3150: lines appended under an older entry did not count, and the stop did not say so.
     assert.match(r5.message, /under an older entry.*does not count/, "round stop: says appending to an older entry does not count");
     assert.match(r5.message, /docs\/manual\/decision-log\.d\/2026-11-09-pr1653-sol-round6.md/, "round stop: names the new file");
     const template = r5.message.match(/^## [\s\S]*?^\*\*What this forbids[^\n]*$/m)?.[0];
     assert.match(template ?? "", /^\*\*Decision \(Mason, 2026-11-09\):\*\* /m, "round stop: gives the template");
     assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: template, today }).refuse, true, "round stop: the unfilled template does not count");
-    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: template.replace(/<[^>\n]*>/g, "keep it"), today }).refuse, false, "round stop: the filled template counts");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: template.replace(/<[^>\n]*>/g, "keep it"), today }).refuse, true, "round stop: the filled template alone does not approve");
+    assert.equal(solRoundGate({ round: 6, prNumber: 1653, decisionLog: `${template.replace(/<[^>\n]*>/g, "keep it")}\n${PREPR_APPROVAL_LINE}`, today }).refuse, false, "round stop: the filled template plus the approval line counts");
+    assert.ok(!template.includes(PREPR_APPROVAL_LINE) && r5.message.includes(PREPR_APPROVAL_LINE), "round stop: names the approval line but never pre-fills it");
     const dry = solRoundGate({ round: 6, prNumber: 1653, decisionLog: "", today, dryRun: true });
     assert.equal(dry.refuse, false, "round stop: --dry-run never refuses");
     assert.match(dry.message, /Sol round 6/, "round stop: --dry-run still reports the stop");
@@ -2836,9 +2897,9 @@ not json
       assert.equal(Number(status.match(/would be round (\d+) on PR #1916/)?.[1]), round, "round line: prints the round the stop uses");
       assert.equal(Number(gate.message.match(/Sol round (\d+) on PR #1916/)?.[1]), round, "round line: the stop names the same round");
       assert.equal(round, 6, "round line: pre-PR runs count");
-      assert.match(status, /counted rounds 1-5 run freely; from counted round 6 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
-      assert.match(solRoundStatusLine({ round, prNumber: 1916, decisionLog: logWith("2026-11-09 — X", "**Decision (Mason):** #1916"), today }), /: found\)\.$/, "round line: says when the unlock is present");
-      assert.match(solRoundStatusLine({ round: 1, prNumber: null, decisionLog: "", today }), /round 1 on this branch \(no PR yet\)/, "round line: no PR yet");
+      assert.match(status, /counted rounds 1-2 run freely; counted round 3 needs --after-root-cause or the entry below; from counted round 4 a decision-log entry dated 2026-11-09 or later must name this PR: none yet/, "round line: says the cap and what unlocks it");
+      assert.match(solRoundStatusLine({ round, prNumber: 1916, decisionLog: prLog("2026-11-09 — X", "**Decision (Mason):** #1916"), today }), /: found\)\.$/, "round line: says when the unlock is present");
+      assert.match(solRoundStatusLine({ round: 1, prNumber: null, decisionLog: "", today }), /round 1 on this branch \(no PR yet\).*counted round 3 needs --after-root-cause or the entry below; from/, "round line: no PR yet");
     }
     // Future-dated decision-log entries refuse before Sol (Mason, 2026-11-17; #1549, #1808, #1916).
     {
@@ -3731,11 +3792,11 @@ if (part(3)) {
   try {
     git("init", "-q", "-b", "main");
     git("config", "core.autocrlf", "false");
-    write("docs/manual/DECISION_LOG.md", "# Decision Log\n\n## 2026-11-01 — older\n\n**Decision (Mason):** #2270 old.\n");
-    write(`${DECISION_LOG_DIR}/README.md`, "## 2026-11-22 — README is not an entry\n\n**Decision (Mason):** #2270\n");
+    write("docs/manual/DECISION_LOG.md", "# Decision Log\n\n## 2026-11-01 — older\n\n**Decision (Mason):** #2270 old.\n**Sol rerun approved by Mason:** yes\n");
+    write(`${DECISION_LOG_DIR}/README.md`, "## 2026-11-22 — README is not an entry\n\n**Decision (Mason):** #2270\n**Sol rerun approved by Mason:** yes\n");
     const base = commit();
     assert.equal(gate(base).refuse, true, "fragments: no fragment and an old entry refuse round 6 (README is not read)");
-    write(`${DECISION_LOG_DIR}/2026-11-22-pr2270-trade-off.md`, "## 2026-11-22 — Trade-off for #2270\n\n**Decision (Mason, in chat, 2026-11-22).** Keep it.\n");
+    write(`${DECISION_LOG_DIR}/2026-11-22-pr2270-trade-off.md`, "## 2026-11-22 — Trade-off for #2270\n\n**Decision (Mason, in chat, 2026-11-22).** Keep it.\n**Sol rerun approved by Mason:** yes\n");
     const named = commit();
     assert.equal(gate(named).refuse, false, "fragments: an entry ONLY in decision-log.d/ unlocks round 6");
     assert.match(solRoundStatusLine({ round: 6, prNumber: 2270, decisionLog: decisionLogAt(repo, named), today }), /: found\)\.$/, "fragments: the status line finds it");
@@ -3743,18 +3804,18 @@ if (part(3)) {
     // A non-ASCII name is read too (git quotes it in ls-tree output without -z; Codex App P2).
     branchFrom("curly", base);
     git("config", "core.quotePath", "true");
-    write(`${DECISION_LOG_DIR}/2026-11-22-mason’s-decision.md`, "## 2026-11-22 — Mason’s call on #2270\n\n**Decision (Mason, in chat).** Keep it.\n");
+    write(`${DECISION_LOG_DIR}/2026-11-22-mason’s-decision.md`, "## 2026-11-22 — Mason’s call on #2270\n\n**Decision (Mason, in chat).** Keep it.\n**Sol rerun approved by Mason:** yes\n");
     assert.equal(gate(commit()).refuse, false, "fragments: a non-ASCII fragment name unlocks round 6");
     // Only direct, dated children are entries (Taha LOW, #2277).
     branchFrom("odd", base);
-    const entry = "## 2026-11-22 — Call on #2270\n\n**Decision (Mason, in chat).** Keep it.\n";
+    const entry = "## 2026-11-22 — Call on #2270\n\n**Decision (Mason, in chat).** Keep it.\n**Sol rerun approved by Mason:** yes\n";
     write(`${DECISION_LOG_DIR}/notes.md`, entry);
     write(`${DECISION_LOG_DIR}/old/2026-11-22-nested.md`, entry);
     assert.equal(gate(commit()).refuse, true, "fragments: undated and nested files are not entries");
     // Text in one file never joins another file's entry.
     branchFrom("glue", base);
     write(`${DECISION_LOG_DIR}/2026-11-22-a.md`, "## 2026-11-22 — Unrelated, no newline at the end");
-    write(`${DECISION_LOG_DIR}/2026-11-22-b.md`, "**Decision (Mason):** #2270 with no heading of its own.\n");
+    write(`${DECISION_LOG_DIR}/2026-11-22-b.md`, "**Decision (Mason):** #2270 with no heading of its own.\n**Sol rerun approved by Mason:** yes\n");
     assert.equal(gate(commit()).refuse, true, "fragments: a headless fragment cannot borrow another fragment's date");
     // The future-date pre-flight reads the folder too.
     branchFrom("late", base);

@@ -14,13 +14,11 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { scratchHookEnvironment } from "./git-test-env.mjs";
+import { copyHooks, scratchHookEnvironment } from "./git-test-env.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let pass = 0;
 function ok(c, m) { assert.ok(c, m); pass++; }
 
@@ -39,9 +37,7 @@ function runCopiedHook(hooksDir, scriptName, payload) {
 function scaffoldIsolatedHook(tmpDir, scriptNames, registryContent) {
   const hooksDir = path.join(tmpDir, ".claude", "hooks");
   mkdirSync(hooksDir, { recursive: true });
-  for (const name of scriptNames) {
-    copyFileSync(path.join(__dirname, name), path.join(hooksDir, name));
-  }
+  copyHooks(tmpDir, scriptNames);
   if (registryContent !== null) {
     writeFileSync(path.join(tmpDir, ".claude", "schema-registry.json"), registryContent);
   }

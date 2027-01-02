@@ -804,7 +804,7 @@ const NATIVE_PATCH_MOVE_RE = /^\*\*\* Move to: (.+)$/;
 // Files that decide whether the commit, push, CI and review gates run at all.
 // A path-field writer (a native patch destination, an MCP file tool) aimed at
 // one is refused; a native Write/Edit is deliberately exempt (Mason, 2026-10-02).
-export const ENFORCEMENT_SURFACE_PATH_RE = /(?:^|\/)(?:\.husky|\.github\/workflows|\.codex\/(?:hooks|config\.toml)|\.claude\/(?:hooks|settings(?:\.local)?\.json)|\.coderabbit\.ya?ml|scripts\/(?:(?:check|validate|verify)-[^/]*|write-codex-push-proof\.mjs|write-apply-proofs(?:-lib)?\.mjs|supplier-pricing-phase3-private-artifacts\.mjs|run-claude-review\.mjs|remove-applied-ledger-entry\.mjs|agent-manifest-parity\.mjs|sync-agent-workflows\.mjs))(?![\w-])/i;
+export const ENFORCEMENT_SURFACE_PATH_RE = /(?:^|\/)(?:\.husky|\.github\/workflows|\.codex\/(?:hooks|config\.toml)|\.claude\/(?:hooks|settings(?:\.local)?\.json|schema-registry\.dev\.json)|\.coderabbit\.ya?ml|scripts\/(?:(?:check|validate|verify)-[^/]*|write-codex-push-proof\.mjs|write-apply-proofs(?:-lib)?\.mjs|supplier-pricing-phase3-private-artifacts\.mjs|run-claude-review\.mjs|remove-applied-ledger-entry\.mjs|agent-manifest-parity\.mjs|sync-agent-workflows\.mjs))(?![\w-])/i;
 
 // Spellings that name a DIFFERENT file than the path matchers compare on Windows
 // (where the patch is applied): a segment ending in `.` or a space, an NTFS

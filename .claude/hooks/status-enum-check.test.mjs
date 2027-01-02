@@ -16,13 +16,11 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { scratchHookEnvironment } from "./git-test-env.mjs";
+import { copyHooks, scratchHookEnvironment } from "./git-test-env.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let pass = 0;
 function ok(c, m) { assert.ok(c, m); pass++; }
 
@@ -33,9 +31,7 @@ const hooksDir = path.join(tmp, ".claude", "hooks");
 mkdirSync(hooksDir, { recursive: true });
 mkdirSync(path.join(tmp, "supabase", "migrations"), { recursive: true });
 mkdirSync(path.join(tmp, "src", "lib"), { recursive: true });
-for (const dep of ["status-enum-check.mjs", "edit-splice-lib.mjs"]) {
-  copyFileSync(path.join(__dirname, dep), path.join(hooksDir, dep));
-}
+copyHooks(tmp, ["status-enum-check.mjs", "edit-splice-lib.mjs"]);
 writeFileSync(path.join(tmp, ".claude", "schema-registry.json"), JSON.stringify({
   check_constraints: {
     "invoices.status": { values: ["draft", "posted", "voided"] },

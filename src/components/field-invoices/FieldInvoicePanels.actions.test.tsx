@@ -3,11 +3,13 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 import type { InvoiceStatus } from '../../types';
+import { POST_LIST_CHANGED_MESSAGE } from '../../lib/invoiceBatchPosting';
 import FieldInvoicesListPanel from './FieldInvoicesListPanel';
 import FieldInvoicesPostedPanel from './FieldInvoicesPostedPanel';
 import FieldInvoicesUnpostedPanel from './FieldInvoicesUnpostedPanel';
 
-const { mockFrom, mockRpc, mockSendEmail, mockToast } = vi.hoisted(() => ({
+const { credit, mockFrom, mockRpc, mockSendEmail, mockToast } = vi.hoisted(() => ({
+  credit: { wait: Promise.resolve() },
   mockFrom: vi.fn(),
   mockRpc: vi.fn<(name: string, args: { p_invoice_id: string; p_idempotency_key: string }) => unknown>(),
   mockSendEmail: vi.fn<typeof import('../../lib/emailService').sendEmail>(),
@@ -20,6 +22,8 @@ vi.mock('../../lib/db', async (importOriginal) => ({
     from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table),
     rpc: mockRpc,
   },
+  // The credit check before the post question: no customer here has a limit.
+  supabaseUntyped: { rpc: async () => { await credit.wait; return { data: { credit_limit_cents: null, exposure_cents: 0 }, error: null }; } },
 }));
 vi.mock('../../lib/emailService', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../lib/emailService')>(),
@@ -102,6 +106,23 @@ describe('Field invoice panel actions', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it.each(['is read', 'cannot be read'])('says the list changed when other invoices were ticked meanwhile, also when the limit %s', async (limit) => {
+    invoices = [fieldInvoice('FA-A', 'draft'), fieldInvoice('FA-B', 'draft')];
+    let answered = () => {};
+    credit.wait = new Promise<void>((done, fail) => { answered = limit === 'is read' ? done : () => fail(new Error('connection reset')); });
+    renderPanel(<FieldInvoicesUnpostedPanel />);
+    await screen.findByRole('table');
+    fireEvent.click(invoiceCheckbox('FA-A'));
+    fireEvent.click(await screen.findByRole('button', { name: 'Post 1 invoice…' }));
+    fireEvent.click(invoiceCheckbox('FA-B'));
+    await act(async () => answered());
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('info', POST_LIST_CHANGED_MESSAGE));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(mockToast).not.toHaveBeenCalledWith('error', expect.anything());
+    expect(mockRpc).not.toHaveBeenCalled();
+    credit.wait = Promise.resolve();
   });
 
   it('reuses the post key after a failed request and starts fresh after success on the same invoice', async () => {

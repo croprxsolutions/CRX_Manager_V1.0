@@ -5,13 +5,12 @@
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, writeFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { copyHooks } from "./git-test-env.mjs";
 import { findBadColumns, hasSkipMarker } from "./sql-column-check.mjs";
 import { tempDir } from "../../scripts/lib/test-temp-dir.mjs";
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 let pass = 0;
 const COLUMNS = {
   order_items: ["id", "order_id", "product_id", "product_name", "price_per_unit", "rate_unit", "acres", "total_units_needed", "quantity_delivered", "quantity_remaining"],
@@ -157,7 +156,7 @@ const hooksDir = path.join(tmp, ".claude", "hooks");
 const migDir = path.join(tmp, "supabase", "migrations");
 mkdirSync(hooksDir, { recursive: true });
 mkdirSync(migDir, { recursive: true });
-copyFileSync(path.join(__dirname, "sql-column-check.mjs"), path.join(hooksDir, "sql-column-check.mjs"));
+copyHooks(tmp, ["sql-column-check.mjs"]);
 const registryPath = path.join(tmp, ".claude", "schema-registry.json");
 writeFileSync(registryPath, JSON.stringify({ _meta: { generated_at: "2026-11-12", migrations_high_water: "20261112000000" }, columns: COLUMNS }));
 writeFileSync(path.join(migDir, "20261101000000_old.sql"), "alter table products add column default_rate_unit text;");

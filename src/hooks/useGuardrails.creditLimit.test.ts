@@ -53,7 +53,7 @@ vi.mock('../lib/db', () => {
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 
 import { useCreditLimitCheck } from './useGuardrails';
-import { creditPayers, evaluateCreditLimit } from '../lib/creditLimitGuard';
+import { creditPayers, creditPostWarning, evaluateCreditLimit } from '../lib/creditLimitGuard';
 
 beforeEach(() => {
   // $1,005.00 open on the server, every rep's invoices, against a $1,002.00 limit.
@@ -250,7 +250,63 @@ describe('checkPayers: saved invoices about to post, already in the open balance
   });
 
   it('adds up several invoices for one payer and checks them once', () => {
-    expect(creditPayers([{ customerId: 'a', cents: 100 }, { customerId: 'b', cents: 5 }, { customerId: 'a', cents: -30 }]))
-      .toEqual([expect.objectContaining({ customerId: 'a', newAmountCents: 70 }), expect.objectContaining({ customerId: 'b', newAmountCents: 5 })]);
+    expect(creditPayers([{ customerId: 'a', cents: 100, payerName: 'Farm A' }, { customerId: 'b', cents: 5 }, { customerId: 'a', cents: 30 }]))
+      .toEqual([expect.objectContaining({ customerId: 'a', newAmountCents: 130, payerName: 'Farm A' }), expect.objectContaining({ customerId: 'b', newAmountCents: 5 })]);
+  });
+
+  it('a negative invoice never cancels out the check of a positive one', () => {
+    expect(creditPayers([{ customerId: 'a', cents: 500 }, { customerId: 'a', cents: -500 }, { customerId: 'b', cents: 0 }]))
+      .toEqual([expect.objectContaining({ customerId: 'a', newAmountCents: 500 })]);
+  });
+});
+
+describe('creditPostWarning: what the post question says', () => {
+  const invoice = (customerId: string, cents = 50_000) => ({ customerId, cents, payerName: `Farm ${customerId}` });
+
+  it('counts a saved invoice once: exactly at the limit says nothing, one cent over warns', async () => {
+    H.exposure = { credit_limit_cents: 100_500, exposure_cents: 100_500 };
+    expect(await creditPostWarning([invoice('a')])).toEqual({ ok: true, warning: null });
+    H.exposure = { credit_limit_cents: 100_499, exposure_cents: 100_500 };
+    expect(await creditPostWarning([invoice('a')])).toEqual({ ok: true, warning: 'Big Farm is $0.01 over their $1,004.99 credit limit, counting this invoice.' });
+  });
+
+  it('checks each of many customers once', async () => {
+    const many = Array.from({ length: 25 }, (_, n) => invoice(`c${n}`));
+    const result = await creditPostWarning([...many, ...many]);
+    expect(H.rpcCalls).toHaveLength(25);
+    expect(result.ok && result.warning?.match(/counting these invoices/g)).toHaveLength(25);
+  });
+
+  it('stops, and says whose limit, when one cannot be read or an amount is not whole cents', async () => {
+    expect(await creditPostWarning([invoice('a', 100.5), invoice('a', 99.5)])).toEqual({ ok: false, message: 'The credit limit could not be checked for Farm a, so nothing was posted. Try again.' });
+    H.exposureFail = 'error';
+    expect((await creditPostWarning([invoice('b')])).ok).toBe(false);
+  });
+
+  it('counts a $0 invoice posting beside another one for the same customer', async () => {
+    H.exposure = { credit_limit_cents: 100, exposure_cents: 200 };
+    const result = await creditPostWarning([invoice('a'), invoice('a', 0)]);
+    expect(result.ok && result.warning).toContain('counting these invoices');
+  });
+
+  it('names every customer whose limit cannot be read, past the first ten too', async () => {
+    H.exposureFail = 'error';
+    const result = await creditPostWarning(Array.from({ length: 12 }, (_, n) => invoice(`c${n}`)));
+    expect(!result.ok && result.message).toContain('Farm c0, ');
+    expect(!result.ok && result.message).toContain('Farm c11, so nothing was posted');
+  });
+
+  it('never passes an invoice that came without its customer', async () => {
+    expect(await creditPostWarning([{ customerId: undefined as unknown as string, cents: 500 }])).toEqual(expect.objectContaining({ ok: false }));
+  });
+
+  it('looks up the name when the screen has none', async () => {
+    H.exposureFail = 'error';
+    expect(await creditPostWarning([{ customerId: 'a', cents: 500 }])).toEqual({ ok: false, message: 'The credit limit could not be checked for Big Farm, so nothing was posted. Try again.' });
+  });
+
+  it('checks nobody when no invoice bills anything', async () => {
+    expect(await creditPostWarning([invoice('a', 0), invoice('b', -5)])).toEqual({ ok: true, warning: null });
+    expect(H.rpcCalls).toHaveLength(0);
   });
 });

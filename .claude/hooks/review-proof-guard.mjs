@@ -352,15 +352,15 @@ function segmentsHitStateDir(value) {
 // 5). The wrappers write internally via Node fs and never shell-redirect into the
 // state dir, so any such redirect is illegitimate; fail closed.
 // The guard inputs that live directly in the repo's `.claude` folder: without
-// `schema-registry.json` three schema checks allow every edit, and without
-// `caller-graph.json` grant-change-guard denies every risky REVOKE.
+// `schema-registry.json` (`schema-registry.dev.json` for Dev work) three schema checks
+// allow every edit, and without `caller-graph.json` grant-change-guard denies every risky REVOKE.
 // `active-areas.json` stays listed though no hook reads it since active-area-guard
 // was deleted (KI-96 part 2): keeping it protected costs nothing. main denied deleting, moving or
 // overwriting them through the broad `.claude` rule (Codex connector, PR #956).
 // (The settings files are covered by ENFORCEMENT_SURFACE_RE; `launch.json` is a
 // dev-server config no guard reads.) Reads and the regenerate scripts (which write
 // the file themselves) are untouched.
-const SCHEMA_REGISTRY_RE = /(?:^|[\s"'=:/\\({,])\.claude[/\\]+(?:schema-registry|caller-graph|active-areas)\.json(?![\w.-])/i;
+const SCHEMA_REGISTRY_RE = /(?:^|[\s"'=:/\\({,])\.claude[/\\]+(?:schema-registry(?:\.dev)?|caller-graph|active-areas)\.json(?![\w.-])/i;
 // A path below an agent worktree that the guard cannot read for certain: an
 // expansion (`$X`, `%X%`, `!X!`, backtick), a cmd caret, a glob, or a `.`/`..`
 // segment can each BE the worktree root or its `.claude/session-state`. These

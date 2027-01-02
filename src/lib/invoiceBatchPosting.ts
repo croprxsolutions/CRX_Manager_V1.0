@@ -63,6 +63,14 @@ export function splitGroupIds(invoices: readonly BatchPostInvoice[]): string[] {
   return [...new Set(invoices.map((i) => i.invoice_group_id).filter((g): g is string => Boolean(g)))];
 }
 
+/** Every draft that posting these rows bills: each one, plus the loaded drafts of its split, even ones a filter hides. */
+export function draftsToPost<T extends BatchPostInvoice & { status: string }>(invoices: readonly T[], loadedRows: readonly T[] = invoices): T[] {
+  const ids = new Set(invoices.map((i) => i.id));
+  const groups = new Set(splitGroupIds(invoices));
+  return loadedRows.filter((r) => !r.deleted_at && (r.status === 'draft' || r.status === 'unposted')
+    && (ids.has(r.id) || (r.invoice_group_id != null && groups.has(r.invoice_group_id))));
+}
+
 /** What a confirm was opened for: the same key again means the same invoices, as they were loaded then. */
 export function postTargetsKey(invoices: BatchPostInvoice[], loadedRows: readonly BatchPostInvoice[] = invoices): string {
   return JSON.stringify(buildInvoicePostTargets(invoices, loadedRows).map((t) => [t.key, Object.entries(t.loadedVersions).sort()]).sort());

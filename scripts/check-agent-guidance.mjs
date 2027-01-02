@@ -92,7 +92,9 @@ const requiredRouteRows = [
   ["First session or unfamiliar area", ["docs/manual/AGENT_ONBOARDING.md", "docs/manual/ARCHITECTURE.md"]],
   ["Any code change", ["docs/reference/coding-guidelines.md", "docs/reference/gotchas.md", "docs/workflows/SAFE_DEVELOPMENT_RULES.md"]],
   ["Architecture, hard debugging, workflow/migration tracing, or PR impact", ["graphify"]],
-  ["Database, migration, or RLS", ["docs/workflows/DATABASE_CHANGE_CHECKLIST.md", "docs/workflows/RLS_SECURITY_GUIDE.md", ".claude/schema-registry.dev.json", ".claude/schema-registry.json"]],
+  ["Database, migration, or RLS", ["docs/workflows/DATABASE_CHANGE_CHECKLIST.md", "docs/workflows/RLS_SECURITY_GUIDE.md", ".claude/schema-registry.dev.json", ".claude/schema-registry.json",
+    // The whole phrase, so swapping which reference Dev uses fails too.
+    "docs/workflows/RLS_SECURITY_GUIDE.md`, Dev `.claude/schema-registry.dev.json`, otherwise `.claude/schema-registry.json"]],
   ["Quote-to-cash or inventory", ["docs/workflows/QUOTE_TO_DELIVERY.md", "docs/workflows/INVENTORY_RULES.md"]],
   ["Frontend/UI", ["docs/workflows/UI_PATTERNS.md"]],
   ["Delegation, agent collaboration, or agent-surface changes", ["docs/workflows/AGENT_COLLABORATION.md", "docs/reference/agent-guardrails.md"]],

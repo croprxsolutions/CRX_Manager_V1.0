@@ -355,6 +355,9 @@ function withAppliedAcres(line: ChemicalLine, appliedAcres: ExactDecimal | null)
   );
 }
 
+/** False for a line just added, with no product, name or rate yet: Save leaves it off. */
+const chemicalLineIsUsed = (c: ChemicalLine) => Boolean(c.product_id || c.product_name.trim() || c.rate_per_acre != null);
+
 // Preview's shared converter has no gram factors, so it shows $0 for every line Save prices through grams.
 function countPreviewMetricOmissions(chemicals: ChemicalLine[], appliedAcres: number): number {
   if (appliedAcres <= 0) return 0;
@@ -833,7 +836,7 @@ export default function FieldApplicationInvoice() {
   };
 
   const chemicalPriceRefused = (): boolean => {
-    const problem = linePriceProblem(chemicals.map((c) => ({ ...c, description: c.product_name })));
+    const problem = linePriceProblem(chemicals.filter(chemicalLineIsUsed).map((c) => ({ ...c, description: c.product_name })));
     if (problem) toast('error', problem);
     return problem != null;
   };
@@ -2157,7 +2160,7 @@ export default function FieldApplicationInvoice() {
     }
     // #2907: a chemical line with no rate was silently left off the invoice; Save now refuses it (the server too).
     // A blank placeholder line (no product, name or rate) is simply not sent.
-    const chemicalsToSave = chemicals.filter((c) => c.product_id || c.product_name.trim() || c.rate_per_acre != null);
+    const chemicalsToSave = chemicals.filter(chemicalLineIsUsed);
     const missingRate = chemicalsToSave.find((c) => c.rate_per_acre == null || !Number.isFinite(c.rate_per_acre) || c.rate_per_acre <= 0);
     if (missingRate) {
       toast('error', `Enter a rate greater than 0 for "${missingRate.product_name.trim() || 'the unnamed chemical'}", or remove it.`);

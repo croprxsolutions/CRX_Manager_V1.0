@@ -1658,7 +1658,11 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
     expect(price()).toHaveValue('-12.50');
 
     type('12.50');
+    // A line just added, with no product or rate, is left off the invoice, so its price stops nothing.
+    fireEvent.click(screen.getByRole('button', { name: 'Add Chemical' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'Unit price for this line' }), { target: { value: '1e5' } });
     await act(async () => fireEvent.click(screen.getByRole('button', { name: /^Save$/i })));
+    expect(sent('save_field_app_invoice')[0][1]).toHaveProperty('p_chemicals.length', 1);
     const line = (sent('save_field_app_invoice')[0][1] as { p_chemicals: Record<string, unknown>[] }).p_chemicals[0];
     expect(line).toMatchObject({ unit_price_cents: 1250, manual_override: true });
     expect(line).not.toHaveProperty('price_draft');

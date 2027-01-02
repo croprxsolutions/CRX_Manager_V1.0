@@ -37,6 +37,7 @@ Every use of the reader, and whether a mistyped amount could be saved as $0 befo
 - **Recipes, services and customers already saved** are not changed. The app cannot tell a $0 that came from a typo from a real one.
 - **Boxes changed from number to text** (service rates and cost, chemical price, credit limit, bill adjustment, Discount Earned, rebate amount): they show exactly what was typed, so the check sees it. The phone keeps its number keyboard, except for the bill adjustment, which needs a minus key. The up and down arrows are gone. `$` is read on the service boxes, the chemical price and the credit limit, and thousands commas on the service boxes and the credit limit; the others refuse them with a message.
 - **A mistyped chemical price or credit limit** stays in the box. The line total and the limit shown elsewhere keep the last amount that could be read until the typing is corrected. Meanwhile the invoice, or the customer's Save Changes, cannot be saved; crops, the standing discount and financing save on their own as before and never carry the limit. Leaving the box tidies an amount it can read. Loading the record again drops the typed text.
+- **A chemical line with no product, name or rate** is left off the invoice, as before, so a mistyped price on it stops nothing.
 - **Discount Earned below zero** is still saved as no discount, on purpose and as before.
 - **Timing, retry, double click:** every check runs before a new save request and its retry key. Trying an unanswered recipe save again sends the very same request, as today.
 

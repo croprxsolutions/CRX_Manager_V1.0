@@ -24,11 +24,12 @@ export function linePrices(items: ReadonlyArray<Record<string, unknown>>, payer:
 
 /**
  * What to tell the person when a save changed a price, or null. Every save looks prices up again, and a typed price is for every farm on the
- * invoice. A price typed on an invoice for one farm is what the person just did, so it is not repeated.
+ * invoice. A price typed on an invoice for one farm is what the person just did, so it is not repeated. farms: how many farms the invoice is for,
+ * when the lines do not show it.
  */
-export function changedPricesMessage(invoice: string, before: LinePrices, after: LinePrices): string | null {
+export function changedPricesMessage(invoice: string, before: LinePrices, after: LinePrices, farms = new Set([...after.values()].map((line) => line.farm)).size): string | null {
   const say = (prices: string[]) => [...prices].sort().join(' and ');
-  const oneFarm = new Set([...after.values()].map((line) => line.farm)).size < 2;
+  const oneFarm = farms < 2;
   const changed = [...after].flatMap(([key, now]) => {
     const was = before.get(key);
     if (!was || say(was.prices) === say(now.prices) || (now.typed && oneFarm)) return [];

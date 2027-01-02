@@ -73,7 +73,7 @@ BEGIN
     END IF;
     v_inv := NULL;
     FOR v_n IN 1..2 LOOP
-      v_res := save_field_app_split_invoice(v_inv, v_real, jsonb_build_object('invoice_date', v_today, 'header_notes', '[SMOKE] save ' || v_n),
+      v_res := save_field_app_split_invoice(v_inv, v_real, jsonb_build_object('invoice_date', v_today, 'header_notes', '[SMOKE] save ' || v_n, 'left_off_ok', jsonb_build_array(v_prod || ':10Gal')),
         jsonb_build_array(jsonb_build_object('field_id', v_field, 'applied_acres', 30), jsonb_build_object('field_id', v_field_b, 'applied_acres', 10)),
         jsonb_build_array(jsonb_build_object('line_kind', 'flat_fee', 'description', '[SMOKE] FID fee', 'source_flat_cents', 10001)), v_admin, NULL, 'smoke-fid-s' || v_n || v_sfx);
       v_inv := (v_res->>'billing_set_id')::uuid;

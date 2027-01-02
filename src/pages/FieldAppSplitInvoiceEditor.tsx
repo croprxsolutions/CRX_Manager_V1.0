@@ -9,8 +9,9 @@ import ConfirmModal from '../components/ui/ConfirmModal';
 import { LoadFailedState } from '../components/ui/EmptyState';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
-import { supabase, supabaseUntyped, assertRpcResult, sanitizeError, hasRpcCode, RpcErrorCodes } from '../lib/db';
+import { supabase, supabaseUntyped, assertRpcResult, sanitizeError, hasRpcCode, rpcCodeDetail, RpcErrorCodes } from '../lib/db';
 import { belowCostRefusal } from '../lib/belowCostApproval';
+import { changedPricesMessage, linePrices, type LinePrices } from '../lib/fieldInvoicePrices';
 import { useIdempotencyKey } from '../hooks/useIdempotencyKey';
 import { checkSplitGroupBeforePost } from '../lib/splitGroupPostChecks';
 import { Sentry } from '../lib/sentry';
@@ -130,7 +131,12 @@ interface ResultShare {
   description: string;
   unit_price_cents: number;
   amount_cents: number;
+  /** A price somebody typed: for every farm on the line, or for this one. Undefined when it is the farm's own. */
+  typed?: 'every' | 'this';
 }
+
+/** What a saved split charges, by farm and product: every price, and those a later save reports when they changed. */
+interface SavedPrices { invoices: string; farms: number; all: LinePrices; told: LinePrices }
 
 let uidCounter = 0;
 function nextUid(): string {
@@ -189,6 +195,25 @@ function hasExcessPrecision(raw: string): boolean {
   return raw != null && raw.trim() !== '' && parseDollarsToCents(raw) === null;
 }
 
+/** What a refused save says it leaves off the job (SPLIT_LEFT_OFF): in words, and the keys that say yes to it. Null for any other error. */
+function leftOffOf(err: unknown): { said: string; keys: string[] } | null {
+  const said = rpcCodeDetail(err, RpcErrorCodes.SPLIT_LEFT_OFF);
+  if (!said) return null;
+  try {
+    const keys: unknown = JSON.parse(String((err as { details?: unknown }).details));
+    return Array.isArray(keys) && keys.length > 0 && keys.every((k) => typeof k === 'string') ? { said: said.replace(/[\p{Cc}\p{Cf}]+/gu, ' '), keys } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What may still be left off: the answer holds for its own job, and until it is back on a line. A key is a product and its amount, or 'service' and its id. */
+function stillLeftOff(ok: { jobId: string; keys: string[] }, jobId: string, lines: LineDraft[]): string[] {
+  if (ok.jobId !== jobId) return [];
+  return ok.keys.filter((key) => !lines.some((l) => (l.line_kind === 'service' ? key === `service:${l.application_service_id}`
+    : l.line_kind === 'chemical' && key.startsWith(`${l.product_id}:`))));
+}
+
 /** A missing-function / schema-cache error means the split-billing migrations are not
  *  applied yet — surface a plain, non-alarming message instead of a raw Postgres error. */
 // eslint-disable-next-line react-refresh/only-export-components -- exported for its unit test
@@ -202,7 +227,7 @@ export function splitBackendError(err: unknown): string {
     return 'The growers on a line no longer match the fields on this split. Press Resolve default split, check the lines, then save again. Nothing was saved.';
   }
   // A named refusal can quote user text (a blend ticket number, a field name), so it never reads as a missing backend.
-  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|QUOTE_RESEND_REQUIRED|FIELD_APP_QUOTE_PRICE|SPLIT_CHEMICAL_PRICE_UNRESOLVED|SPLIT_CHEMICAL_BELOW_COST|BELOW_COST_CONTEXT_REQUIRED/.test(msg)
+  if (!/BLEND_TICKET_ALREADY_BILLED|SPLIT_INVOICE_NEEDS_READ_COMMITTED|SPLIT_FIELD_NOT_SPRAYED|SPLIT_JOB_FIELDS_INCOMPLETE|SPLIT_LEFT_OFF|QUOTE_RESEND_REQUIRED|FIELD_APP_QUOTE_PRICE|SPLIT_CHEMICAL_PRICE_UNRESOLVED|SPLIT_CHEMICAL_BELOW_COST|BELOW_COST_CONTEXT_REQUIRED/.test(msg)
     && /does not exist|schema cache|could not find|PGRST202|42883|find the function/i.test(msg)) {
     return 'Split billing backend not enabled yet.';
   }
@@ -330,6 +355,12 @@ function FieldAppSplitInvoiceEditor() {
     const note = leaveNote(savingRef.current);
     if (note && isSignedInAs(userId)) toast('info', note, { sticky: true });
   }, [toast, leaveNote, isSignedInAs, userId]);
+  /** What the last Save leaves off the job, while the person is asked about it. */
+  const [leftOff, setLeftOff] = useState<{ said: string; keys: string[] } | null>(null);
+  /** What they said may be left off, and for which job. */
+  const leftOffOkRef = useRef<{ jobId: string; keys: string[] }>({ jobId: '', keys: [] });
+  /** Each farm's product prices as the last readback had them, to say which ones a later save changed. */
+  const pricesRef = useRef<SavedPrices | null>(null);
   const [posting, setPosting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
@@ -779,13 +810,13 @@ function FieldAppSplitInvoiceEditor() {
     // 2) Invoice items (invoice_id + description) for those invoices.
     const { data: itemRows, error: itemErr } = await supabaseUntyped
       .from('invoice_items')
-      .select('id, invoice_id, description')
+      .select('id, invoice_id, description, product_id, unit_size')
       .in('invoice_id', invoiceIds);
     if (itemErr) throw itemErr; // Codex r5 P1: a swallowed read error must not leave Post enabled on unseen data
     if (!Array.isArray(itemRows)) throw new Error('The split invoice line read returned no list');
-    const itemMap = new Map<string, { invoice_id: string; description: string }>();
+    const itemMap = new Map<string, { invoice_id: string; description: string; product_id: unknown; unit_size: unknown }>();
     (itemRows as Array<Record<string, unknown>>).forEach((it) => {
-      itemMap.set(it.id as string, { invoice_id: it.invoice_id as string, description: (it.description as string) || '' });
+      itemMap.set(it.id as string, { invoice_id: it.invoice_id as string, description: (it.description as string) || '', product_id: it.product_id, unit_size: it.unit_size });
     });
 
     if (stale()) return false;
@@ -794,7 +825,7 @@ function FieldAppSplitInvoiceEditor() {
     if (itemIds.length === 0) { setResultShares([]); acceptVersions(); return true; }
     const { data: shareRows, error: shareErr } = await supabaseUntyped
       .from('invoice_line_shares')
-      .select('invoice_item_id, customer_id, unit_price_cents, amount_cents')
+      .select('invoice_item_id, customer_id, unit_price_cents, amount_cents, price_mode, base_price_source')
       .in('invoice_item_id', itemIds);
     if (shareErr) throw shareErr; // Codex r5 P1: surface, don't silently render an incomplete split
     if (!Array.isArray(shareRows)) throw new Error('The split line share read returned no list');
@@ -806,13 +837,35 @@ function FieldAppSplitInvoiceEditor() {
         description: item?.description ?? '',
         unit_price_cents: Number(s.unit_price_cents ?? 0),
         amount_cents: Number(s.amount_cents ?? 0),
+        typed: s.price_mode === 'override' ? 'this' : s.base_price_source === 'manual' ? 'every' : undefined,
       };
     });
     if (stale()) return false;
     setResultShares(shares);
+    const farms = new Map(invoices.map((i) => [i.id, { id: i.customer_id, name: customerNamesRef.current[i.customer_id] || 'a farm' }]));
+    const pricesOf = (rows: Array<Record<string, unknown>>) => linePrices(rows.map((s) => (
+      { ...itemMap.get(s.invoice_item_id as string), unit_price_cents: Number(s.unit_price_cents ?? 0), price_source: s.base_price_source })), '', farms);
+    const rows = shareRows as Array<Record<string, unknown>>;
+    // A price typed for one farm is what the person just did, so it is not repeated to them.
+    pricesRef.current = { invoices: memberNames(invoices), farms: farms.size, all: pricesOf(rows), told: pricesOf(rows.filter((s) => s.price_mode !== 'override')) };
     acceptVersions();
     return true;
   }, []);
+
+  const sayChangedPrices = (before: SavedPrices | null) => {
+    const now = pricesRef.current;
+    const changed = before && now && changedPricesMessage(now.invoices, before.all, now.told, now.farms);
+    if (changed && shownRef.current) toast('warning', changed, { sticky: true });
+  };
+
+  const sayRefused = async (err: unknown) => {
+    const closed = billingSetId && hasRpcCode(err, RpcErrorCodes.SPLIT_DRAFT_CLOSED) ? await closedSplitMessage(billingSetId) : null;
+    if (!shownRef.current) return;
+    const asks = leftOffOf(err);
+    if (asks) setLeftOff(asks);
+    else if (closed) toast('error', closed, { sticky: true });
+    else toast('error', splitBackendError(err));
+  };
 
   const handleSave = async () => {
     const problem = validateForSave();
@@ -828,6 +881,8 @@ function FieldAppSplitInvoiceEditor() {
     // STAYS disabled if the readback fails — it is restored only after loadResults succeeds below.
     setInvoiceGroupId(null);
     setSavedSig(null);
+    const leftOffOk = stillLeftOff(leftOffOkRef.current, sourceJobId, lines);
+    const pricesBefore = billingSetId ? pricesRef.current : null;
     try {
       const validFields = fields.filter((f) => typedNumber(f.applied_acres) > 0);
       const res = await saveSplit({
@@ -837,6 +892,7 @@ function FieldAppSplitInvoiceEditor() {
           invoice_date: invoiceDate,
           ...(headerNotes.trim() ? { header_notes: headerNotes.trim() } : {}),
           ...(profile.id ? { salesman_id: profile.id } : {}),
+          ...(leftOffOk.length > 0 ? { left_off_ok: leftOffOk } : {}),
         },
         p_fields: validFields.map((f) => ({ field_id: f.field_id, applied_acres: typedNumber(f.applied_acres) })),
         p_lines: buildLinesPayload(),
@@ -847,6 +903,8 @@ function FieldAppSplitInvoiceEditor() {
       // Codex r5 P1: if the authoritative readback fails, invoiceGroupId/savedSig must stay unset so
       // Post can't act on stale/unseen amounts. loadResults throws on any read error (surfaced below).
       savingRef.current = 'saved';
+      // Only a save that went in ends an answer: after a refusal the draft still leaves the same things off.
+      leftOffOkRef.current = { jobId: sourceJobId, keys: leftOffOk };
       setBillingSetId(res.billing_set_id);
       let readbackComplete = false;
       try {
@@ -862,21 +920,27 @@ function FieldAppSplitInvoiceEditor() {
       }
       // Once the page is left, the note above has said what to check, and nothing more is said.
       if (shownRef.current) toast('success', 'Draft split invoice saved.');
+      // A new split made in place of a cancelled one changed no price.
+      if (readbackComplete && res.billing_set_id === billingSetId) sayChangedPrices(pricesBefore);
     } catch (err) {
       if (err instanceof SplitSaveStop) setSaveStop(err);
       else {
         savingRef.current = 'refused';
         // A refusal says nothing about an earlier save that is still open: keep that note up.
         setSaveStop(openNote());
-        const closed = billingSetId && hasRpcCode(err, RpcErrorCodes.SPLIT_DRAFT_CLOSED) ? await closedSplitMessage(billingSetId) : null;
-        if (!shownRef.current) return;
-        if (closed) toast('error', closed, { sticky: true });
-        else toast('error', splitBackendError(err));
+        await sayRefused(err);
       }
     } finally {
       savingRef.current = null;
       setSaving(false);
     }
+  };
+
+  const saveWithoutLeftOff = () => {
+    if (!leftOff) return;
+    leftOffOkRef.current = { jobId: sourceJobId, keys: [...new Set([...stillLeftOff(leftOffOkRef.current, sourceJobId, lines), ...leftOff.keys])] };
+    setLeftOff(null);
+    void handleSave();
   };
 
   // The whole group's RUP-license and credit-limit checks, before the confirm. A check that
@@ -1376,9 +1440,10 @@ function FieldAppSplitInvoiceEditor() {
                             <label className="block mt-2">
                               <span className="text-xs font-medium text-secondary">Unit price ($ / sold unit)</span>
                               <input type="number" min="0" step="0.01" value={l.unitPriceDollars} onChange={(e) => patchLine(l.uid, { unitPriceDollars: e.target.value })} className="mt-1 w-full rounded-lg border border-gray-300 px-3 py-2 text-sm" />
+                              <span className="mt-1 block text-xs text-secondary">For every farm on this split without its own price below, instead of its Firm quote or price level. To change one farm only, use its price override below.</span>
                             </label>
                           ) : (
-                            <p className="mt-1 text-xs text-secondary">Set on save, for each farm: its own Firm quote, else its price level.</p>
+                            <p className="mt-1 text-xs text-secondary">Set on save, for each farm: its own Firm quote, else its price level{sourceJobId ? ', at the prices of the day the job was sprayed' : ''}.</p>
                           )}
                         </div>
                       </>
@@ -1560,7 +1625,7 @@ function FieldAppSplitInvoiceEditor() {
                       {shareLines.map((s, i) => (
                         <tr key={`${invoice.id}_${i}`} className="border-t border-gray-100">
                           <td className="py-1 text-nav-dark">{s.description || '—'}</td>
-                          <td className="py-1 text-right tabular-nums text-secondary">{formatCents(s.unit_price_cents)}</td>
+                          <td className="py-1 text-right tabular-nums text-secondary">{formatCents(s.unit_price_cents)}{s.typed && <span className="block text-[11px]">{s.typed === 'every' ? 'typed, for every farm' : 'typed, for this farm'}</span>}</td>
                           <td className="py-1 text-right tabular-nums text-nav-dark">{formatCents(s.amount_cents)}</td>
                         </tr>
                       ))}
@@ -1572,6 +1637,17 @@ function FieldAppSplitInvoiceEditor() {
           </div>
         </Card>
       )}
+
+      <ConfirmModal
+        open={leftOff !== null}
+        onClose={() => setLeftOff(null)}
+        onConfirm={saveWithoutLeftOff}
+        title="Save without billing all of this job?"
+        message={`${leftOff?.said ?? ''} If it should be billed, go back and add it to this split. If you save anyway, your name and what was left off are kept with the save.`}
+        confirmLabel="Save anyway"
+        cancelLabel="Go back"
+        variant="warning"
+      />
 
       <ConfirmModal
         open={showPostConfirm}

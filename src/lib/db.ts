@@ -263,6 +263,8 @@ export const RpcErrorCodes = {
   INVOICE_VERSION_REQUIRED: 'INVOICE_VERSION_REQUIRED',
   // save_field_app_split_invoice / cancel_field_app_split_draft (20270509140000)
   SPLIT_DRAFT_CLOSED: 'SPLIT_DRAFT_CLOSED',
+  // save_field_app_split_invoice (20270510120000): a product or the spraying charge of the source job is on no line.
+  SPLIT_LEFT_OFF: 'SPLIT_LEFT_OFF',
   SPLIT_CANCEL_POSTED: 'SPLIT_CANCEL_POSTED',
   SPLIT_CANCEL_NOTHING_LEFT: 'SPLIT_CANCEL_NOTHING_LEFT',
   // save_job edit-version check (20270302160000): the job changed after the page read its version.

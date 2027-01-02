@@ -2528,6 +2528,36 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     await waitFor(() => expect(screen.getByText(/part of a/i)).toBeInTheDocument());
   });
 
+  const splitWithDeleted = (whole: unknown) => {
+    setupGroup(['draft', 'draft']);
+    const base = mockFrom.getMockImplementation()!;
+    mockFrom.mockImplementation((table: string) => {
+      const chain = base(table);
+      if (table === 'invoices') chain.in = vi.fn(() => makeFromMock({ invoices: whole as { data: unknown } })('invoices'));
+      return chain;
+    });
+  };
+
+  it('names a payer whose split invoice was deleted before posting the group, and still posts it', async () => {
+    splitWithDeleted({ data: [
+      { id: 'inv-grp-1', invoice_group_id: 'grp-xyz', customer_id: 'cust-1', status: 'draft', deleted_at: null },
+      { id: 'inv-grp-3', invoice_number: 'INV-2003', invoice_group_id: 'grp-xyz', customer_id: 'cust-3', customer: { farm_name: 'Farm 3' }, total_amount_cents: 60000, status: 'draft', deleted_at: '2026-04-30T00:00:00Z' },
+    ] });
+    await renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Post Group \(/ }));
+    expect(await screen.findByText(/An invoice in this split was deleted, so this payer will not be billed: Farm 3 \$600\.00 \(INV-2003\)\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Post anyway' }));
+    await waitFor(() => expect(mockRpc.mock.calls.map((c) => c[0])).toContain('post_invoice_group'));
+  });
+
+  it('does not ask to post the group when the deleted-invoice check fails', async () => {
+    splitWithDeleted({ data: null, error: { message: 'connection reset' } });
+    await renderPage();
+    fireEvent.click(await screen.findByRole('button', { name: /Post Group \(/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('could not be checked for deleted invoices')));
+    expect(screen.queryByRole('alertdialog', { name: 'Post Invoice Group' })).not.toBeInTheDocument();
+  });
+
   it('Post button labels itself "Post Group (...)" and routes through post_invoice_group when group_id is set', async () => {
     setupGroup(['draft', 'draft']);
     await renderPage();

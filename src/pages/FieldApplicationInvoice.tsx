@@ -95,6 +95,8 @@ import {
 import { runCriticalAction } from '../lib/criticalAction';
 import { INVOICE_COLUMNS, INVOICE_ITEM_COLUMNS, INVOICE_POST_VERSION_COLUMNS, INVOICES_POSTABLE, withAdminCost, withAdminCosts } from '../lib/costFields';
 import { requireGroupVersions, requirePostVersion } from '../lib/invoicePostVersion';
+import { deletedShareWarning, DELETED_SHARES_CHECK_FAILED_MESSAGE } from '../lib/deletedShares';
+import { POST_LIST_CHANGED_MESSAGE } from '../lib/invoiceBatchPosting';
 import {
   carryoverRowsFromRecords,
   realApplicatorName,
@@ -459,6 +461,9 @@ export default function FieldApplicationInvoice() {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   // #28: Post confirm + Unpost confirm/in-flight state.
   const [showPostConfirm, setShowPostConfirm] = useState(false);
+  const [postChecking, setPostChecking] = useState(false);
+  // What the post confirm was opened for (the versions this page had loaded), and who a deleted split invoice leaves out.
+  const [postReviewed, setPostReviewed] = useState<{ versions: unknown; warning: string | null }>({ versions: null, warning: null });
   const [showUnpostConfirm, setShowUnpostConfirm] = useState(false);
   const [unposting, setUnposting] = useState(false);
   // #29: Void modal + required-reason + in-flight state. Void needs its own Modal
@@ -2576,8 +2581,40 @@ export default function FieldApplicationInvoice() {
     }
   };
 
+  const openPostConfirm = async () => {
+    if (dirty) {
+      toast('error', 'Save all invoice changes before posting.');
+      return;
+    }
+    const versions = postVersionsRef.current;
+    let warning: string | null = null;
+    if (invoiceGroupId) {
+      setPostChecking(true);
+      try {
+        warning = await deletedShareWarning([invoiceGroupId]);
+      } catch (err) {
+        Sentry.captureException(err, { tags: { context: 'deleted_share_post_check' } });
+        if (pageActiveRef.current) toast('error', DELETED_SHARES_CHECK_FAILED_MESSAGE);
+        return;
+      } finally {
+        setPostChecking(false);
+      }
+      if (!pageActiveRef.current) return;
+      if (postVersionsRef.current !== versions) {
+        toast('info', POST_LIST_CHANGED_MESSAGE);
+        return;
+      }
+    }
+    setPostReviewed({ versions, warning });
+    setShowPostConfirm(true);
+  };
+
   const handlePost = async () => {
     if (!profile || !id) return;
+    if (postReviewed.versions !== postVersionsRef.current) {
+      toast('info', POST_LIST_CHANGED_MESSAGE);
+      return;
+    }
     // Saving is a multi-step financial write (invoice, applied info, billing details).
     // Never let Post race it or commit stale form values. The button is disabled too,
     // but this guard also covers a queued/double-clicked handler.
@@ -3410,15 +3447,9 @@ export default function FieldApplicationInvoice() {
               variant="secondary"
               size="sm"
               icon={<Send className="w-4 h-4" />}
-              onClick={() => {
-                if (dirty) {
-                  toast('error', 'Save all invoice changes before posting.');
-                  return;
-                }
-                setShowPostConfirm(true);
-              }}
-              loading={posting}
-              disabled={posting || saving || fetchingWeather !== null}
+              onClick={() => void openPostConfirm()}
+              loading={posting || postChecking}
+              disabled={posting || postChecking || saving || fetchingWeather !== null}
             >
               {invoiceGroupId ? `Post Group (${siblings.length || 1})` : 'Post'}
             </Button>
@@ -4499,11 +4530,11 @@ export default function FieldApplicationInvoice() {
         title={invoiceGroupId ? 'Post Invoice Group' : 'Post Invoice'}
         message={
           invoiceGroupId
-            ? `Post all ${siblings.length || 1} invoice(s) in this split group? This commits them to the month-end batch for their invoice date. They become read-only; use Unpost to reverse.`
+            ? `${postReviewed.warning ? `${postReviewed.warning} ` : ''}Post all ${siblings.length || 1} invoice(s) in this split group? This commits them to the month-end batch for their invoice date. They become read-only; use Unpost to reverse.`
             : 'Post this invoice? This commits it to the month-end batch for its invoice date and makes it read-only. Use Unpost to reverse.'
         }
-        confirmLabel={invoiceGroupId ? 'Post Group' : 'Post Invoice'}
-        variant="info"
+        confirmLabel={postReviewed.warning ? 'Post anyway' : invoiceGroupId ? 'Post Group' : 'Post Invoice'}
+        variant={postReviewed.warning ? 'warning' : 'info'}
         loading={posting}
       />
 

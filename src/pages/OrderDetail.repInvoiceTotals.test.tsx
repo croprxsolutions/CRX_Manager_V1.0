@@ -179,7 +179,7 @@ describe('OrderDetail draft invoice actions', () => {
       </MemoryRouter>,
     );
     fireEvent.click(await screen.findByRole('button', { name: 'Post 2 drafts…' }));
-    expect(screen.getByRole('dialog', { name: 'Post 2 drafts on this sale?' })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: 'Post 2 drafts on this sale?' })).toBeInTheDocument();
     saleId = 'ord-456';
     act(() => go('/orders/ord-456'));
     expect(await screen.findByRole('heading', { level: 1, name: 'ORD-0100' })).toBeInTheDocument();

@@ -75,7 +75,7 @@ vi.mock('../lib/db', () => ({
   supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc, auth: { getSession: warningSession } },
   supabaseUntyped: {
     from: (table: string) => mockFrom(table),
-    rpc: (name: string, args: unknown) => (name === 'customer_credit_exposure' ? mockCreditExposure() : mockRpc(name, args)),
+    rpc: (name: string, args: unknown) => (name === 'customer_credit_exposure' ? (mockCreditExposure as (a: unknown) => unknown)(args) : mockRpc(name, args)),
   },
   checkMutationResult: vi.fn(),
   assertRpcResult: vi.fn((d) => d),
@@ -2477,7 +2477,8 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       id, invoice_number: number, invoice_post_version: id === 'inv-123' ? 'v1:loaded' : 'v1:other', status: 'draft', customer_id: `cust-${id}`,
       total_amount_cents: cents, customer: { farm_name: farm }, invoice_items: [],
     });
-    const mockGroup = (members: unknown[]) => {
+    // The deleted-invoice check is the one read by `.in`: `whole` is what it finds in the split, deleted ones included.
+    const mockGroup = (members: unknown[], whole: unknown = members) => {
       const base = mockFrom.getMockImplementation()!;
       mockFrom.mockImplementation((table: string) => {
         if (table !== 'invoices') return base(table);
@@ -2485,10 +2486,10 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
         const chain: Record<string, unknown> = new Proxy({}, {
           get(_t, prop) {
             if (prop === 'then') {
-              const data = filter === 'id' ? grouped : filter === 'invoice_group_id' ? members : [];
-              return (resolve: (v: unknown) => unknown) => resolve({ data, error: null });
+              const data = filter === 'id' ? grouped : filter === 'invoice_group_id' ? members : filter === 'whole' ? whole : [];
+              return (resolve: (v: unknown) => unknown) => resolve({ data, error: data ? null : { message: 'connection reset' } });
             }
-            return (col: unknown) => { if (prop === 'eq' && !filter) filter = String(col); return chain; };
+            return (col: unknown) => { if (prop === 'in') filter = 'whole'; if (prop === 'eq' && !filter) filter = String(col); return chain; };
           },
         });
         return chain;
@@ -2541,6 +2542,126 @@ describe('InvoiceDetail — Post uses the saved, reviewed invoice', () => {
       await openLoaded();
       fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
       expect(await screen.findByRole('alertdialog', { name: 'Post this invoice?' })).toBeInTheDocument();
+    });
+
+    const deleted = { ...member('inv-125', 'INV-0202', 'Farm C', 60000), invoice_group_id: 'grp-1', deleted_at: '2027-01-01T12:00:00Z' };
+    const live = (one: object) => ({ ...one, invoice_group_id: 'grp-1', deleted_at: null });
+
+    it('names a payer whose invoice was deleted, and still posts the rest', async () => {
+      const two = [member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)];
+      mockGroup(two, [...two.map(live), deleted]);
+      await openLoaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      const confirm = await screen.findByRole('alertdialog', { name: 'Post all 2 invoices in this split?' });
+      expect(confirm).toHaveTextContent('An invoice in this split was deleted, so this payer will not be billed: Farm C $600.00 (INV-0202).');
+      fireEvent.click(within(confirm).getByRole('button', { name: 'Post all 2 anyway' }));
+      await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.objectContaining({
+        p_expected_versions: { 'inv-123': 'v1:loaded', 'inv-124': 'v1:other' },
+      })));
+    });
+
+    it('names the deleted share when only one invoice of the split is left', async () => {
+      const one = [member('inv-123', 'INV-0200', 'Farm A', 10000)];
+      mockGroup(one, [live(one[0]), deleted]);
+      await openLoaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      const confirm = await screen.findByRole('alertdialog', { name: 'Post this invoice?' });
+      expect(confirm).toHaveTextContent('Farm C $600.00 (INV-0202)');
+      expect(within(confirm).getByRole('button', { name: 'Post anyway' })).toBeInTheDocument();
+    });
+
+    it('does not ask to post when the check for deleted invoices fails', async () => {
+      mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)], null);
+      await openLoaded();
+      fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+      await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('could not be checked for deleted invoices')));
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    });
+
+    describe('the credit limit covers every payer', () => {
+      // customer_credit_exposure per customer. As on the real database, each payer's open balance already includes their draft.
+      const withLimits = (limits: Record<string, number | 'fails'>) => mockRpc.mockImplementation((name: string, args: { p_customer_id?: string }) => {
+        if (name !== 'customer_credit_exposure') return Promise.resolve({ data: null, error: null });
+        const limit = limits[args.p_customer_id!];
+        if (limit === 'fails') return Promise.resolve({ data: null, error: { message: 'connection reset' } });
+        return Promise.resolve({ data: { customer_id: args.p_customer_id, credit_limit_cents: limit ?? null, exposure_cents: args.p_customer_id === 'cust-inv-124' ? 6328 : 10000 }, error: null });
+      });
+      const post = async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Post invoice…' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Post all 2 invoices' }));
+      };
+      beforeEach(() => {
+        mockCreditExposure.mockImplementation(((args: unknown) => mockRpc('customer_credit_exposure', args)) as never);
+        mockGroup([member('inv-123', 'INV-0200', 'Farm A', 10000), member('inv-124', 'INV-0201', 'Farm B', 6328)]);
+        const base = mockFrom.getMockImplementation()!;
+        mockFrom.mockImplementation((table: string) => {
+          if (table !== 'customers') return base(table);
+          let asked = '';
+          const chain: Record<string, unknown> = new Proxy({}, {
+            get(_t, prop) {
+              if (prop === 'then') return (resolve: (v: unknown) => unknown) => resolve({ data: asked ? { farm_name: asked === 'cust-inv-124' ? 'Farm B' : 'Farm A' } : [], error: null });
+              return (col: unknown, value: unknown) => { if (prop === 'eq' && col === 'id') asked = String(value); return chain; };
+            },
+          });
+          return chain;
+        });
+      });
+      afterEach(() => mockCreditExposure.mockImplementation(() => Promise.resolve({ data: { customer_id: 'cust-1', credit_limit_cents: null, exposure_cents: 0 }, error: null })));
+
+      it('warns about another payer over their limit, and posts only after Continue Anyway', async () => {
+        withLimits({ 'cust-inv-124': 5000 });
+        await openLoaded();
+        await post();
+        expect(await screen.findByText('This will put Farm B $13.28 over their $50.00 credit limit.')).toBeInTheDocument();
+        expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
+        fireEvent.click(screen.getByRole('button', { name: 'Continue Anyway' }));
+        await post();
+        await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+      });
+
+      it('says nothing when every payer is within their limit with this split counted once', async () => {
+        withLimits({ 'cust-inv-123': 10000, 'cust-inv-124': 6328 });
+        await openLoaded();
+        await post();
+        await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+      });
+
+      it('leaves out a payer whose invoice in the split is already posted', async () => {
+        const two = [{ ...member('inv-123', 'INV-0200', 'Farm A', 10000), status: 'draft' }, { ...member('inv-124', 'INV-0201', 'Farm B', 6328), status: 'posted' }];
+        mockGroup(two);
+        withLimits({ 'cust-inv-123': 20000, 'cust-inv-124': 5000 });
+        await openLoaded();
+        await post();
+        await waitFor(() => expect(mockRpc).toHaveBeenCalledWith('post_invoice_group', expect.anything()));
+        expect(mockCreditExposure).not.toHaveBeenCalledWith(expect.objectContaining({ p_customer_id: 'cust-inv-124' }));
+      });
+
+      it('names every payer who is over', async () => {
+        withLimits({ 'cust-inv-123': 9000, 'cust-inv-124': 5000 });
+        await openLoaded();
+        await post();
+        expect(await screen.findByText('This will put Farm A $10.00 over their $90.00 credit limit. This will put Farm B $13.28 over their $50.00 credit limit.')).toBeInTheDocument();
+      });
+
+      it('warns again when a payer the warning did not name has gone over since', async () => {
+        withLimits({ 'cust-inv-124': 5000 });
+        await openLoaded();
+        await post();
+        fireEvent.click(await screen.findByRole('button', { name: 'Continue Anyway' }));
+        withLimits({ 'cust-inv-123': 9000, 'cust-inv-124': 5000 });
+        await post();
+        expect(await screen.findByText(/This will put Farm A \$10\.00 over/)).toBeInTheDocument();
+        expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
+      });
+
+      it('stops with no override when another payer\'s limit cannot be read', async () => {
+        withLimits({ 'cust-inv-124': 'fails' });
+        await openLoaded();
+        await post();
+        expect(await screen.findByText(/Could not verify credit limit/)).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Continue Anyway' })).not.toBeInTheDocument();
+        expect(mockRpc).not.toHaveBeenCalledWith('post_invoice_group', expect.anything());
+      });
     });
   });
 
@@ -3782,6 +3903,7 @@ describe('InvoiceDetail — the invoice of a tank-stock field job', () => {
       if (table === 'invoices') {
         const chain = buildChain({ data: loaded, error: null });
         chain.eq = vi.fn((column: string) => (column === 'invoice_group_id' ? buildChain({ data: [loaded, ...set], error: null }) : chain));
+        chain.in = vi.fn(() => buildChain({ data: [loaded, ...set], error: null }));
         return chain;
       }
       if (table === 'invoice_items') return buildChain({ data: lines, error: null });

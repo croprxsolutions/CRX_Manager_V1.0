@@ -26,6 +26,8 @@ interface Props {
   invoices: SaleInvoice[];
   canPost: boolean;
   onPostAll: () => Promise<void>;
+  /** Runs before the confirm opens: what to warn about, or false to stop (the page said why). */
+  checkBeforePost?: () => Promise<string | null | false>;
   posting: boolean;
   /** Shown when there are no invoices. */
   emptyText?: string;
@@ -39,13 +41,27 @@ export const activeTotalCents = (invoices: { status: string; totalCents: number 
 
 /** The sale's invoices, one row per invoice and payer, with a checked "post the drafts" action. */
 export default function SaleInvoicesCard({
-  invoices, canPost, onPostAll, posting,
+  invoices, canPost, onPostAll, checkBeforePost, posting,
   emptyText = 'No invoices yet. Product invoices are made after delivery. Record advance payments as prepay.',
 }: Props) {
   const [confirming, setConfirming] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [warning, setWarning] = useState<string | null>(null);
   const drafts = invoices.filter((i) => isDraft(i.status));
   const n = drafts.length;
   const postLabel = `Post ${n} draft${n === 1 ? '' : 's'}`;
+
+  const openConfirm = async () => {
+    setChecking(true);
+    try {
+      const found = checkBeforePost ? await checkBeforePost() : null;
+      if (found === false) return;
+      setWarning(found);
+      setConfirming(true);
+    } finally {
+      setChecking(false);
+    }
+  };
 
   return (
     <Card padding={false}>
@@ -53,7 +69,7 @@ export default function SaleInvoicesCard({
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 pt-5 pb-3">
           <h2 id="sale-invoices-title" className="font-heading text-xl font-semibold text-nav-dark">Invoices</h2>
           {canPost && n > 0 && (
-            <Button size="sm" className="min-h-11 md:min-h-0" icon={<Send className="h-4 w-4" />} loading={posting} onClick={() => setConfirming(true)}>
+            <Button size="sm" className="min-h-11 md:min-h-0" icon={<Send className="h-4 w-4" />} loading={posting || checking} onClick={() => void openConfirm()}>
               {postLabel}…
             </Button>
           )}
@@ -110,11 +126,12 @@ export default function SaleInvoicesCard({
             <Button variant="secondary" className="min-h-11 w-full sm:w-auto" onClick={() => setConfirming(false)}>Keep as drafts</Button>
             <Button className="min-h-11 w-full sm:w-auto" icon={<Send className="h-4 w-4" />}
               onClick={() => { setConfirming(false); void onPostAll(); }}>
-              {postLabel}
+              {warning ? `${postLabel} anyway` : postLabel}
             </Button>
           </div>
         }
       >
+        {warning && <p className="mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-nav-dark">{warning}</p>}
         <p className="text-sm text-secondary">Each invoice is checked again before it posts. Any that fail stay drafts, with the reason.</p>
         <ul className="mt-3 divide-y divide-gray-100 rounded-lg border border-gray-200">
           {drafts.map((d) => (

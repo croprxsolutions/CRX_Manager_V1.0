@@ -6,6 +6,8 @@ import type { CustomerCreditExposure } from '../types';
 export interface CreditLimitParams {
   customerId: string;
   newAmountCents: number;
+  /** The amount is on saved invoices, which the customer's exposure already includes, so it is not added again. */
+  alreadyInExposure?: boolean;
 }
 
 export type CreditLimitResult =
@@ -68,7 +70,7 @@ async function customerName(customerId: string): Promise<string> {
  * answers with no usable limit or exposure, is `unverified` — the old code read a failed customer
  * read as "no limit set" and passed.
  */
-export async function evaluateCreditLimit({ customerId, newAmountCents }: CreditLimitParams): Promise<CreditLimitResult> {
+export async function evaluateCreditLimit({ customerId, newAmountCents, alreadyInExposure }: CreditLimitParams): Promise<CreditLimitResult> {
   // An amount that is not whole cents cannot be compared to the limit, so it is never a pass.
   if (!Number.isSafeInteger(newAmountCents)) return { status: 'unverified' };
   if (!customerId || newAmountCents <= 0) return { status: 'ok' };
@@ -77,7 +79,7 @@ export async function evaluateCreditLimit({ customerId, newAmountCents }: Credit
     const { limitCents, exposureCents } = await creditExposure(customerId);
     if (limitCents === null) return { status: 'ok' };
 
-    const overBy = exposureCents + newAmountCents - limitCents;
+    const overBy = exposureCents + (alreadyInExposure ? 0 : newAmountCents) - limitCents;
     if (overBy > 0) {
       const name = await customerName(customerId);
       return {
@@ -90,4 +92,11 @@ export async function evaluateCreditLimit({ customerId, newAmountCents }: Credit
     Sentry.captureException(error, { tags: { guardrail: 'credit_limit' } });
     return { status: 'unverified' };
   }
+}
+
+/** One credit check per customer for saved invoices about to post, whose balances their exposure already includes. */
+export function creditPayers(invoices: readonly { customerId: string; cents: number }[]): CreditLimitParams[] {
+  const totals = new Map<string, number>();
+  for (const { customerId, cents } of invoices) totals.set(customerId, (totals.get(customerId) ?? 0) + cents);
+  return [...totals].map(([customerId, newAmountCents]) => ({ customerId, newAmountCents, alreadyInExposure: true }));
 }

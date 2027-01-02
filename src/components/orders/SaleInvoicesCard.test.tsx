@@ -56,6 +56,15 @@ describe('SaleInvoicesCard', () => {
     await waitFor(() => expect(onPostAll).toHaveBeenCalledTimes(1));
   });
 
+  it('a check that stops before the question opens posts nothing', async () => {
+    const checkBeforePost = vi.fn(() => Promise.resolve(false as const));
+    const onPostAll = renderCard({ checkBeforePost });
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 drafts…' }));
+    await waitFor(() => expect(checkBeforePost).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(onPostAll).not.toHaveBeenCalled();
+  });
+
   it('keeping them as drafts posts nothing', async () => {
     const onPostAll = renderCard();
     fireEvent.click(screen.getByRole('button', { name: 'Post 2 drafts…' }));

@@ -698,7 +698,9 @@ describe('sanitizeError', () => {
     expect(sanitizeError('RETURN_CREDIT_PARENT_IMMUTABLE')).toContain('Void or unapply');
     expect(sanitizeError('RETURN_CREDIT_LINE_TOTAL_MISMATCH')).toContain('no changes were saved');
     expect(sanitizeError('RETURN_CREDIT_CUTOVER_IN_PROGRESS')).toContain('briefly paused');
-    expect(sanitizeError('ORDER_INVOICE_TERMINAL')).toContain('already final');
+    expect(sanitizeError('ORDER_INVOICE_TERMINAL')).toContain('cancelled, voided or deleted');
+    expect(sanitizeError('ORDER_INVOICE_TERMINAL')).not.toContain('already final');
+    expect(sanitizeError('DELIVERY_CANCEL_INVOICE_HAS_APPLIED_MONEY: invoice X has a payment')).toContain('Reverse that first');
     expect(sanitizeError(
       'ORDER_HAS_FIELD_SPLIT: this order is split across fields; bill it per field owner through create_split_invoices_from_order'
     )).toBe("Nothing was billed. This order's lines are split across fields, so it is billed by field. Refresh the page, then choose Create Invoice again");
@@ -1084,5 +1086,11 @@ describe('M9 refund and returned-check refusals', () => {
   it('keeps the passed-expiry send refusal', () => {
     expect(sanitizeError({ message: 'QUOTE_EXPIRY_IN_PAST: quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end' }))
       .toBe('Quote Q-2027-0042 expires on 2026-12-01, which has passed; pick a later date or season end');
+  });
+
+  it('says a closed or someone else\'s split was not saved (#4430)', () => {
+    expect(sanitizeError('SPLIT_DRAFT_USE_CANCEL: invoice 1 is part of a split draft')).toMatch(/^Nothing was changed\. This invoice is part of a split draft/);
+    expect(sanitizeError('SPLIT_DRAFT_CLOSED: an invoice in this split was cancelled')).toMatch(/^Nothing was saved\. An invoice in this split was cancelled, deleted, voided or posted/);
+    expect(sanitizeError('SPLIT_SET_NOT_OWNED: this split belongs to another sales rep')).toMatch(/^Nothing was saved\. This split belongs to another sales rep/);
   });
 });

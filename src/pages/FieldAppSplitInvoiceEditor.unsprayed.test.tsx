@@ -24,7 +24,7 @@ vi.mock('../lib/db', async () => {
     for (const name of ['select', 'eq', 'is', 'not', 'in', 'or', 'order', 'limit', 'ilike', 'range', 'abortSignal']) q[name] = () => q;
     return q;
   };
-  const rpc = (name: string, args: unknown) => (name === 'resolve_line_split_vector' ? H.resolve(args) : H.save(args));
+  const rpc = (name: string, args: unknown) => (name === 'resolve_line_split_vector' ? H.resolve(args) : { abortSignal: () => H.save(args) });
   return { ...actual, supabase: { from, rpc }, supabaseUntyped: { from, rpc } };
 });
 vi.mock('../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));

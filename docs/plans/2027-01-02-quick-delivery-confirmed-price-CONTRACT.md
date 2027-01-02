@@ -78,7 +78,7 @@ No new table, lock, flag, queue or job.
 
 - The two objects must be equal as a whole, null-safe. That covers the number and order of lines, every value on them, both totals, and the discount's percent as well as its amount.
 - Lines are matched one to one by position in the request, so a product listed twice is two lines.
-- A saved line is reported only if it has exactly one delivery line with the order line's product and quantity, and when an invoice was made exactly one invoice line with the order line's product, place in the order, quantity, unit, unit price and amount. Anything missing or doubled is reported as empty, which never equals a confirmation. Invoice lines store quantity to 4 decimals, as today, so that is how the invoice quantity is checked.
+- A saved line is reported only if it has exactly one delivery line with the order line's product and quantity, and when an invoice was made exactly one invoice line with the order line's product, place in the order, quantity, unit, unit price and amount. Anything missing or doubled is reported as empty, which never equals a confirmation. So is the whole list when the delivery or the invoice has a line that belongs to no line of this order, even at $0; only the standing discount and sales tax lines may stand alone. Invoice lines store quantity to 4 decimals, as today, so that is how the invoice quantity is checked.
 - The invoice total is the saved header, so an unexpected charge or tax line also refuses. Sales tax is part of the object and is always 0 on a quick delivery today.
 - A wrong shape, text where a number belongs, a missing value, or an invoice part that does not match the invoice choice is simply not equal, so it is refused. An empty invoice choice means no invoice, as today.
 
@@ -90,7 +90,7 @@ No new table, lock, flag, queue or job.
 |---|---|
 | `QuickDeliveryModal` on the Deliveries page, including the customer deep link | The only app caller. Covered. |
 | A call with no retry key | Same checks. Today that branch returns early; it will not. |
-| A retry that finds its receipt | Returns the first result before any check. |
+| A retry that finds its receipt | Checks the role again, then returns the result it has just read, before any check. It never reaches the step that writes. Today that step looks the receipt up a second time, and if the receipt expired and was cleaned up in between, it saves a second delivery at the price of that moment. That gap is closed (D7). |
 | `_create_quick_delivery_intent_impl_20260802`, `_quick_delivery_saved_figures` | No app role may call them. |
 | A direct call that sends no confirmation | Still accepted, as today's app needs it. The server still sets the price. A line price sent as null is a sent price that matches nothing, so it is refused. Making the confirmation compulsory once old screens are gone is a follow-up, not this change. |
 | Edge Functions, scheduled jobs, offline queue | None calls it. |
@@ -146,6 +146,21 @@ A retry is protected while its receipt lasts, 24 hours, as today.
 
 - **Undo and history:** going back from the confirmation writes nothing. Cancelling, voiding and editing a saved delivery are not changed. The saved order, invoice and audit rows are the record of what was confirmed, because they are equal to it.
 
+### What the preview does not foresee
+
+The preview works out figures. It does not repeat the save's other rules, so it can answer for a delivery that the save then refuses, with nothing saved. Seen for admin, sales rep and office (2027-01-02, the save sent the preview's own answer):
+
+| Rule | The save's code | The screen says |
+|---|---|---|
+| No price set for the customer's price level | `ORDER_PRICE_MISSING` | the product has no price for this customer; set one first |
+| Price below cost | `BELOW_COST_CONTEXT_REQUIRED` | the price is below cost, with no cost |
+| No cost set on the product | `COST_BASIS_REQUIRED` | the product cannot be sold until an admin finishes its setup |
+| Part of an item sold whole | `WHOLE_ITEMS_ONLY` | enter a whole number |
+| The product's own unit is not its stock unit | `LINE_UNIT_NOT_STOCK_UNIT` | the product's units do not match; an admin must fix the product |
+| The customer's commission shares do not add up to 100% | message starts `Customer commission splits must sum to 100%` | the customer's commission shares must be fixed first |
+
+**Each is said plainly, as itself, and never as a changed price.** Only `QUICK_DELIVERY_PRICE_CHANGED` leads to fresh figures and a new confirmation: after one of these, fresh figures would be the same and the user would go round in circles. Any other refusal gets a general message, never the raw text. No pre-check is added to the preview: a second copy of these rules could drift from the real one, and the save refuses either way.
+
 ### What the confirmation shows
 
 - The price level, then each line: product, quantity, unit, price, amount.
@@ -165,7 +180,8 @@ A retry is protected while its receipt lasts, 24 hours, as today.
 2. **Screen PR.** Merges only after the migration is applied in that environment **and** three signed-in calls have worked through that environment's API: the preview, an old-style create, and a create that sends `p_confirmed`. The same order at release.
 
 **Recovery that suits both screens.** The recovery file replaces one private function, `_create_quick_delivery_confirmed`, with a simpler one. The public functions, the new input and the receipt rules stay. Old and new screens both keep saving, and receipts made before or after still match. It touches no row. The old signature is not restored while any new screen may be open. The migration can be applied again on top of it.
-- **Kept in recovery:** every confirmed or sent line price is still compared with the saved line at that position, and a difference is still refused. No line is silently saved at another price.
+- **Kept in recovery:** every confirmed or sent line price is still compared with the saved line at that position, and a difference is still refused. No line is silently saved at another price. A confirmation whose lines are not a list is refused the same way.
+- **Cannot be fixed by recovery:** the preview. The new screen asks it before every save, so a preview that fails or shows wrong figures needs a new migration of its own. The recovery file runs only on the five reviewed functions, one version of each, so it must be reviewed again after such a migration.
 - **Lost in recovery, in plain words:** the order total, price level, product, quantity and unit are not compared, and neither is anything on the invoice. So if the standing discount changes between the confirmation and the save, **the draft invoice can differ from the total the user confirmed, and nobody is told.** A saved line that a fault doubled or changed elsewhere is not caught. Use it only while the full check is refusing good saves, tell the office to check draft totals of quick deliveries meanwhile, and put the migration back as soon as it is fixed.
 
 **Today's app against the new database:**
@@ -194,17 +210,17 @@ Database: a real migrated local database, each call as the signed-in role. Scree
 - D2 When a price rises or falls, the tier moves (also at the same price), or the discount rate moves (also when it rounds to the same cents), then `QUICK_DELIVERY_PRICE_CHANGED`, every table is unchanged and no receipt is left. Two prices that change but leave the same total are refused too. A product unit that changes is refused the same way, and a stale unit sent with the right confirmation saves. A price below cost at the first check says price changed; one that drops below cost while the save waits on stock gets today's below-cost refusal, with nothing saved.
 - D3 When there is no invoice, then a changed discount or switch does not refuse.
 - D4 When a second connection commits each of those changes, or turns the product or customer off, while the save waits on the key and on stock, then it is refused, or saved exactly as confirmed. Also with a lock timeout: nothing is left, and the same request then works.
-- D5 When the preview runs, then it equals the saved rows before and after commit, over at least 200 mixed saves: roles, tiers, blank tier prices, rates 0, 0.01, 3.01, 33.33 and 100%, the switch on and off, half-cent amounts, repeated products, fractional quantities, and a 200-line order. (A $0 price cannot be in the mix: existing rules refuse it as having no cost or as below cost.) One discount line at most, and no extra audit row at commit.
-- D6 When a saved line is removed, doubled or altered by a test trigger, an invoice line gets another product or place in the order, or a charge line is added, then refused.
-- D7 When the identical request is sent again after the price, product and customer changed, also by a rep for another rep's customer, then the first result returns and nothing is written. An old-style retry of a receipt from before the migration still returns it; an unowned one is refused as today.
+- D5 When the preview runs, then it equals the saved rows before and after commit, over at least 200 mixed saves: roles, tiers, blank tier prices, rates 0, 0.01, 3.01, 33.33 and 100%, the switch on and off, half-cent amounts, repeated products, fractional quantities, and a 200-line order. Also $0 lines of a product an admin marked as a no-cost item, the only kind that can be sold at $0. One discount line at most, and no extra audit row at commit.
+- D6 When a saved line is removed, doubled or altered by a test trigger, an invoice line gets another product or place in the order, a charge line is added, or the delivery or invoice gets a line that belongs to no line of this order (also at $0), then refused.
+- D7 When the identical request is sent again after the price, product and customer changed, also by a rep for another rep's customer, then the first result returns and nothing is written. An old-style retry of a receipt from before the migration still returns it; an unowned one is refused as today. When the receipt expires and a second connection cleans it up during the retry, then the first result still returns and no second delivery is saved. When the user loses the role or is deactivated while the retry waits, then refused.
 - D8 When a refused request is confirmed at the new figures with the same key, then one order is saved.
 - D9 When the new create call with `p_confirmed` is made by name through the real API, then it saves, and refuses a changed price. When today's app calls, by name, through the real API after the function was replaced, then unchanged prices save, a changed price is refused, and the discount is not checked. Record what that screen shows.
 - D10 When there is no key, then matching saves and mismatching is refused. When the confirmation is malformed, then refused. When it is missing, SQL null or JSON null, then all three are "not sent": same result, same fingerprint. When a driver, an applicator, an inactive user or nobody calls either function, then refused.
 - D11 The preview, as each role on a customer assigned to someone else, returns the figures and no cost; neither it nor the new refusal contains a cost or a row. Run with the owner's rights, as inside the save, it returns the same object, and its body names no cost column.
-- D12 Exactly one version of each function; grants as written; a drifted body is refused; after the recovery file both an old-style and a new-style save and retry work, both still refuse a changed line price, a changed discount is no longer noticed, and the migration applies again.
+- D12 Exactly one version of each function; grants as written; a drifted body is refused; after the recovery file both an old-style and a new-style save and retry work, both still refuse a changed line price, a changed discount is no longer noticed, a malformed confirmation is refused, and the migration applies again. Recovery refuses a drifted or second version of any of the five functions.
 - S1 When a price, tier or discount changes before the press, then the confirmation shows the fresh figures, and the saved order and invoice equal them.
 - S2 When it changes with the confirmation open, then nothing is saved, old and new are shown, and only a second press saves. When it has changed back, then it says so and asks again.
-- S3 When the product's unit changes while the form is open, then the confirmation shows the new unit and the save works on the first press. When the price falls to $0 or below cost, then nothing is saved and the reason is shown with no cost.
+- S3 When the save is refused for one of the reasons the preview does not foresee, then the screen says which, plainly, and does not say a price changed. When the product's unit changes while the form is open, then the confirmation shows the new unit and the save works on the first press. When the price falls to $0 or below cost, then nothing is saved and the reason is shown with no cost.
 - S4 When the check fails or is slow, or the form is closed or reopened meanwhile, then nothing old is confirmed.
 - S5 When the reply is lost, then the form is locked, Try again sends the same request, and one delivery exists, also after the price, product and customer changed, and also after closing and reopening the form. Stock and credit warnings still show. When the retry is refused instead (price changed, or the user was deactivated), the message says an earlier try may have been saved and links to the Deliveries list.
 - S6 When saving, then no field can be edited and a double click saves once.
@@ -262,6 +278,8 @@ Database: a real migrated local database, each call as the signed-in role. Scree
 | 10 rollout gate did not try the new create call | **Changed:** added. D9. |
 | 11 inside the save the preview has the owner's rights | Stated: the promise rests on its body. D11. |
 | 12 an explicit null was not defined | Stated: null, in either form, means not sent. D10. |
+
+**Database PR review:** two fresh read-only Opus reviews (security, drift) of `4c491488b4`, 2027-01-02: no blocker, no high, one medium (read the ledger at apply time), 11 low. Settled: a found receipt is returned as read; untied lines refuse; recovery refuses any malformed confirmation and checks all five functions; the shared line rules are named in the migration as not pinned, with the reason; the refusals above are listed.
 
 ## Open business decisions
 

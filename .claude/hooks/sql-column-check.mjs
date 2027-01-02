@@ -267,7 +267,8 @@ function main() {
   let bad = findBadColumns(sql, registry?.columns);
   if (bad.length === 0) return allow();
   const checkout = (isDev && reference.root) || path.join(here, "..", "..");
-  const newer = newerMigrations(path.join(checkout, "supabase", "migrations"),
+  // A damaged name list cannot show that a migration is pending, so it excuses nothing.
+  const newer = reference.damaged.includes("applied_migration_names") ? [] : newerMigrations(path.join(checkout, "supabase", "migrations"),
     isDev ? reference.pendingAfter : registry?._meta?.migrations_high_water,
     isDev ? registry._meta.applied_migration_names : []);
   if (newer === null) return allow();

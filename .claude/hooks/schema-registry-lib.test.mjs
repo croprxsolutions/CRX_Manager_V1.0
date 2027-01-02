@@ -215,6 +215,10 @@ for (const [dir, id] of [[devTask, PROJECTS.staging], [staged, "someotherproject
   rmSync(path.join(devTask, liveFile));
   ok(/neither production nor CRX Dev[\s\S]*SKIPPED/.test(column(devTask, "new", "someotherprojectref").text), "an unreadable live file is said too");
   await judgedBy("dev", devTask, "a Dev checkout without the live file", staged);
+  rmSync(path.join(devTask, devFile));
+  r = run(staged, "status-enum-check.mjs", write(devTask, "UPDATE widgets SET status = 'new_state';"));
+  ok(!r.denied && /dev-task\/\.claude\/schema-registry\.dev\.json is missing/.test(r.text), `a Dev checkout without either file: ${r.text}`);
+  put(devTask, devFile, devSnapshot);
   put(devTask, liveFile, liveSnapshot);
 }
 
@@ -222,7 +226,7 @@ for (const [dir, id] of [[devTask, PROJECTS.staging], [staged, "someotherproject
 {
   const tables = (own) => Object.fromEntries([...BUSINESS_TABLES, ...own].map((name) => [name, ["id"]]));
   const live = { columns: tables(["live_only"]) };
-  const dev = { _meta: devSnapshot._meta, columns: tables(["dev_only"]), not_null_columns: { dev_only: {} } };
+  const dev = { _meta: devSnapshot._meta, columns: tables(["dev_only"]), not_null_columns: tables(["dev_only"]) };
   let copies = 0;
   const guard = async (liveFile, devFileText) => {
     const dir = path.join(root, `writes-${copies++}`);
@@ -240,6 +244,7 @@ for (const [dir, id] of [[devTask, PROJECTS.staging], [staged, "someotherproject
     ["no Dev list", live, null], ["a corrupt Dev list", live, "{ nope"], ["live's list under Dev's name", live, { ...live, _meta: liveSnapshot._meta }],
     ["a Dev list without the core tables", live, { ...dev, columns: { dev_only: ["id"] } }],
     ["a Dev list that lost a table", live, { ...dev, columns: tables([]) }],
+    ["a Dev list that lost a table and its second record", live, { ...dev, columns: tables([]), not_null_columns: {} }],
   ]) {
     const strict = await guard(liveFile, devText);
     ok(strict("scratch_notes") && strict("dev_only") && strict("live_only"), `${what}: every table counts as real`);
@@ -320,6 +325,11 @@ ok(!r.denied && /is incomplete \(sequences\)/.test(r.text), "a damaged sequence 
 ok(sqlSafety("INSERT INTO widgets (old_col) VALUES (1);").denied, "and costs no other rule");
 put(solo, devFile, { ...devSnapshot, _meta: { ...devSnapshot._meta, applied_migration_names: [null] } });
 ok(sqlSafety("INSERT INTO widgets (gone_col) VALUES (1);").denied, "a damaged name list excuses no dropped column");
+ok(run(solo, "sql-column-check.mjs", query("select w.gone_col from widgets w", solo)).denied, "nor does it for a query");
+r = { text: stale(solo) };
+ok(/is incomplete \(applied_migration_names\)/.test(r.text) && !/\d+ migration file/.test(r.text), `and session start calls no migration missing: ${r.text}`);
+put(solo, devFile, { ...devSnapshot, not_null_columns: { ...devSnapshot.not_null_columns, lost: { no_default: [], with_default: [] } } });
+ok(/is incomplete \(columns\)/.test(column(solo, "new").text), "a table that only one section still lists is reported");
 put(solo, devFile, { ...devSnapshot, check_constraints: { "widgets.status": { values: [{}] } } });
 r = run(solo, "status-enum-check.mjs", write(solo, "UPDATE widgets SET status = 'new_state';"));
 ok(!r.denied && /is incomplete \(check_constraints\)/.test(r.text), "damaged allowed values refuse no status");
@@ -353,12 +363,14 @@ git(root, "clone", "-q", "--depth", "1", "--single-branch", "--branch", "Dev", `
 install(shallow);
 await judgedBy("dev", shallow, "the Dev branch of a shallow clone");
 git(shallow, "checkout", "-q", "-b", "claude/shallow");
-undecided(shallow, "a shallow task clone");
-put(shallow, "supabase/migrations/20270601000000_new.sql", "CREATE TABLE t (id int);");
-mkdirSync(path.join(shallow, "src/lib"), { recursive: true });
-ok(/Schema registry is BEHIND/.test(stale(shallow, path.join(shallow, "src/lib"))), "the live check it reports really runs, from a subfolder too");
+await judgedBy("dev", shallow, "a shallow task clone");
+commit(shallow, "ahead");
+await judgedBy("dev", shallow, "a shallow task clone with its own commit");
 git(solo, "checkout", "-q", "-f", "-b", "claude/old", beforeSnapshot);
 undecided(install(solo), "an older branch in a clone that knows only Dev");
+put(solo, "supabase/migrations/20270601000000_new.sql", "CREATE TABLE t (id int);");
+mkdirSync(path.join(solo, "src/lib"), { recursive: true });
+ok(/Schema registry is BEHIND/.test(stale(solo, path.join(solo, "src/lib"))), "the live check it reports really runs, from a subfolder too");
 
 // ── After staging takes all of Dev, the snapshot commit proves nothing ──
 const openDev = tree("open-dev", "origin/Dev");
@@ -372,6 +384,9 @@ const mainOnly = path.join(root, "main-only");
 git(root, "clone", "-q", "--single-branch", "--branch", "main", hub, mainOnly);
 git(mainOnly, "checkout", "-q", "-b", "claude/main-task");
 undecided(install(mainOnly), "a task in a clone that knows only main");
+git(mainOnly, "fetch", "-q", "origin", "+refs/heads/Dev:refs/remotes/origin/Dev");
+git(mainOnly, "update-ref", "refs/remotes/origin/staging", "origin/main^1");
+undecided(mainOnly, "a main task in a clone whose staging is out of date");
 git(hub, "checkout", "-q", "Dev");
 commit(hub, "newer Dev work");
 git(full, "fetch", "-q", "origin");

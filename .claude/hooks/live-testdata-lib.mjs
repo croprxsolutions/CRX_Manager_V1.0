@@ -49,9 +49,9 @@ function liveTables() {
     const dev = read("schema-registry.dev.json");
     const lists = [read("schema-registry.json"), dev].map(({ columns }) => Object.keys(columns).map((name) => name.toLowerCase()));
     // A registry missing any core table is damaged, so it counts as unreadable. So is a Dev one
-    // without a table its own NOT NULL section lists: the generator writes both for every table.
+    // whose NOT NULL section lists other tables: the generator writes both for every table.
     if (String(dev._meta?.generated_from).startsWith(DEV_SOURCE) &&
-        Object.keys(dev.not_null_columns).every((name) => lists[1].includes(name.toLowerCase())) &&
+        Object.keys(dev.not_null_columns).sort().join() === Object.keys(dev.columns).sort().join() &&
         lists.every((names) => BUSINESS_TABLES.every((name) => names.includes(name)))) {
       registryTables = new Set([...BUSINESS_TABLES, ...lists.flat()]);
     }

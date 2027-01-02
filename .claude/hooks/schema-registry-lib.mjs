@@ -25,6 +25,8 @@ const PROTECTED_BRANCH_RE = /^(?:main|staging|release\/.+|hotfix\/.+)$/;
 const HOOK_CHECKOUT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 const LIVE_FILE = path.join(".claude", "schema-registry.json");
 const DEV_FILE = path.join(".claude", "schema-registry.dev.json");
+// Any one of these marks a CRX checkout, so one that lost both snapshots is still recognised.
+const CRX_MARKS = [LIVE_FILE, DEV_FILE, path.join("scripts", "lib", "dev-base.mjs")];
 // About 160 older migrations are recorded in Dev under other names. After this stamp every
 // applied file is in Dev's list by name, so a file missing from it is not in the snapshot.
 const DEV_NAMES_COMPLETE_AFTER = "20260801000000";
@@ -38,7 +40,7 @@ const DEV_REFRESH =
 function findCheckout(start) {
   if (!start) return null;
   for (let dir = path.resolve(start); ; dir = path.dirname(dir)) {
-    if (existsSync(path.join(dir, ".git"))) return [LIVE_FILE, DEV_FILE].some((f) => existsSync(path.join(dir, f))) ? dir : null;
+    if (existsSync(path.join(dir, ".git"))) return CRX_MARKS.some((f) => existsSync(path.join(dir, f))) ? dir : null;
     if (dir === path.dirname(dir)) return null;
   }
 }
@@ -66,15 +68,21 @@ export function projectOf(root, snapshotCommit = DEV_SNAPSHOT_COMMIT) {
   const main = "refs/remotes/origin/main";
   const known = run(["for-each-ref", "--format=%(refname)", dev, staging, main]).text.split(/\s+/);
   const knowsDev = known.includes(dev);
-  const holdsSnapshot = (rev) => run(["merge-base", "--is-ancestor", snapshotCommit, rev]).code === 0;
-  const fromDev = holdsSnapshot("HEAD");
-  // Once staging or main has received that commit it proves nothing, and the rules below decide.
-  const passedOn = fromDev && [staging, main].some((ref) => known.includes(ref) && holdsSnapshot(ref));
-  if (fromDev && knowsDev && !passedOn && !broken) return "dev";
+  const holds = (rev, commit) => run(["merge-base", "--is-ancestor", commit, rev]).code === 0;
+  const fromDev = holds("HEAD", snapshotCommit);
+  // Dev's own commit, or its newest one in a shallow clone, proves Dev work until staging or
+  // main has received it; then the rules below decide.
+  const onlyInDev = (commit) => holds("HEAD", commit) && ![staging, main].some((ref) => known.includes(ref) && holds(ref, commit));
+  if (knowsDev && (onlyInDev(snapshotCommit) || onlyInDev(dev)) && !broken) return "dev";
   if (knowsDev && known.includes(staging)) {
     let unread = false;
     const text = (args) => { const r = run(args); if (r.code !== 0) unread = true; return r.code === 0 ? r.text : ""; };
-    if (carriesDev(text)) return "dev"; // also a Dev branch cut before the snapshot commit
+    // Also a Dev branch cut before the snapshot commit. The rule compares with staging only, so
+    // a starting point that main has too could belong to either.
+    if (carriesDev(text)) {
+      const mainHasIt = known.includes(main) && holds(main, text(["merge-base", dev, "HEAD"]));
+      return mainHasIt || broken ? "unknown" : "dev";
+    }
     // A branch that left Dev and staging at one shared commit could belong to either.
     const shared = fromDev && text(["merge-base", staging, "HEAD"]) === text(["merge-base", dev, "HEAD"]);
     if (!unread && !shared) return "live";
@@ -122,6 +130,10 @@ function readDev(file) {
     not_null_columns: map("not_null_columns", (t) => texts(t?.no_default) && texts(t?.with_default)),
     columns: map("columns", texts),
   };
+  // The generator writes both maps for every table, so a table in only one of them was lost.
+  const only = (a, b) => Object.keys(registry[a]).some((table) => !Object.hasOwn(registry[b], table));
+  if (only("not_null_columns", "columns")) bad.add("columns");
+  if (only("columns", "not_null_columns")) bad.add("not_null_columns");
   return { registry, problem: bad.size ? `is incomplete (${[...bad].join(", ")})` : null, damaged: [...bad] };
 }
 

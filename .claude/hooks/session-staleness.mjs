@@ -121,8 +121,8 @@ try {
   const checkout = reference.project === "live" ? projectDir : reference.root;
   const registryPath = isDev ? reference.file : path.join(checkout, ".claude", "schema-registry.json");
   if (reference.notice) warnings.push(`session-staleness: ${reference.notice}`);
-  // For Dev the applied-name list alone answers; damage elsewhere in the snapshot is reported above.
-  if (isDev ? reference.registry?._meta.applied_migration_names.length > 0 : existsSync(registryPath)) {
+  // For Dev the applied-name list alone answers, so a damaged one answers nothing; damage is reported above.
+  if (isDev ? reference.registry && !reference.damaged.includes("applied_migration_names") : existsSync(registryPath)) {
     const registry = isDev ? reference.registry : JSON.parse(readFileSync(registryPath, "utf8"));
     const highWater = registry?._meta?.migrations_high_water;
     const appliedNames = registry?._meta?.applied_migration_names;

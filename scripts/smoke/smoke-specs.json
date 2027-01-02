@@ -3736,6 +3736,19 @@
         "regression"
       ]
     },
+    "hand_made_bill_warning": {
+      "chain": "smoke-hand-made-bill-warning.sql",
+      "container_prover": "prove-hand-made-bill-warning-real-schema.mjs",
+      "description": "REQUIRES 20270510150000. READ-ONLY. For an admin, every hand-made field invoice named for one of the newest 50 jobs is live, has no job and no blend ticket, and names that job back; a driver, an applicator and an unknown id are refused, and a signed-out visitor cannot call either lookup. Terminal rollback. The prover adds the payers, dates, states, reps and page switches on invented data.",
+      "covers": [
+        "get_hand_made_bills_for_job",
+        "get_jobs_like_hand_made_invoice"
+      ],
+      "area": [
+        "billing",
+        "security"
+      ]
+    },
     "get_pnl_commission_detail": {
       "chain": "smoke-pnl-commission-detail.sql",
       "container_prover": "prove-pnl-commission-detail-real-schema.mjs",

@@ -343,11 +343,13 @@ describe('FieldView: what was typed into Complete Job is kept (#4274)', () => {
   it.each([
     { typed: undefined, expected: 55, what: 'takes the new planned acres where nobody typed' },
     { typed: '31', expected: 31, what: 'keeps acres the crew typed' },
+    { typed: '40', expected: 40, what: 'keeps typed acres that equal the old plan' },
   ])('after the office changed the plan, the reopened form $what', async ({ typed, expected }) => {
     H.online = true;
     H.completeJob.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'IDEMPOTENCY_INTENT_MISMATCH' }, status: 400 });
     await renderFieldView();
     tapComplete('J-100');
+    if (typed) await typeInto('J-100', 'Windy', '12');
     await typeInto('J-100', 'Windy', typed);
     const confirm = await openCompleteConfirm();
     H.plannedAcres = 55;

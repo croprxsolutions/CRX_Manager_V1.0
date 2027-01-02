@@ -156,7 +156,7 @@ interface CompleteForm {
   humidity: string;
   actual_gallons_applied: string;
   notes: string;
-  /** job_field_id -> applied-acres string input, seeded from location_acres. */
+  /** job_field_id -> the acres the crew typed. A box nobody typed in has no entry and shows the plan (acresIn). */
   fieldAcres: Record<string, string>;
 }
 
@@ -167,22 +167,9 @@ function emptyCompleteForm(): CompleteForm {
   };
 }
 
-/** What was typed for one job, and the planned acres its boxes started from. */
-interface CompleteDraft {
-  form: CompleteForm;
-  plannedAcres: Record<string, string>;
-}
-
-/** The form for a job: what was typed for it earlier, with any acres box nobody changed set to the plan of now. */
-function draftFor(card: FieldViewJobCard, earlier: CompleteDraft | undefined): CompleteDraft {
-  const plannedAcres: Record<string, string> = {};
-  const fieldAcres: Record<string, string> = {};
-  for (const { job_field_id: id, location_acres: acres } of card.locations) {
-    plannedAcres[id] = acres != null ? String(acres) : '';
-    const typed = earlier?.form.fieldAcres[id];
-    fieldAcres[id] = typed !== undefined && typed !== earlier?.plannedAcres[id] ? typed : plannedAcres[id];
-  }
-  return { form: { ...(earlier?.form ?? emptyCompleteForm()), fieldAcres }, plannedAcres };
+/** The acres in a location's box: what the crew typed, or the plan. */
+function acresIn(location: CompletionCard['locations'][number], fieldAcres: CompleteForm['fieldAcres']): string {
+  return fieldAcres[location.job_field_id] ?? (location.location_acres != null ? String(location.location_acres) : '');
 }
 
 function completionNotesStatus(notes: string, completing: boolean) {
@@ -203,7 +190,7 @@ function readCompletion(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldA
   for (const location of card.locations) {
     // The RPC can only override acreage for locations linked to a master field.
     if (!location.field_id) continue;
-    const entered = fieldAcres[location.job_field_id]?.trim();
+    const entered = acresIn(location, fieldAcres).trim();
     const acres = Number(entered);
     if (!entered || !Number.isFinite(acres) || acres < 0) {
       return { error: `Enter applied acres for ${location.field_name || 'this field'}.` };
@@ -350,10 +337,12 @@ export default function FieldView() {
   const completeFormCardRef = useRef<CompletionCard | null>(null);
   completeFormCardRef.current = completeFormCard;
   // What was typed, job by job (#4274): closing a form, a reload or another job's form never erases it.
-  const [completeDrafts, setCompleteDrafts] = useState<Record<string, CompleteDraft>>({});
-  const completeFormOf = (card: CompletionCard | null) => (card && completeDrafts[card.job_id]?.form) || emptyCompleteForm();
-  const editCompleteForm = (jobId: string, change: (form: CompleteForm) => Partial<CompleteForm>) => setCompleteDrafts((all) => (
-    all[jobId] ? { ...all, [jobId]: { ...all[jobId], form: { ...all[jobId].form, ...change(all[jobId].form) } } } : all));
+  const [completeDrafts, setCompleteDrafts] = useState<Record<string, CompleteForm>>({});
+  const completeFormOf = (card: CompletionCard | null) => (card && completeDrafts[card.job_id]) || emptyCompleteForm();
+  const editCompleteForm = (jobId: string, change: (form: CompleteForm) => Partial<CompleteForm>) => setCompleteDrafts((all) => {
+    const form = all[jobId] ?? emptyCompleteForm();
+    return { ...all, [jobId]: { ...form, ...change(form) } };
+  });
   const [completeConfirmFor, setCompleteConfirmFor] = useState<CompletionCard | null>(null);
   const [completingCard, setCompletingCard] = useState<CompletionCard | null>(null);
   const completing = completingCard !== null;
@@ -801,7 +790,6 @@ export default function FieldView() {
     // Already open on this version: a second tap leaves it as it is.
     if (completeFormCard?.job_id === card.job_id && completeFormCard.job_updated_at === version) return;
     // Freeze the acres and their version together so a refresh cannot update an open form's version.
-    setCompleteDrafts((all) => ({ ...all, [card.job_id]: draftFor(card, all[card.job_id]) }));
     setCompleteFormCard({ ...card, job_updated_at: version });
   };
 
@@ -1128,7 +1116,7 @@ export default function FieldView() {
                               <span className="text-base text-nav-dark truncate">{loc.field_name || 'Field'}</span>
                               <input
                                 type="number" inputMode="decimal" step="any" min={0}
-                                value={openForm.fieldAcres[loc.job_field_id] ?? ''}
+                                value={acresIn(loc, openForm.fieldAcres)}
                                 onChange={(e) => { const typed = e.target.value; editCompleteForm(card.job_id, (form) => ({ fieldAcres: { ...form.fieldAcres, [loc.job_field_id]: typed } })); }}
                                 className="h-11 w-28 text-right font-heading text-xl font-bold tabular-nums bg-white border border-gray-300 rounded-lg px-2 text-nav-dark"
                               />

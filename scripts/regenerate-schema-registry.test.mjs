@@ -3,11 +3,12 @@
 // rows land under their input key, and anything other than a non-empty row array fails closed.
 import assert from 'node:assert/strict';
 import { statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 const registryPath = new URL('../.claude/schema-registry.json', import.meta.url);
 const registryMtime = statSync(registryPath).mtimeMs;
 // Imported after the mtime read: a static import would run first and hide a write on import.
-const { INTROSPECTION_QUERIES, PROJECTS, liveIntrospection, fetchTypes } = await import('./regenerate-schema-registry.mjs');
+const { INTROSPECTION_QUERIES, PROJECTS, liveIntrospection, fetchTypes, main } = await import('./regenerate-schema-registry.mjs');
 
 const sent = [];
 const reply = (status, body) => ({ ok: status >= 200 && status < 300, status, text: async () => body });
@@ -42,6 +43,37 @@ urls.length = 0;
 await liveIntrospection({ token: 't', projectRef: PROJECTS.staging, fetchImpl: fakeFetch(() => reply(200, '[{"x":1}]')) });
 assert.equal(urls.length, 6);
 assert(urls.every((u) => u === 'https://api.supabase.com/v1/projects/fsnjredpmakbmhwowjjt/database/query'));
+
+// Exercise the CLI dispatch and rebuild in memory. A Dev refresh must only write its own file.
+urls.length = 0;
+sent.length = 0;
+const fixture = {
+  migrations_high_water: [{ high_water: '20270101000000' }], applied_names: [{ name: 'dev_migration' }],
+  columns: [{ table_name: 'dev_table', cols: ['id'], not_null_no_default: ['id'], not_null_with_default: [] }],
+  generated_columns: [], sequences: [], check_constraints: [],
+};
+const writes = [];
+const io = {
+  introspect: ({ projectRef }) => liveIntrospection({
+    projectRef, token: 't', fetchImpl: fakeFetch((key) => reply(200, JSON.stringify(fixture[key]))),
+  }),
+  writeRegistry: (path, registry) => writes.push({ path, registry }),
+};
+for (const extra of ['--types', '--from-introspection', '--live', '--staging']) {
+  await assert.rejects(main(['--dev', extra], io), /Use --dev alone/);
+}
+assert.equal(urls.length, 0);
+await main(['--dev'], io);
+assert.equal(urls.length, 6);
+assert(urls.every((u) => u === 'https://api.supabase.com/v1/projects/duqbejgonfvkqdkyzupk/database/query'));
+assert(sent.every((body) => body.read_only === true));
+assert.equal(writes.length, 1);
+assert.equal(writes[0].path, fileURLToPath(new URL('../.claude/schema-registry.dev.json', import.meta.url)));
+const dev = writes[0].registry;
+assert.match(dev._meta.generated_from, /duqbejgonfvkqdkyzupk \(DEV\)/);
+assert.match(dev._meta.regenerate_with, / --dev$/);
+assert.deepEqual(dev._meta.applied_migration_names, ['dev_migration']);
+assert.deepEqual(dev.columns, { dev_table: ['id'] });
 
 // Types: the staging project's public schema; anything but a types string fails closed.
 let typesUrl;

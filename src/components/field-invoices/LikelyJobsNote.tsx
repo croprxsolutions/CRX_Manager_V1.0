@@ -1,7 +1,7 @@
 // The note on a field invoice being typed by hand. Kept apart from HandMadeBillNotes, which loads the app's page list.
 import type { ReactNode } from 'react';
 import { AlertTriangle } from 'lucide-react';
-import { jobName, listed, NOT_CHECKED, readLikelyJobs, useLookup } from './handMadeBills';
+import { jobName, NOT_CHECKED, readLikelyJobs, useLookup } from './handMadeBills';
 
 export function Note({ children }: { children: ReactNode }) {
   return (
@@ -22,5 +22,5 @@ export function LikelyJobsNote({ on, fieldIds, productIds, invoiceDate }: {
     () => readLikelyJobs(fields, products, invoiceDate));
   if (lookup.state === 'failed') return <Note>{NOT_CHECKED}</Note>;
   if (lookup.state !== 'done' || lookup.rows.length === 0) return null;
-  return <Note>A spray job may cover this same work: {listed(lookup.rows.map(jobName))}. Make sure it is billed only once.</Note>;
+  return <Note>A spray job may cover this same work: {lookup.rows.map(jobName).join(', ')}. Make sure it is billed only once.</Note>;
 }

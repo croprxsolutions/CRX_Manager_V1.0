@@ -70,11 +70,11 @@ describe('the question that bills a job', () => {
 });
 
 describe('the note on a job', () => {
-  it('links the invoices this person can open, and counts the rest past three', async () => {
+  it('links the invoices this person can open, and names every one', async () => {
     answers([bill(1), bill(2), HIDDEN, bill(4), bill(5)]); render(note('a'));
     expect(await screen.findByRole('link', { name: /INV-1/ })).toHaveAttribute('href', '/invoices/field-app/inv-1');
-    expect(screen.getAllByRole('link')).toHaveLength(2);
-    expect(screen.getByRole('status')).toHaveTextContent('an invoice you cannot open and 2 more. Make sure it is billed only once.');
+    expect(screen.getAllByRole('link')).toHaveLength(4);
+    expect(screen.getByRole('status')).toHaveTextContent(/an invoice you cannot open, INV-4 .*, INV-5 [^,]*\. Make sure it is billed only once\./);
   });
   it('gives no link to someone whose Field Invoices page is off', async () => {
     who.deniedPages = ['field-invoices']; answers([bill(1)]); render(note('a'));

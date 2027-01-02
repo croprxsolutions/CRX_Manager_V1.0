@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import { useAuth } from '../../contexts/AuthContext';
 import { useHasPage } from '../../hooks/useHasPage';
 import ConfirmModal from '../ui/ConfirmModal';
-import { billingQuestionNote, billName, NOT_CHECKED, readHandMadeBills, SHOWN, useLookup } from './handMadeBills';
+import { billingQuestionNote, billName, NOT_CHECKED, readHandMadeBills, useLookup } from './handMadeBills';
 import { Note } from './LikelyJobsNote';
 
 /** A question that bills a job, with what the check found added to its own words. Each opening asks again. */
@@ -22,11 +22,10 @@ export function HandMadeBillNote({ jobId, status }: { jobId: string; status: str
   const lookup = useLookup(asks ? `${jobId}:${status}` : null, () => readHandMadeBills(jobId));
   if (lookup.state === 'failed') return <Note>{NOT_CHECKED}</Note>;
   if (lookup.state !== 'done' || lookup.rows.length === 0) return null;
-  const more = lookup.rows.length - SHOWN;
   return (
     <Note>
       This work may also be on a hand-made invoice:{' '}
-      {lookup.rows.slice(0, SHOWN).map((bill, i) => (
+      {lookup.rows.map((bill, i) => (
         <span key={bill.invoice_id ?? `hidden-${i}`}>
           {i > 0 && ', '}
           {bill.invoice_id && hasPage('/field-invoices')
@@ -34,7 +33,7 @@ export function HandMadeBillNote({ jobId, status }: { jobId: string; status: str
             : billName(bill)}
         </span>
       ))}
-      {more > 0 && ` and ${more} more`}. Make sure it is billed only once.
+      . Make sure it is billed only once.
     </Note>
   );
 }

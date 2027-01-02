@@ -59,12 +59,6 @@ export function useLookup<T>(key: string | null, read: () => Promise<T[]>): Look
   return answer?.key === key ? answer.lookup : { state: 'checking' };
 }
 
-export const SHOWN = 3;
-/** The first few by name, then how many more. */
-export function listed(names: string[]): string {
-  const more = names.length - SHOWN;
-  return more > 0 ? `${names.slice(0, SHOWN).join(', ')} and ${more} more` : names.join(', ');
-}
 export const billName = (b: HandMadeBill) => (b.invoice_number === null
   ? 'an invoice you cannot open'
   : `${b.invoice_number} (${b.status}, ${day(b.invoice_date)})`);
@@ -75,5 +69,5 @@ export function billingQuestionNote(lookup: Lookup<HandMadeBill>): string {
   if (lookup.state === 'off') return '';
   if (lookup.state === 'checking') return ' Checking whether this work is already billed…';
   if (lookup.state === 'failed') return ` ${NOT_CHECKED}`;
-  return lookup.rows.length === 0 ? '' : ` This work may already be on a hand-made invoice: ${listed(lookup.rows.map(billName))}. Check before you bill it again.`;
+  return lookup.rows.length === 0 ? '' : ` This work may already be on a hand-made invoice: ${lookup.rows.map(billName).join(', ')}. Check before you bill it again.`;
 }

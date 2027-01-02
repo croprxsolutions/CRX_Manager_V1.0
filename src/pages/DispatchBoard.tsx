@@ -47,7 +47,7 @@ import CRXMap from '../components/map/CRXMap';
 import FieldBoundaryLayer from '../components/map/FieldBoundaryLayer';
 import ErrorBoundary from '../components/ErrorBoundary';
 import DispatchWizard from '../components/dispatch/DispatchWizard';
-import { DISPATCH_ACCESS_MESSAGE, dispatchAccessRemoved, expiredLicenseList } from '../components/dispatch/dispatchRetry';
+import { DISPATCH_ACCESS_MESSAGE, dispatchAccessRemoved, expiredLicenseList, rejectedBeforeSave } from '../components/dispatch/dispatchRetry';
 import MobileCardList from '../components/ui/MobileCardList';
 import { usePageMeta } from '../hooks/usePageMeta';
 import { useToast } from '../components/ui/Toast';
@@ -1420,7 +1420,7 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, onChange
       // The RPC includes a 7-day completed tail for FieldView's Done section; the office board hides it.
       const current = all.filter((r) => r.dispatch_status === 'dispatched');
       setRows(current);
-      if (settleIfShown(current)) toast('info', 'Your earlier reassignment was saved.');
+      if (settleIfShown(current)) toast('info', 'The list already shows your earlier reassignment.');
       setLoading(false);
       return current;
     } catch (err) {
@@ -1514,8 +1514,8 @@ function DispatchedList({ applicators, crews, performedBy, canDispatch, onChange
     } catch (err) {
       activeScopeRef.current = null; // RPC rejected (network) — no longer in flight; key kept for retry
       // A definitive refusal saved nothing, so there is nothing to finish later; a lost reply stays kept.
-      // Page access is checked before the receipt, so on a retry that refusal says nothing about the first send.
-      if (isDefinitiveRpcRejection(err) && !(retrying && dispatchAccessRemoved(err))) kept.settle(key, pendingRequest);
+      // On a retry, a refusal that comes before the receipt check (sign-in, role, page access) says nothing about the first send (#4400).
+      if (rejectedBeforeSave(err, retrying)) kept.settle(key, pendingRequest);
       if (hasRpcCode(err, RpcErrorCodes.LICENSE_EXPIRED)) {
         // The override retry is a DIFFERENT intent (licenseOverride flips true), so it
         // already maps to a DIFFERENT scope/key — no stale-key reuse. Drop this

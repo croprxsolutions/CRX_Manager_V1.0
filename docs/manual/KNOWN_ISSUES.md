@@ -1269,10 +1269,10 @@ are; no new note gets a cost.
 **MED · OPEN · security/money · Mason decided, build unassigned**
 **Field-invoice part ACCEPTED (Mason, 2026-11-21, "Drop the fix"):** any rep may edit any draft or unposted field-application invoice (`update_field_app_applied_info`, `update_field_app_invoice_billing`, `save_field_app_invoice` on an existing invoice, and direct `invoice_shares` / field-location writes); no fix is planned (`DECISION_LOG.md` 2026-11-21). Posting and the split-invoice save keep their own-name checks. The rest of this entry stays open.
 Mason decided reps may see all invoices read-only but only act on their own, and that only admins may change
-commission splits on jobs, quotes and orders. Neither is built: no migration widens rep invoice reads or adds
-own-name checks (`INVOICE_SCOPE_DENIED`) to the full set of invoice actions any active rep can call today on any
-invoice id: `unpost_invoice`, `unpost_invoice_group`, `transfer_invoice_to_job`, `consolidate_draft_invoices`,
-`update_field_app_applied_info`, `update_field_app_invoice_billing`, `save_field_app_invoice` (existing invoice) and
+commission splits on jobs, quotes and orders. Partly built: `unpost_invoice`, `unpost_invoice_group` and
+`transfer_invoice_to_job` follow the own-name rule from candidate `20270510100000` (not applied live when written). No
+migration widens rep invoice reads or adds own-name checks (`INVOICE_SCOPE_DENIED`) to the rest of the invoice actions
+any active rep can call: `consolidate_draft_invoices`, `update_field_app_applied_info`, `update_field_app_invoice_billing`, `save_field_app_invoice` (existing invoice) and
 the `invoice_shares_insert` policy (checked live 2026-10-13: no ownership test); screens must also hide Edit/Post
 on other reps' invoices, and payments stay open to reps (applying a credit memo follows the own-name rule since
 Mason's 2026-12-21 decision, `decision-log.d/2026-12-21-reps-apply-credits-own-invoices.md`, and prepay since his 2026-12-31

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { guardCommands, runAll } from './run-correction-guards.mjs';
+import { guardCommands, runAll, shardCommands } from './run-correction-guards.mjs';
 import { tempDir } from './lib/test-temp-dir.mjs';
 
 const { scripts } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -11,6 +11,16 @@ assert.deepEqual(guardCommands('node a.mjs &&node b.mjs&& node c.mjs'), ['node a
 for (const unsupported of ['npm run other', 'node a.mjs || node b.mjs', 'node a.mjs --flag', '']) {
   assert.throws(() => guardCommands(unsupported), /Unsupported guard command/, unsupported);
 }
+
+// Shards must cover every suite exactly once: a suite in no shard runs nowhere.
+const all = guardCommands(chain);
+assert.deepEqual([...shardCommands(all)].sort(), [...all].sort(), 'the unsharded run keeps every suite');
+for (const total of [2, 3]) {
+  const shards = Array.from({ length: total }, (_, i) => shardCommands(all, `${i + 1}/${total}`));
+  assert.deepEqual(shards.flat().sort(), [...all].sort(), `${total} shards cover every suite exactly once`);
+  assert(shards.every((shard) => shard.length > 0), 'no shard is empty');
+}
+for (const invalid of ['0/2', '3/2', '1', '1/0', 'a/b', '']) assert.throws(() => shardCommands(all, invalid), /Invalid shard/, invalid);
 
 const temp = tempDir('run-correction-guards-');
 try {

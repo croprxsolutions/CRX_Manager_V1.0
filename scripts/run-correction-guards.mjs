@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Runs every command in package.json's `test:correction-guards` chain side by
 // side, so CI gets the same suite without a second list that can drift from it.
+// `--shard=1/2` runs one of two halves, for CI jobs on separate runners. Every
+// suite is in exactly one half, whether or not it is listed below.
 import { spawn } from 'node:child_process';
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
@@ -20,6 +22,40 @@ export function guardCommands(script) {
     if (!/^node [\w./-]+\.mjs$/.test(command)) throw new Error(`Unsupported guard command: ${command}`);
   }
   return commands;
+}
+
+// Seconds on a Windows runner, for the slowest suites only. They keep the halves
+// even and start first; a stale number costs balance, never coverage.
+const SLOW_SUITE_SECONDS = {
+  '.claude/hooks/worktree-awareness-lib.test.mjs': 90,
+  '.claude/hooks/stop-wrap-ledger.test.mjs': 82,
+  '.claude/hooks/review-proof-guard.test.mjs': 51,
+  'scripts/write-apply-proofs.test.mjs': 44,
+  '.claude/hooks/guards.test.mjs': 34,
+  'scripts/check-migration-stamp-collision.test.mjs': 27,
+  '.claude/hooks/codex-push-lib.test.mjs': 27,
+  '.claude/hooks/migration-apply-lib.test.mjs': 22,
+  'scripts/backup-claude-memory.test.mjs': 16,
+  '.claude/hooks/migration-apply-guard.test.mjs': 16,
+  '.claude/hooks/merge-guard-launcher.test.mjs': 15,
+  '.claude/hooks/applied-source-containment.test.mjs': 13,
+  '.claude/hooks/pr-merge-guard.test.mjs': 12,
+  '.claude/hooks/session-staleness.test.mjs': 10,
+};
+const secondsFor = (command) => SLOW_SUITE_SECONDS[command.slice('node '.length)] ?? 2;
+
+/** The commands of one shard (1-based), slowest first. `1/1` is every command. */
+export function shardCommands(commands, shard = '1/1') {
+  const match = /^([1-9]\d*)\/([1-9]\d*)$/.exec(shard);
+  const [index, total] = match ? [Number(match[1]), Number(match[2])] : [0, 0];
+  if (!match || index > total) throw new Error(`Invalid shard: ${shard}`);
+  const loads = Array.from({ length: total }, () => ({ seconds: 0, commands: [] }));
+  for (const command of [...commands].sort((a, b) => secondsFor(b) - secondsFor(a))) {
+    const lightest = loads.reduce((least, load) => (load.seconds < least.seconds ? load : least));
+    lightest.seconds += secondsFor(command);
+    lightest.commands.push(command);
+  }
+  return loads[index - 1].commands;
 }
 
 export async function runAll(commands, { cwd = REPO_ROOT, concurrency = DEFAULT_CONCURRENCY, log = console.log } = {}) {
@@ -61,9 +97,13 @@ export async function runAll(commands, { cwd = REPO_ROOT, concurrency = DEFAULT_
 
 if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
   const { scripts } = JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+  const [argument, ...extra] = process.argv.slice(2);
+  if (extra.length > 0) throw new Error(`Unexpected arguments: ${extra.join(' ')}`);
+  const shard = argument?.startsWith('--shard=') ? argument.slice('--shard='.length) : undefined;
   // Another chain (e.g. test:agent-workflows) runs one suite at a time, in its written order.
-  const chain = process.argv[2];
-  const commands = guardCommands(scripts[chain || 'test:correction-guards']);
+  const chain = shard === undefined ? argument : undefined;
+  const chained = guardCommands(scripts[chain || 'test:correction-guards']);
+  const commands = chain ? chained : shardCommands(chained, shard);
   const failures = await runAll(commands, chain ? { concurrency: 1 } : {});
   console.log(`${commands.length - failures.length} of ${commands.length} guard suites passed`);
   if (failures.length > 0) process.exitCode = 1;

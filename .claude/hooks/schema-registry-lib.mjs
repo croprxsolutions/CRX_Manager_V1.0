@@ -146,19 +146,20 @@ export function schemaReference({ start, fallback = HOOK_CHECKOUT, target } = {}
     return { project, registry, file, root, where: "live", refresh: "run /regen-schema-registry", hint: notice ? ` ${notice}` : "", notice, pendingAfter: null };
   }
 
-  // A Dev branch cut before the snapshot existed may use the copy beside the hooks: same project.
-  const places = [root, HOOK_CHECKOUT].filter(Boolean).map((dir) => path.join(dir, DEV_FILE));
-  const file = places.find((f) => existsSync(f)) ?? places[0];
+  // This checkout's own copy only: another worktree's may be older, so a missing one is reported.
+  const file = path.join(root ?? HOOK_CHECKOUT, DEV_FILE);
   const { registry, problem } = readDev(file);
   const shown = file.replace(/\\/g, "/");
+  const notice = problem
+    ? `⚠ schema reference: the CRX Dev reference ${shown} ${problem}. Checks that need what is missing could not run; the live reference was not used instead. ` +
+      `Restore the file from origin/Dev, or ${DEV_REFRESH}.`
+    : undefined;
   return {
-    project, file, root, registry, where: "in CRX Dev",
+    project, file, root, registry, notice, where: "in CRX Dev",
     refresh: DEV_REFRESH,
-    hint: ` Compared with the CRX Dev reference (${shown}, generated ${registry?._meta?.generated_at || "unknown"}). If it is out of date, ${DEV_REFRESH}.`,
-    notice: problem
-      ? `⚠ schema reference: the CRX Dev reference ${shown} ${problem}. Checks that need what is missing could not run; the live reference was not used instead. ` +
-        `Restore the file from origin/Dev, or ${DEV_REFRESH}.`
-      : undefined,
+    // Every refusal ends with this, so it carries the damage report too.
+    hint: ` Compared with the CRX Dev reference (${shown}, generated ${registry?._meta?.generated_at || "unknown"}). ` +
+      (notice ?? `If it is out of date, ${DEV_REFRESH}.`),
     pendingAfter: DEV_NAMES_COMPLETE_AFTER,
   };
 }

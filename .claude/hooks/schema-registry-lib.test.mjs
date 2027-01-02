@@ -187,11 +187,14 @@ await judgedBy("live", tree("fix", "origin/main"), "a main task");
 await judgedBy("dev", devTask, "a Dev task worktree");
 await judgedBy("live", staged, "a staging file edited from a Dev session", devTask);
 await judgedBy("dev", devTask, "a Dev file edited from a staging session", staged);
-// Cut from Dev before its snapshot existed: still Dev, using the Dev copy beside the hooks.
+// Cut from Dev before its snapshot existed: still Dev, so its missing file is reported, and
+// neither the live file nor another worktree's Dev copy stands in for it.
 const early = tree("early", beforeSnapshot);
-await judgedBy("dev", early, "an older Dev branch", devTask);
-let r = run(early, "status-enum-check.mjs", write(early, "UPDATE widgets SET status = 'new_state';"));
-ok(!r.denied && /is missing/.test(r.text) && /live reference was not used/.test(r.text), "no Dev copy anywhere: said out loud, live not used");
+let r;
+for (const hooksAt of [early, devTask]) {
+  r = run(hooksAt, "status-enum-check.mjs", write(early, "UPDATE widgets SET status = 'old_state';"));
+  ok(!r.denied && /early\/\.claude\/schema-registry\.dev\.json is missing/.test(r.text) && /live reference was not used/.test(r.text), `an older Dev branch: ${r.text}`);
+}
 
 // ── The database a query names wins over the checkout ──
 const column = (dir, name, ...rest) => run(dir, "sql-column-check.mjs", query(`select w.${name}_col from widgets w`, dir, ...rest));
@@ -296,7 +299,8 @@ put(solo, devFile, {
   columns: { ...devSnapshot.columns, a: "x" },
 });
 for (const [hook, sql, refusedName] of RULES) {
-  ok(run(solo, hook, write(solo, sql(refusedName === "own" ? "new" : "old"))).denied, `damaged entries: ${hook} still refuses`);
+  r = run(solo, hook, write(solo, sql(refusedName === "own" ? "new" : "old")));
+  ok(r.denied && /is incomplete/.test(r.text), `damaged entries: ${hook} still refuses, and names the damage`);
   ok(/is incomplete/.test(run(solo, hook, write(solo, "SELECT 1;")).text), `damaged entries: ${hook} says so`);
 }
 ok(column(solo, "old").denied && /is incomplete/.test(column(solo, "new").text), "damaged entries: the column check too");

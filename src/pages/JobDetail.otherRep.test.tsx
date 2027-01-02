@@ -124,6 +124,20 @@ describe("another rep's job", () => {
     expect(notes()).toBeVisible();
   });
 
+  it.each([['scheduled', /Send Pre-Notification/, 'preview_job_pre_notice'], ['completed', /Send Post-Notification/, 'preview_job_post_notice']])(
+    'asks before the notice on a %s job looks who would be told', async (status, name, look) => {
+      await openJob(status);
+      await waitFor(() => expect(screen.getByRole('button', { name })).toBeEnabled());
+      await press(name);
+      expect(question()).toHaveTextContent("This is Rep A's job. Go ahead anyway?");
+      expect(calls(look)).toHaveLength(0);
+      await press('Go back');
+      expect(calls(look)).toHaveLength(0);
+      await press(name);
+      await press('Go ahead');
+      await waitFor(() => expect(calls(look)).toHaveLength(1));
+    });
+
   it('asks before the Cancel Job question, which still decides', async () => {
     await openJob();
     await press('Cancel Job');

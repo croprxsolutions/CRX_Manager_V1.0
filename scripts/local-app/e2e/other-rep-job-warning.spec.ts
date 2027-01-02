@@ -182,7 +182,7 @@ test('the mixer asks once for the tank, and not again on a retry, a correction o
   await expect(question(page)).toHaveCount(0);
   await expect(page.getByLabel('Tank amount')).toHaveCount(3);
   await press(page, 'Confirm load');
-  await expect(question(page)).toContainText(`This tank has jobs that belong to Rep A ${tag} and Rep C ${tag}. Go ahead anyway?`);
+  await expect(question(page)).toContainText(`This tank has jobs that belong to Rep A ${tag} and Rep C ${tag}. A job that has not started yet starts now. A field where one farm was picked to pay for all of it then bills by Field Setup, or to its owner. Go ahead anyway?`);
   await shot(page, info, '05-mixer-question-tablet');
   await fits(page);
   await press(page, 'Go back');

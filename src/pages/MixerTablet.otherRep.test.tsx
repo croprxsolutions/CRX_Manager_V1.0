@@ -91,7 +91,7 @@ describe("a tank with another rep's job", () => {
     api.confirmLoad.mockRejectedValue(lost);
     await fillTank(['j-1', 'j-2']);
     await press('Confirm load');
-    expect(question()).toHaveTextContent('This tank has jobs that belong to Rep A and Rep C. Go ahead anyway?');
+    expect(question()).toHaveTextContent("This tank has jobs that belong to Rep A and Rep C. A job that has not started yet starts now. A field where one farm was picked to pay for all of it then bills by Field Setup, or to its owner. Go ahead anyway?");
     expect(api.confirmLoad).not.toHaveBeenCalled();
     await press('Go ahead');
     await waitFor(() => expect(toast).toHaveBeenCalledWith('error', expect.stringMatching(/Tap Confirm load again/)));
@@ -144,7 +144,7 @@ describe("a tank with another rep's job", () => {
     type('Water gallons', '20');
     type('Tank amount', '37');
     await press('Confirm load');
-    expect(question()).toHaveTextContent('This tank has a job that belongs to Rep C. Go ahead anyway?');
+    expect(question()).toHaveTextContent(/^This tank has a job that belongs to Rep C\. A job that has not started yet starts now\./);
     expect(api.confirmLoad).toHaveBeenCalledOnce();
     await press('Go ahead');
     await waitFor(() => expect(api.confirmLoad).toHaveBeenCalledTimes(2));

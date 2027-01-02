@@ -315,6 +315,31 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     expect(sent()).toMatchObject({ expected_job_updated_at: 't2', field_acres: [{ field_id: 'f1', acres_applied: '30' }] });
   });
 
+  it('goes on to Complete when Start itself wrote who pays, and keeps the acres typed', async () => {
+    answer(done);
+    const reply = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => {
+      const result = reply(fn);
+      if (fn === 'start_job') current = { ...current, job_field_shares: [{ id: 's2', field_id: 'f1', customer_id: 'cust-2', split_pct: 100, is_primary: true }] };
+      return result;
+    });
+    const dialog = await openOn(thirtyOfEighty({ job_field_shares: [{ id: 's1', field_id: 'f1', customer_id: 'cust-1', split_pct: 100, is_primary: true }] }), 'scheduled');
+    fireEvent.change(await box(dialog), { target: { value: '25' } });
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    expect(sent()).toMatchObject({ expected_job_updated_at: 't2', field_acres: [{ field_id: 'f1', acres_applied: '25' }] });
+  });
+
+  it('stops before Start when the payer was changed while the form was open', async () => {
+    answer(done);
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await box(dialog);
+    current = { ...current, job_field_shares: [{ id: 's9', field_id: 'f1', customer_id: 'cust-2', split_pct: 100, is_primary: true }] };
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('warning', expect.stringContaining('changed while the form was open')));
+    expect([calls('start_job').length, calls('complete_job').length]).toEqual([0, 0]);
+  });
+
   it('when a pass changed while the form was open, sends nothing and shows the new acres', async () => {
     answer(done);
     const dialog = await openOn(thirtyOfEighty(), 'scheduled');
@@ -341,6 +366,40 @@ describe('JobDetail — acres sprayed on Complete Job (#3269)', () => {
     await submitAndConfirm(dialog);
     await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
     expect(calls('start_job')).toHaveLength(1);
+  });
+
+  it('the form started the job and was then left: the page reads the job again, and the weather typed is still there', async () => {
+    answer(() => ({ data: null, error: { code: 'P0001', message: 'refused' } }));
+    // The start saves the time it began, with every other detail empty.
+    const start = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => { if (fn === 'start_job') current = { ...current, applied_info: { actual_start_time: '2026-08-19T14:00:00Z', wind_speed: null, notes: null } }; return start(fn); });
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    fireEvent.change(within(dialog).getByLabelText('Wind Speed (mph)'), { target: { value: '7' } });
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('complete_job')).toHaveLength(1));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled());
+    mockFrom.mockClear();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(mockFrom).toHaveBeenCalledWith('jobs'));
+    expect(within(await openDialog()).getByLabelText('Wind Speed (mph)')).toHaveValue(7);
+  });
+
+  it.each([['its reply was lost: the page reads the job again, and shows nothing to type in meanwhile', { message: 'Failed to fetch' }, true],
+    ['the answer was empty: the same', null, true],
+    ['it was refused: the page stays as it is', { code: 'P0001', message: 'refused' }, false]])('left after Start, when %s', async (_what, error, reads) => {
+    answer(done);
+    const reply = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation((fn: string) => (fn === 'start_job' ? Promise.resolve({ data: null, error }) : reply(fn)));
+    const dialog = await openOn(thirtyOfEighty(), 'scheduled');
+    await submitAndConfirm(dialog);
+    await waitFor(() => expect(calls('start_job')).toHaveLength(1));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeEnabled());
+    mockFrom.mockClear();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByRole('button', { name: /Save Changes/ }) === null).toBe(reads);
+    if (reads) await waitFor(() => expect(mockFrom).toHaveBeenCalledWith('jobs'));
+    else expect(mockFrom).not.toHaveBeenCalledWith('jobs');
+    expect(await screen.findByRole('button', { name: /Save Changes/ })).toBeInTheDocument();
   });
 
   it('when someone else started the job meanwhile, asks for another look', async () => {

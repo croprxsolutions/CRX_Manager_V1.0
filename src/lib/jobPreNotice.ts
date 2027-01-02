@@ -95,7 +95,7 @@ export async function preNoticeStopNow(jobId: string, list: PreNoticeList): Prom
     return preNoticeRef(await readPreNoticeList(jobId, true)) === preNoticeRef(list) ? null : changed;
   } catch (error) {
     const reason = error instanceof NoticeUnread ? error.reason : error;
-    if (hasRpcCode(reason, RpcErrorCodes.JOB_NOT_PRE_NOTIFIABLE)) return changed;
+    if (hasRpcCode(reason, RpcErrorCodes.JOB_NOT_PRE_NOTIFIABLE) || hasRpcCode(reason, RpcErrorCodes.JOB_NOT_FOUND)) return changed;
     return { over: false, words: `Stopped: ${pageRefusal(reason) ?? 'the list could not be checked again, so nobody else was emailed. Click Send again to finish.'}` };
   }
 }

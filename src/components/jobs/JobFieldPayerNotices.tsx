@@ -1,5 +1,5 @@
 import Button from '../ui/Button';
-import { differsFromFieldSetup, payersNotReadMessage, splitProblem, type FieldPayers, type ShareRow } from '../../lib/jobFieldPayers';
+import { differsFromFieldSetup, paidByOne, payersNotReadMessage, sharesToSend, splitProblem, type FieldPayers, type ShareRow } from '../../lib/jobFieldPayers';
 
 /** At the top of the job while a field's payer could not be read. */
 export function PayersNotReadBar({ fieldNames, canChange, retryOffered, onRetry }: {
@@ -17,7 +17,13 @@ export function PayersNotReadBar({ fieldNames, canChange, retryOffered, onRetry 
 /** How the job bills: from its saved split, or from the split of the day sprayed. Null until that is known: then nothing is promised. */
 type BilledFrom = 'job' | 'spray day' | null;
 
-function payerNote(fieldName: string, shares: ShareRow[], canChange: boolean, completed: boolean, billedFrom: BilledFrom): string | null {
+interface JobState { canChange: boolean; planned: boolean; completed: boolean; endedUnsprayed: boolean; billedFrom: BilledFrom }
+
+function payerNote(fieldName: string, shares: ShareRow[], { canChange, planned, completed, endedUnsprayed, billedFrom }: JobState): string | null {
+  // An empty row next to it is not saved, so it is no second payer.
+  if (planned && shares.some((share) => share.picked) && paidByOne(sharesToSend(shares)).length > 0) {
+    return `When the job starts, ${fieldName} bills Field Setup's split, or its owner if there is none. To have another farm pay for all of it, set that up in Field Setup.`;
+  }
   const filledIn = shares.find((share) => share.owner_filled_in);
   if (filledIn) {
     const owner = filledIn.payerLabel ?? "the field's owner";
@@ -25,10 +31,12 @@ function payerNote(fieldName: string, shares: ShareRow[], canChange: boolean, co
     if (billedFrom === null) return `No billing split is set for ${fieldName}.`;
     return billedFrom === 'spray day'
       ? `No billing split is set for ${fieldName}. A batch job bills Field Setup's split on the day it is sprayed, or ${owner} 100% if there is none.`
-      : `No billing split is set. Saving this job will bill ${owner} 100% for ${fieldName}.`;
+      : `No billing split is set. ${planned ? `If nothing changes before the job starts, it bills ${owner}` : `Saving this job will bill ${owner}`} 100% for ${fieldName}.`;
   }
   if (shares.length === 0 && !canChange) {
-    return `No billing split is saved for ${fieldName}.${completed ? ' Check Field Setup before invoicing.' : ''}`;
+    const billed = billedFrom === 'spray day' ? " The bill goes by Field Setup's split on the day it was sprayed, or the farm that owned the field when the job started if there is none."
+      : ' Check Field Setup before invoicing.';
+    return `No billing split is saved for ${fieldName}.${completed && !endedUnsprayed ? billed : ''}`;
   }
   return null;
 }
@@ -36,12 +44,10 @@ function payerNote(fieldName: string, shares: ShareRow[], canChange: boolean, co
 const PROBLEM_WORDS = { twice: 'a customer is listed twice', 'no percent': 'a customer needs a percent', 'no customer': 'needs a customer', 'not 100': 'must equal 100%' } as const;
 
 /** Top of a field's Customer Shares box: the total, and whether the payer shown is only filled in, not read, or missing. */
-export function FieldSharesHeader({ fieldName, shares, read, crew, canChange, completed, billedFrom }: {
-  fieldName: string; shares: ShareRow[]; read: 'loading' | 'failed' | undefined; crew: boolean; canChange: boolean; completed: boolean; billedFrom: BilledFrom;
-}) {
+export function FieldSharesHeader({ fieldName, shares, read, crew, canChange, planned, completed, endedUnsprayed, billedFrom }: JobState & { fieldName: string; shares: ShareRow[]; read: 'loading' | 'failed' | undefined; crew: boolean }) {
   const problem = splitProblem(shares);
   const total = shares.reduce((sum, share) => sum + (parseFloat(share.split_pct) || 0), 0);
-  const note = crew || read ? null : payerNote(fieldName, shares, canChange, completed, billedFrom);
+  const note = crew || read ? null : payerNote(fieldName, shares, { canChange, planned, completed, endedUnsprayed, billedFrom });
   return (
     <>
       <div className="flex items-center justify-between mb-1.5">

@@ -90,7 +90,7 @@ import { moveItem, moveUp, moveDown } from '../lib/routeOrder';
 import { billableAcres } from '../lib/fieldGeometry';
 import {
   baselineWithFilledIn, boxOptions, differsFromFieldSetup, filledInShares, jobSplitCanChange, namedFields, payersNotReadMessage,
-  readFieldPayers, savedPayerName, sharesToSend, splitProblem, splitProblemMessage, withFieldShares, withoutPayerNames, type FieldPayers, type ShareRow,
+  keepSavedRow, paidByOne, readFieldPayers, readNoticeFarms, savedPayerName, sharesToSend, splitProblem, splitProblemMessage, withFieldShares, withoutPayerNames, type FieldPayers, type ShareRow,
 } from '../lib/jobFieldPayers';
 import { useFieldPayerReads } from '../components/jobs/useFieldPayerReads';
 import { useFieldSetupSplits } from '../components/jobs/useFieldSetupSplits';
@@ -532,32 +532,63 @@ async function readCrewJobDetail(jobId: string) {
   });
 }
 
+const unsplitFieldIds = (job: JobDbRow, shares: ShareRow[]) => (job.job_fields || [])
+  .map((field) => field.field_id)
+  .filter((fieldId) => fieldId && !shares.some((share) => share.field_id === fieldId));
+
+/** On a planned job one farm saved for a whole field decides nothing: the start takes Field Setup's split, or the owner. So does the page. */
+const passedOver = (job: JobDbRow, saved: ShareRow[]) => new Set(!job.deleted_at && job.status === 'scheduled' ? paidByOne(saved) : []);
+
+/** The office's rows: what is saved, and for a field with nothing saved Field Setup's split, else its owner. Never the job's customer. */
+async function fetchOfficeShares(job: JobDbRow, saved: ShareRow[]) {
+  const live = !job.deleted_at;
+  const paidByOneFarm = passedOver(job, saved);
+  const shares = saved.filter((share) => !paidByOneFarm.has(share.field_id));
+  const fieldIds = unsplitFieldIds(job, shares);
+  if (fieldIds.length === 0) return { shares, defaultsError: null, unreadFieldIds: [], unreadSavedRows: [] };
+  // On a started job the owner is the one locked for it.
+  const { payers, error } = await readFieldPayers(fieldIds, live && job.status === 'in_progress' ? job.id : undefined);
+  const canChange = jobSplitCanChange(job.status, !live);
+  for (const [fieldId, answer] of payers) {
+    shares.push(...keepSavedRow(filledInShares(fieldId, answer, canChange), saved));
+  }
+  const unreadFieldIds = fieldIds.filter((fieldId) => !payers.has(fieldId));
+  return { shares, defaultsError: error, unreadFieldIds, unreadSavedRows: saved.filter((share) => unreadFieldIds.includes(share.field_id)) };
+}
+
+const NO_MORE_FARMS = { refusal: null, farmsOf: (): string[] => [], nameOf: (): string | undefined => undefined };
+
+/** What the server adds to the farms of a WPS notice, or why none may be printed: no answer, or a job that is not as the page has it. */
+async function officeNoticeFarms(jobId: string, status: JobStatus) {
+  try {
+    const { started, ...farms } = await readNoticeFarms(jobId);
+    return started === (status !== 'scheduled') ? { refusal: null, ...farms }
+      : { refusal: 'The WPS notice was not printed: this job was started or cancelled since this page read it. Reload the page, then print it.' };
+  } catch (err) {
+    Sentry.captureException(toSentryError(err), { extra: { context: 'wps_notice_farms' } });
+    return { refusal: 'The WPS notice was not printed: we could not check who pays for this job. Try again.' };
+  }
+}
+
 async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
-  const shares: ShareRow[] = (job.job_field_shares || []).map((share) => ({
+  const saved: ShareRow[] = (job.job_field_shares || []).map((share) => ({
     field_id: share.field_id,
     customer_id: share.customer_id,
     split_pct: share.split_pct?.toString() || '',
     is_primary: share.is_primary,
     payerLabel: savedPayerName(share.payer),
   }));
-  const fieldsWithShares = new Set(shares.map((share) => share.field_id));
-  const fieldsNeedingSeed = (job.job_fields || [])
-    .map((field) => field.field_id)
-    .filter((fieldId) => fieldId && !fieldsWithShares.has(fieldId));
-  if (fieldsNeedingSeed.length === 0) return { shares, defaultsError: null, unreadFieldIds: [] };
+  if (office) return fetchOfficeShares(job, saved);
+  // The crew's rows carry no percent: one row alone for a field is the whole of it, as every saved split is 100%.
+  const paidByOneFarm = passedOver(job, saved.map((share) => ({ ...share, split_pct: '100' })));
+  const shares = saved.filter((share) => !paidByOneFarm.has(share.field_id));
+  const fieldsNeedingSeed = unsplitFieldIds(job, shares);
+  if (fieldsNeedingSeed.length === 0) return { shares, defaultsError: null, unreadFieldIds: [], unreadSavedRows: [] };
 
-  if (office) {
-    // A field with no saved split: Field Setup's split, else its owner. Never the job's customer.
-    const { payers, error } = await readFieldPayers(fieldsNeedingSeed);
-    const canChange = jobSplitCanChange(job.status, !!job.deleted_at);
-    for (const [fieldId, answer] of payers) shares.push(...filledInShares(fieldId, answer, canChange));
-    return { shares, defaultsError: error, unreadFieldIds: fieldsNeedingSeed.filter((fieldId) => !payers.has(fieldId)) };
-  }
-
-  // Crew see names only: Field Setup's payers, else the job's customer.
+  // Crew see names only: Field Setup's payers, else the one farm saved, else the job's customer.
   const { data: defaults, error: defaultsError } = await supabase.from('field_billing_defaults_crew')
     .select(FIELD_BILLING_DEFAULT_CREW_COLUMNS).in('field_id', fieldsNeedingSeed);
-  if (defaultsError) return { shares, defaultsError, unreadFieldIds: [] };
+  if (defaultsError) return { shares, defaultsError, unreadFieldIds: [], unreadSavedRows: [] };
   type FieldDefault = { field_id: string; customer_id: string; split_pct?: number; is_primary: boolean };
   const defaultsByField = new Map<string, FieldDefault[]>();
   const entries: FieldDefault[] = defaults ?? [];
@@ -568,16 +599,19 @@ async function fetchJobDetailShares(job: JobDbRow, office: boolean) {
   }
   for (const fieldId of fieldsNeedingSeed) {
     const entries = defaultsByField.get(fieldId);
+    const oneFarm = saved.find((share) => share.field_id === fieldId);
     if (entries?.length) {
-      entries.forEach((entry) => shares.push({
+      shares.push(...keepSavedRow(entries.map((entry) => ({
         field_id: fieldId, customer_id: entry.customer_id,
         split_pct: entry.split_pct?.toString() ?? '', is_primary: entry.is_primary,
-      }));
+      })), saved));
+    } else if (oneFarm) {
+      shares.push(oneFarm);
     } else if (job.customer_id) {
-      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true, job_customer: true });
+      shares.push({ field_id: fieldId, customer_id: job.customer_id, split_pct: '', is_primary: true });
     }
   }
-  return { shares, defaultsError, unreadFieldIds: [] };
+  return { shares, defaultsError, unreadFieldIds: [], unreadSavedRows: [] };
 }
 
 function sourceReadCoversJobChemicalRows(
@@ -630,6 +664,7 @@ async function fetchJobDetailSupplementalReads(
     shares: sharesRead.shares,
     defaultsError: sharesRead.defaultsError,
     unreadPayerFieldIds: sharesRead.unreadFieldIds,
+    unreadSavedRows: sharesRead.unreadSavedRows,
     sourceRead,
     sourceReadCoversRows,
     chemicalSourcesRead: chemicalSourcesFullyRead(sourceReadCoversRows, vendorDisplay),
@@ -1456,6 +1491,7 @@ export default function JobDetail() {
       for (const r of result.recipients) {
         if (!r.has_email || !r.email) continue;
         // The list was read right before the first email; before each later one it is read again.
+        // Leaving the page does not stop it: the person said yes to this list, and the try cannot be picked up again from a new page.
         if (emailedOk + emailErr + notRecorded + unclear > 0) stopped = await preNoticeStopNow(id, seen.list);
         if (stopped) break;
         if (!r.email_idempotency_key) {
@@ -1491,7 +1527,9 @@ export default function JobDetail() {
           // Flip THIS row failed -> sent now that the email actually went out, and
           // store the EXACT per-recipient text that was emailed so the audit row
           // matches what the (co-billed) customer received.
-          out = { notificationId: r.notification_id, text: wentBefore ? null : rendered };
+          const known = preOwed.current.find((one) => one.notificationId === r.notification_id);
+          preOwed.current = preOwed.current.filter((one) => one !== known);
+          out = { notificationId: r.notification_id, text: wentBefore ? known?.text ?? null : rendered };
           await markSent(out.notificationId, out.text, profile?.id);
           emailedOk += 1;
         } catch (sendErr) {
@@ -1521,7 +1559,7 @@ export default function JobDetail() {
         // 'failed' for lack of an address), mirroring the success-branch wording —
         // otherwise they're silently under-reported.
         const noEmailSuffix = noEmail > 0 ? ` ${noEmail} had no email on file.` : '';
-        toast('error', `${about}${sendCounts(emailedOk, emailErr, notRecorded, unclear)}${noEmailSuffix} ${pageOff ?? (about ? 'Open the job and check the list before you send it again.' : stopped?.words ?? sendAgainWords(emailErr, unclear))}`);
+        toast('error', `${about}${sendCounts(emailedOk, emailErr, notRecorded, unclear)}${noEmailSuffix} ${pageOff ?? (about ? `${stopped ? 'The rest was not sent. ' : ''}Open the job and check the list before you send it again.` : stopped?.words ?? sendAgainWords(emailErr, unclear))}`);
       } else if (emailedOk === 0) {
         // No email actually went out (every farm on the list lacks an email on
         // file). Surface this as a warning — NOT a "sent" success — so the user
@@ -1571,9 +1609,10 @@ export default function JobDetail() {
     }
     if (profile) logActivity({ event: 'wps_notice_printed', description: `WPS pre-application notice generated for job ${jobNumber}`, performedBy: profile.id, entityType: 'job', entityId: id });
   };
-  /** A field without its payers would leave a farm without its copy. The crew's read gives every field a row, unless it failed. */
-  const fieldsWithoutPayers = () => (isCrew ? namedFields(fieldRows, (fieldId) => !shareRows.some((s) => s.field_id === fieldId)) : [...payersLoadingFields, ...payersNotReadFields]);
+  /** A farm that pays for what was sprayed can be one this page has no row for, so the server is asked too. */
+  const moreNoticeFarms = () => (!id || deletedAt !== null || status === 'cancelled' ? NO_MORE_FARMS : officeNoticeFarms(id, status));
 
+  /** The office only (Mason, 2027-01-01). */
   const handleWpsNotice = async () => {
     // #5: the notice is built from current form state, so it MUST reflect the saved
     // job. Block while there are unsaved edits — the printed REI/PHI, fields, products
@@ -1582,13 +1621,18 @@ export default function JobDetail() {
       toast('error', 'Save the job before printing the WPS notice — it must match the saved record.');
       return;
     }
-    const notRead = fieldsWithoutPayers();
+    const notRead = [...payersLoadingFields, ...payersNotReadFields];
     if (notRead.length > 0) {
       toast('error', `The billing split for ${notRead.join(', ')} is not loaded, so the WPS notice could miss a farm. Try again when it is.`);
       return;
     }
     setPrintingWps(true);
     try {
+      const more = await moreNoticeFarms();
+      if (more.refusal !== null) {
+        toast('error', more.refusal);
+        return;
+      }
       // Pull label fields for EVERY product on the job, INCLUDING any since-
       // deactivated ones — allProducts is is_active=true only, so a historical or
       // scheduled job with a retired product would otherwise print a notice missing
@@ -1619,18 +1663,19 @@ export default function JobDetail() {
         // KI-195: a sprayed job prints the EPA number it kept (a failed read lands in the catch below).
         if (!isNew && id) await applyKeptEpa(id, labelById, isEditable);
       }
-      // A crew member's customer list can lack a payer whose name came with the job.
-      const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
+      // The customer list can lack a payer whose name came with the job.
+      const farmName = (farmId: string) => customers.find((c) => c.id === farmId)?.farm_name ?? more.nameOf(farmId) ?? shareRows.find((s) => s.customer_id === farmId && s.payerLabel)?.payerLabel?.replace(/ \(inactive\)$/, '');
       const farms = wpsNoticeCopies(fieldRows.filter((f) => f.field_id).map((f) => {
         const fld = allFields.find((af) => af.id === f.field_id);
+        const payerIds = shareRows.filter((s) => s.field_id === f.field_id).map((s) => s.customer_id);
         return {
           id: f.field_id,
           ownerId: fld?.customer_id ?? null,
-          payerIds: shareRows.filter((s) => s.field_id === f.field_id && !s.job_customer).map((s) => s.customer_id),
+          payerIds: [...payerIds, ...more.farmsOf(f.field_id, shareRows.some((s) => s.field_id === f.field_id && !s.owner_filled_in))],
           line: { field_name: fld?.field_name || 'Field', county: fld?.county || null, state: fld?.state || null, acres: parseFloat(f.acres_to_treat) || 0 },
         };
       }), customerId, farmName);
-      const { named, refusal } = wpsNamedCopies(farms, isCrew);
+      const { named, refusal } = wpsNamedCopies(farms);
       if (refusal) {
         toast('error', refusal);
         return;
@@ -2335,12 +2380,14 @@ export default function JobDetail() {
     isEditable && jobStockPath.path === 'at_completion' && deletedAt === null && (jobCanStillChange || status === 'completed'),
     baselineSettleTick,
   );
+  // What is saved for a field whose payer could not be read, so Try again keeps that row as the first read would have.
+  const unreadSavedRowsRef = useRef<ShareRow[]>([]);
   const fieldPayerReads = useFieldPayerReads((fieldId: string, payers: FieldPayers) => {
     learnFieldSetup(fieldId, payers);
-    const filled = filledInShares(fieldId, payers, jobCanStillChange);
+    const filled = keepSavedRow(filledInShares(fieldId, payers, jobCanStillChange), unreadSavedRowsRef.current);
     baselineRef.current = baselineWithFilledIn(baselineRef.current, fieldId, filled);
     setShareRows((prev) => [...prev.filter((s) => s.field_id !== fieldId), ...filled]);
-  });
+  }, status === 'in_progress' && !deletedAt ? id : undefined);
   const { read: readPayers, forget: forgetPayerRead, restart: restartPayerReads, stop: stopPayerReads } = fieldPayerReads;
   // "Use the field's split" reads the field again and applies that answer, as an unsaved edit of this field only. A failed
   // read changes nothing and blocks nothing; Save, Start and Complete wait for a running one.
@@ -2366,12 +2413,15 @@ export default function JobDetail() {
   // Entries kept from an earlier Cancel or unanswered try, shown when the dialog reopens (#3439).
   const [completeDraftKept, setCompleteDraftKept] = useState(false);
   const [appliedInfo, setAppliedInfo] = useState(NO_APPLIED_INFO);
+  /** The completion form started the job, or may have, and the page has not read it again since. */
+  const startedInForm = useRef(false);
   // Another job on this page: the last one's form, entries and unanswered try are not this job's.
   useLayoutEffect(() => {
     setShowCompleteModal(false);
     setUnansweredCompletion(null);
     setCompleteDraftKept(false);
     setAppliedInfo(NO_APPLIED_INFO);
+    startedInForm.current = false;
   }, [id]);
   const completionField = completionAcres.review && (completionAcres.review.fields[0] ?? null);
   const completionFieldCentroid = useFieldCentroid(completionField?.fieldId ?? null);
@@ -3047,6 +3097,7 @@ export default function JobDetail() {
       shares: savedShares,
       defaultsError,
       unreadPayerFieldIds,
+      unreadSavedRows,
       sourceRead,
       sourceReadCoversRows,
       vendorDisplay,
@@ -3144,6 +3195,7 @@ export default function JobDetail() {
         }))
     );
     setShareRows(savedShares);
+    unreadSavedRowsRef.current = unreadSavedRows;
     restartPayerReads(unreadPayerFieldIds);
     restartSplitsToUse([]);
 
@@ -3161,7 +3213,10 @@ export default function JobDetail() {
 
     const aiData = Array.isArray(j.applied_info) ? j.applied_info[0] : j.applied_info;
     setSprayedDay(aiData?.actual_start_time ? todayInBusinessTz(new Date(aiData.actual_start_time)) : null);
-    if (aiData) {
+    // A start saves the hour it began and no details: what the Complete form holds then stays.
+    const onlyStarted = aiData && j.status === 'in_progress' && [aiData.wind_speed, aiData.wind_direction, aiData.temperature, aiData.humidity,
+      aiData.actual_gallons_applied, aiData.notes].every((value) => value === null || value === undefined || value === '');
+    if (aiData && !onlyStarted) {
       forgetFetchedWeather();
       setAppliedInfo({
         wind_speed: aiData.wind_speed?.toString() || '',
@@ -4301,15 +4356,20 @@ export default function JobDetail() {
   // Start's per-job key is kept after a lost reply, so a repeat Start replays its saved result instead of refusing (Sol r1).
   const startForCompletion = async () => {
     const stillOnThisJob = captureRouteEpoch();
+    const before = startedInForm.current;
+    startedInForm.current = true; // also when no answer comes; only a refusal takes it back
     const { data, error } = await supabase.rpc('start_job', {
       p_job_id: id!,
       p_performed_by: profile!.id,
       p_idempotency_key: startJobIdem.getKeyFor(id!),
     });
-    if (error) throw error;
+    if (error) {
+      if (stillOnThisJob() && isDefinitiveRpcRejection(error)) startedInForm.current = before;
+      throw error;
+    }
     const result = assertRpcResult<{ already_started?: boolean }>(data, 'start_job');
     startJobIdem.resetKeyFor(id!);
-    // The page must not go on saying Scheduled if the completion then stops. A full reload would drop the weather typed so far.
+    // The page must not go on saying Scheduled if the completion then stops. Leaving the form reads the job again.
     if (stillOnThisJob()) setStatus('in_progress');
     return { alreadyStarted: result.already_started === true };
   };
@@ -4344,6 +4404,15 @@ export default function JobDetail() {
     return undefined;
   };
 
+  // The start can have changed who pays, so the page reads the job again. What was typed in the form stays for the next try: a read
+  // replaces it only with saved details.
+  const leaveCompleteForm = () => {
+    closeCompleteForm();
+    if (!startedInForm.current) return;
+    startedInForm.current = false;
+    setLoading(true); // nothing can be typed that the answer would overwrite
+    void fetchJob();
+  };
   const closeCompleteForm = () => {
     completionAcres.close();
     completionWeather.stop();
@@ -4933,8 +5002,11 @@ export default function JobDetail() {
       { value: row.field_id, name: otherOwner ? `${name} (${otherOwner})` : name }, NO_FIELD_NAME);
   };
   const removeShareRow = (idx: number) => {
-    forgetSplitToUse(shareRows[idx].field_id);
-    setShareRows(shareRows.filter((_, i) => i !== idx));
+    const gone = shareRows[idx];
+    forgetSplitToUse(gone.field_id);
+    // What is left after a payer is taken off is the office's pick, like a payer picked from the list.
+    setShareRows(shareRows.filter((_, i) => i !== idx)
+      .map((share) => (gone.customer_id && share.field_id === gone.field_id ? { ...share, picked: true } : share)));
   };
   const updateShareRow = (idx: number, key: keyof ShareRow, value: string | boolean) => {
     // Picking the payer the row already has changes nothing.
@@ -4942,7 +5014,8 @@ export default function JobDetail() {
     forgetSplitToUse(shareRows[idx].field_id);
     const updated = [...shareRows];
     updated[idx] = { ...updated[idx], [key]: value } as ShareRow;
-    if (key === 'customer_id') updated[idx].payerLabel = customers.find((c) => c.id === value)?.farm_name;
+    if (key === 'customer_id') Object.assign(updated[idx], { payerLabel: customers.find((c) => c.id === value)?.farm_name, picked: true });
+    if (key === 'split_pct') updated[idx].picked = true;
     if (key === 'customer_id' || key === 'split_pct') delete updated[idx].owner_filled_in;
     setShareRows(updated);
   };
@@ -5208,6 +5281,7 @@ export default function JobDetail() {
   // neither shows, so no one fills the Complete form for a batch job only to have it refused. A scheduled batch job
   // shows where it starts instead.
   const billedFrom = isBatchJob ? 'spray day' : startsAtCompletion ? 'job' : null;
+  const jobIsPlanned = isNew || status === 'scheduled';
   const fieldActionAllowedHere = !isNew && !isDeleted && (isEditable || isAssignedApplicator || hasActiveDispatch);
   const canStart = fieldActionAllowedHere && status === 'scheduled' && startsAtCompletion;
   const batchStartHint = fieldActionAllowedHere && status === 'scheduled' && startStockPath.available && startStockPath.path === 'batch';
@@ -5283,7 +5357,7 @@ export default function JobDetail() {
               {fieldRows.some((f) => f.field_id) && chemRows.some((c) => c.product_id) && (
                 <>
                   <Button icon={<Truck className="w-4 h-4" />} variant="secondary" onClick={handleLoaderWorksheet} loading={printingLoader}>Loader</Button>
-                  <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps}>WPS Notice</Button>
+                  {isEditable && <Button icon={<Printer className="w-4 h-4" />} variant="secondary" onClick={handleWpsNotice} loading={printingWps} disabled={jobChangeUnderWay}>WPS Notice</Button>}
                 </>
               )}
             </>
@@ -5312,7 +5386,7 @@ export default function JobDetail() {
                 void handleStart();
               }}
               loading={starting}
-              disabled={starting || sendingPreNotice}
+              disabled={starting || sendingPreNotice || printingWps}
             >
               
               Start Job
@@ -5335,7 +5409,8 @@ export default function JobDetail() {
                 if (!unansweredCompletion) void completionAcres.load();
               }}
               // #3804: Start's reload would replace weather and notes typed into the Complete dialog meanwhile.
-              disabled={starting || sendingPreNotice}
+              // Completing starts a planned job, which can change who the WPS notice being made goes to.
+              disabled={starting || sendingPreNotice || printingWps}
             >
 
               Complete Job
@@ -5783,7 +5858,7 @@ export default function JobDetail() {
                       {f.field_id && (
                         <div className="bg-gray-50 rounded-lg p-2.5">
                           <FieldSharesHeader fieldName={namedFields(fieldRows, (fieldId) => fieldId === f.field_id)[0]} shares={fieldShares}
-                            read={payerRead} crew={isCrew} canChange={jobCanStillChange} completed={status === 'completed'}
+                            read={payerRead} crew={isCrew} canChange={jobCanStillChange} planned={jobIsPlanned} completed={status === 'completed'} endedUnsprayed={endedUnsprayed}
                             billedFrom={billedFrom} />
                           <FieldSetupDiffers setup={payerRead ? undefined : fieldSetupSplits.get(f.field_id)} shares={fieldShares}
                             completed={status === 'completed'} disabled={!canEdit || completing || cancelling}
@@ -6306,7 +6381,8 @@ export default function JobDetail() {
           {id && profile && !isNew && !isDeleted && status !== 'cancelled' && isEditable
             && hasPageAccess(role, profile.denied_pages ?? [], 'jobs')
             && hasPageAccess(role, profile.denied_pages ?? [], 'program-tracker') && (
-            <PayerProgramLinks jobId={id} actorId={profile.id} />
+            // The start may remove a link, so the panel is read again once the job is started.
+            <PayerProgramLinks key={jobIsPlanned ? 'planned' : 'started'} jobId={id} actorId={profile.id} />
           )}
           {/* As-applied entry records (#17): MANY per job — applicator, vehicle,
               date. This is the Phase-2 foundation that #18 (acres), #19
@@ -6427,7 +6503,7 @@ export default function JobDetail() {
                 <Button icon={<Bell className="w-4 h-4" />}
                   size="sm"
                   variant={preSendCopy.isResend ? 'secondary' : 'primary'}
-                  onClick={() => void openPreNotice()}
+                  onClick={() => otherRep.ask(() => void openPreNotice())}
                   loading={sendingPreNotice}
                   // #40 MED (Codex review): block until the log has SUCCESSFULLY loaded.
                   // A still-loading OR failed load would label a re-send as a first send.
@@ -6444,7 +6520,7 @@ export default function JobDetail() {
                 <Button icon={<Bell className="w-4 h-4" />}
                   size="sm"
                   variant={postSendCopy.isResend ? 'secondary' : 'primary'}
-                  onClick={() => void postNotice.press()}
+                  onClick={() => otherRep.ask(() => void postNotice.press())}
                   loading={postNotice.busy}
                   disabled={postNotice.busy || loadingNotifications || !notificationsLoaded}
                 >
@@ -6568,7 +6644,7 @@ export default function JobDetail() {
 
       {/* Complete Job Modal */}
       {/* #3439: while Complete is saving, the form is locked and cannot close, so nothing typed after submit is lost. */}
-      <Modal open={showCompleteModal} onClose={() => { if (!completing) closeCompleteForm(); }} closeDisabled={completing} title="Complete Job">
+      <Modal open={showCompleteModal} onClose={() => { if (!completing) leaveCompleteForm(); }} closeDisabled={completing} title="Complete Job">
         <form className="space-y-4" onSubmit={(event) => {
           event.preventDefault();
           if (!completing && !fetchingWeather && completionAcres.validate()) setShowCompleteConfirm(true);
@@ -6630,7 +6706,7 @@ export default function JobDetail() {
           </div>
           </fieldset>
           <div className="flex justify-end gap-2 pt-2">
-            <Button variant="secondary" onClick={closeCompleteForm}>Cancel</Button>
+            <Button variant="secondary" onClick={leaveCompleteForm}>Cancel</Button>
             <Button type="submit" icon={<Check className="w-4 h-4" />} loading={completing} disabled={completing || fetchingWeather || !completionAcres.ready}>
               Complete Job
             </Button>

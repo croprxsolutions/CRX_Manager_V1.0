@@ -76,7 +76,7 @@ const north = (billing_defaults: Split[] | null = []): Answer => ({
   data: [{ id: 'north', customer_id: 'jones', owner: { farm_name: 'Jones Farm' }, billing_defaults }], error: null,
 });
 const NOT_READ = "We couldn't load the billing split for North 40. Your changes are still here. Try again before saving.";
-const OWNER_NOTE = 'No billing split is set. Saving this job will bill Jones Farm 100% for North 40.';
+const OWNER_NOTE = 'No billing split is set. If nothing changes before the job starts, it bills Jones Farm 100% for North 40.';
 
 const jobField = (id: string, name: string, sort_order = 0) => (
   { id: `jf-${id}`, field_id: id, acres_to_treat: 40, sort_order, field: { field_name: name } });
@@ -175,6 +175,7 @@ beforeEach(() => {
   mockRpc.mockImplementation(async (name: string) => {
     if (name === 'job_edit_version') return { data: { core: 'c1', dispatches: [], rev: 'r1' }, error: null };
     if (name === 'save_job') return saveReply;
+    if (name === 'get_job_page_payers') return { data: { started: job.status !== 'scheduled', fields: [], sprayed: [] }, error: null };
     return { data: name === 'start_job' ? { success: true } : [], error: null };
   });
 });
@@ -218,6 +219,13 @@ function held() {
   const promise = new Promise<Answer>((resolve) => { reply = resolve; });
   return { promise, reply: async (a: Answer) => { await act(async () => { reply(a); await promise; }); await settled(); } };
 }
+
+/** Adds what the map picked. */
+const addNorth = async () => {
+  if (!screen.queryByText('Map adds North 40')) await press('Select locations on map');
+  await act(async () => { fireEvent.click(await screen.findByText('Map adds North 40')); });
+  await settled();
+};
 
 describe('a job field with no saved split', () => {
   it("is paid by the field's owner, says so, and a date-only save sends the owner", async () => {
@@ -289,10 +297,10 @@ describe('a job field with no saved split', () => {
 
   it('makes no payer read and is never blocked when every field has a saved split', async () => {
     answer = () => FAILED;
-    await openJob({ job_field_shares: [{ field_id: 'north', ...pays('smith', 100) }] });
+    await openJob({ job_field_shares: halfEach });
     expect(screen.queryByText(NOT_READ)).toBeNull();
     await save();
-    expect(saves()[0].field_shares).toEqual([{ field_id: 'north', ...pays('smith', 100) }]);
+    expect(saves()[0].field_shares).toEqual(halfEach);
     expect(payerReads).toEqual([]);
   });
 
@@ -301,6 +309,12 @@ describe('a job field with no saved split', () => {
     await openJob({ status });
     expect(screen.getByText(words)).toBeInTheDocument();
     expect(percents()).toEqual([]);
+  });
+
+  it('says what a completed batch job bills by, instead of sending the office to Field Setup', async () => {
+    stockPath.path = 'batch';
+    await openJob({ status: 'completed' });
+    expect(screen.getByText(/The bill goes by Field Setup's split on the day it was sprayed, or the farm that owned the field when the job started/)).toBeInTheDocument();
   });
 
   it('a closed tank job says where its weather is, an ordinary one shows its own', async () => {
@@ -342,35 +356,96 @@ describe('a job field with no saved split', () => {
     expect(wpsNotice).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['no split anywhere: the owner, not the job\'s customer the crew page shows', { data: [], error: null }, ['Jones Farm']],
-    ['Field Setup\'s payers', { data: [{ field_id: 'north', customer_id: 'smith', split_pct: 100, is_primary: true }], error: null }, ['Smith Farm', 'Jones Farm']],
-    ['a split that could not be read', { data: null, error: { message: 'connection lost' } }, null],
-  ])('the WPS notice a crew member prints, with %s', async (_name, reply, farms) => {
+  it('the crew has no WPS Notice button: only the office can print it', async () => {
     auth.role = 'applicator';
     auth.profile = { ...auth.profile, role: 'applicator' };
-    const serve = mockFrom.getMockImplementation()!;
-    mockFrom.mockImplementation((table: string) => (table === 'field_billing_defaults_crew' ? chain(() => reply) : table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
-    await openJob();
-    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
-    await settled();
-    if (farms) expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name)).toEqual(farms);
-    else {
-      expect(wpsNotice).not.toHaveBeenCalled();
-      expect(errors()).toContain('The billing split for North 40 is not loaded, so the WPS notice could miss a farm. Try again when it is.');
-    }
-  });
-
-  it('a WPS notice is never made out to a farm the page cannot name', async () => {
-    auth.role = 'applicator';
-    auth.profile = { ...auth.profile, role: 'applicator' };
-    listedCustomers = LISTED_CUSTOMERS.filter((customer) => customer.id !== 'jones');
     const serve = mockFrom.getMockImplementation()!;
     mockFrom.mockImplementation((table: string) => (table === 'job_chemicals_crew' ? rows([WEEDOUT_LINE]) : serve(table)));
     await openJob();
+    expect(screen.getByRole('button', { name: 'Loader' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'WPS Notice' })).toBeNull();
+  });
+
+  it('the office prints for the farm that owned the field at the start and pays, and for the farm that owns it now', async () => {
+    const other = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_job_page_payers'
+      ? { data: { started: true, fields: [{ field_id: 'north', customer_id: 'smith', customer: { farm_name: 'Smith Farm', is_active: true } }], sprayed: [] }, error: null } : other(name, args)));
+    await openJob({ status: 'in_progress', job_chemicals: [WEEDOUT_LINE] });
     fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
     await settled();
-    expect(errors()).toContain('The WPS notice was not printed: this page does not show which farm to make it out to for North 40. Ask the office to print it.');
+    expect(wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name).sort()).toEqual(['Jones Farm', 'Smith Farm']);
+  });
+
+  const pagePayers = (answerOf: () => unknown) => {
+    const other = mockRpc.getMockImplementation()!;
+    mockRpc.mockImplementation(async (name: string, args: unknown) => (name === 'get_job_page_payers' ? answerOf() : other(name, args)));
+  };
+  const printed = () => wpsNotice.mock.calls[0][0].farms.map((farm: { farm_name: string }) => farm.farm_name).sort();
+  const oak = { field_id: 'north', customer_id: 'oak', customer: { farm_name: 'Oak Farm', is_active: false } };
+  it.each([
+    ['a closed job with no split: the farm that pays for what was sprayed, though the field was sold', 'completed', { fields: [oak], sprayed: [oak] }, () => north(), ['Jones Farm', 'Oak Farm']],
+    ['the same with nothing on the spray record: the owner locked at the start', 'completed', { fields: [oak], sprayed: [] }, () => north(), ['Jones Farm', 'Oak Farm']],
+    ['an open job whose field got a split after the spraying: the farm that pays for what was sprayed too', 'in_progress', { fields: [oak], sprayed: [oak] }, () => north([pays('smith', 100)]), ['Jones Farm', 'Oak Farm', 'Smith Farm']],
+    ['an open job with a split and nothing sprayed: nobody more', 'in_progress', { fields: [oak], sprayed: [] }, () => north([pays('smith', 100)]), ['Jones Farm', 'Smith Farm']],
+  ])('the WPS notice the office prints, for %s', async (_name, status, said, setup, farms) => {
+    answer = setup;
+    pagePayers(() => ({ data: { started: true, ...said }, error: null }));
+    await openJob({ status, job_chemicals: [WEEDOUT_LINE] });
+    await press('WPS Notice');
+    expect(printed()).toEqual(farms);
+  });
+
+  it('the office prints no WPS notice when the server does not say who pays, or says the job has started meanwhile', async () => {
+    answer = () => north();
+    let said: unknown = { data: null, error: { message: 'connection lost' } };
+    pagePayers(() => said);
+    await openJob({ job_chemicals: [WEEDOUT_LINE] });
+    await press('WPS Notice');
+    expect(errors().at(-1)).toBe('The WPS notice was not printed: we could not check who pays for this job. Try again.');
+    said = { data: { started: true, fields: [], sprayed: [] }, error: null };
+    await press('WPS Notice');
+    expect(errors().at(-1)).toBe('The WPS notice was not printed: this job was started or cancelled since this page read it. Reload the page, then print it.');
+    expect(wpsNotice).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'WPS Notice' })).toBeEnabled();
+  });
+
+  it('a Field Setup split of three times 33.33% is shown and saved as a whole 100%, as the start writes it', async () => {
+    answer = () => north([pays('smith', 33.33, false), pays('jones', 33.33), pays('oak', 33.33, false)]);
+    await openJob({ job_field_shares: [{ field_id: 'north', ...pays('smith', 100), payer: { farm_name: 'Smith Farm' } }] });
+    expect([...percents()].sort()).toEqual(['33.33', '33.33', '33.34']);
+    expect(unsaved.dirty).toBe(false);
+    await save();
+    expect((saves()[0].field_shares as { customer_id: string; split_pct: number }[]).find((share) => share.customer_id === 'jones')?.split_pct).toBe(33.34);
+  });
+
+  it('a started job with that split does not say that Field Setup differs', async () => {
+    stockPath.path = 'at_completion';
+    answer = () => north([pays('smith', 33.33, false), pays('jones', 33.33), pays('oak', 33.33, false)]);
+    await openJob({ status: 'in_progress', job_field_shares: [pays('smith', 33.33, false), pays('jones', 33.34), pays('oak', 33.33, false)].map((share) => ({ field_id: 'north', ...share })) });
+    expect(screen.queryByText(/Field Setup now says/)).toBeNull();
+  });
+
+  it('while a WPS notice is being made, the job can be neither started nor completed', async () => {
+    answer = () => north();
+    let finish = () => {};
+    wpsNotice.mockImplementationOnce(() => new Promise<void>((resolve) => { finish = resolve; }));
+    await openJob({ job_chemicals: [WEEDOUT_LINE] });
+    fireEvent.click(screen.getByRole('button', { name: 'WPS Notice' }));
+    await settled();
+    const held = () => ['Start Job', 'Complete Job'].map((name) => (screen.getByRole('button', { name }) as HTMLButtonElement).disabled);
+    expect(held()).toEqual([true, true]);
+    finish();
+    await settled();
+    expect(held()).toEqual([false, false]);
+  });
+
+  it('a WPS notice is never made out to a farm the page cannot name', async () => {
+    answer = () => north();
+    listedCustomers = LISTED_CUSTOMERS.filter((customer) => customer.id !== 'jones');
+    pagePayers(() => ({ data: { started: true, fields: [], sprayed: [{ ...oak, customer: { farm_name: '', is_active: true } }] }, error: null }));
+    await openJob({ status: 'in_progress', job_chemicals: [WEEDOUT_LINE] });
+    await press('WPS Notice');
+    expect(errors()).toContain('The WPS notice was not printed: this page does not show which farm to make it out to for North 40.');
     expect(wpsNotice).not.toHaveBeenCalled();
     expect(screen.getByRole('button', { name: 'WPS Notice' })).toBeEnabled();
   });
@@ -390,6 +465,182 @@ describe('a job field with no saved split', () => {
     expect(percents()).toEqual([]);
     expect(payerReads).toEqual([]);
     expect(screen.getByPlaceholderText('Select field...')).toHaveValue('North 40');
+  });
+});
+
+/** Each reply to "whom does the job take for a field?", in order; the last one repeats. */
+const farm = (id: string, name: string, field_id = 'north') => ({ field_id, customer_id: id, customer: { farm_name: name, is_active: true } });
+const reply = (started: boolean, ...fields: ReturnType<typeof farm>[]) => ({ data: { started, fields, sprayed: [] }, error: null });
+const LOST = { data: null, error: { message: 'connection lost' } };
+let farmReads = 0;
+function farms(...replies: unknown[]) {
+  const other = mockRpc.getMockImplementation()!;
+  farmReads = 0;
+  mockRpc.mockImplementation(async (name: string, args: unknown) => {
+    if (name !== 'get_job_page_payers') return other(name, args);
+    if ((args as { p_job_id: string }).p_job_id !== 'job-a') return { data: null, error: { code: 'P0001', message: 'JOB_NOT_FOUND: another job' } };
+    farmReads += 1;
+    return replies[Math.min(farmReads, replies.length) - 1];
+  });
+}
+const JONES = farm('jones', 'Jones Farm');
+const smithPaysAll = { job_field_shares: [{ field_id: 'north', ...pays('smith', 100), payer: { farm_name: 'Smith Farm' } }] };
+
+const START_NOTE = /When the job starts, North 40 bills Field Setup's split, or its owner if there is none\. To have another farm pay for all of it, set that up in Field Setup\./;
+
+describe('a planned job saved under one farm', () => {
+  it('shows the owner of now with no unsaved change, says who a save will bill, and a save sends the owner', async () => {
+    await openJob(smithPaysAll);
+    expect(payerNames()).toEqual(['Jones Farm']);
+    expect(percents()).toEqual(['100']);
+    expect(screen.getByText(OWNER_NOTE)).toBeInTheDocument();
+    expect(unsaved.dirty).toBe(false);
+    await save();
+    expect(saves()[0].field_shares).toEqual(jonesPaysAll);
+  });
+
+  it('says nothing when that farm is the owner', async () => {
+    await openJob({ job_field_shares: [{ ...jonesPaysAll[0], payer: { farm_name: 'Jones Farm' } }] });
+    expect(payerNames()).toEqual(['Jones Farm']);
+    expect(screen.queryByText(/No billing split|When the job starts/)).toBeNull();
+    expect(unsaved.dirty).toBe(false);
+  });
+
+  it("shows Field Setup's split where there is one", async () => {
+    answer = () => north(HALF);
+    await openJob(smithPaysAll);
+    expect(percents()).toEqual(['50', '50']);
+    expect(unsaved.dirty).toBe(false);
+  });
+
+  it('keeps what is saved on a started, a completed or a deleted job, and a split between farms', async () => {
+    for (const overrides of [{ status: 'in_progress' }, { status: 'completed' }, { deleted_at: '2026-03-02T00:00:00Z' }]) {
+      await openJob({ ...smithPaysAll, ...overrides });
+      expect(payerNames()).toEqual(['Smith Farm']);
+      cleanup();
+    }
+    await openJob({ job_field_shares: halfEach });
+    expect(percents()).toEqual(['50', '50']);
+  });
+
+  it('blocks the save when it could not ask, and Try again puts the owner in with no unsaved change', async () => {
+    answer = (_ids, n) => (n === 1 ? FAILED : north());
+    await openJob(smithPaysAll);
+    expect(screen.getByText(NOT_READ)).toBeInTheDocument();
+    await save();
+    expect(saves()).toEqual([]);
+    await pressPayerRetry();
+    await settled();
+    expect(screen.queryByText(NOT_READ)).toBeNull();
+    expect(payerNames()).toEqual(['Jones Farm']);
+    expect(unsaved.dirty).toBe(false);
+  });
+
+  it('says that the start bills the owner when a farm is picked for the whole field, and blocks nothing', async () => {
+    await openJob();
+    await pickLastPayer('Smith Farm');
+    expect(screen.getByText(START_NOTE)).toBeInTheDocument();
+    // An empty row is not saved, so it is no second payer.
+    fireEvent.click(screen.getByRole('button', { name: /Add customer share/ }));
+    expect(screen.getByText(START_NOTE)).toBeInTheDocument();
+    await save();
+    expect(saves()[0].field_shares).toEqual([{ field_id: 'north', ...pays('smith', 100) }]);
+  });
+
+  it.each(['at_completion', 'batch'] as const)('says it too when a split is cut down to one farm by hand (%s)', async (path) => {
+    stockPath.path = path;
+    answer = () => north(HALF);
+    await openJob();
+    expect(screen.queryByText(START_NOTE)).toBeNull();
+    await act(async () => { fireEvent.click(screen.getAllByTitle('Remove share')[1]); });
+    fireEvent.change(screen.getByPlaceholderText('%'), { target: { value: '100' } });
+    expect(screen.getByText(START_NOTE)).toBeInTheDocument();
+  });
+
+  it('keeps the saved owner without a word when Try again reads what the page load could not', async () => {
+    answer = (_ids, n) => (n === 1 ? FAILED : north());
+    await openJob({ job_field_shares: [{ ...jonesPaysAll[0], payer: { farm_name: 'Jones Farm' } }],
+      job_chemicals: [{ id: 'chem-1', product_id: 'weed', product: { product_name: 'Weedout' }, rate_per_acre: 1, rate_unit: 'pt', quantity: 40, unit: 'pt', sort_order: 0 }] });
+    await press('WPS Notice');
+    expect(errors().at(-1)).toBe('The billing split for North 40 is not loaded, so the WPS notice could miss a farm. Try again when it is.');
+    expect(wpsNotice).not.toHaveBeenCalled();
+    await pressPayerRetry();
+    expect(payerNames()).toEqual(['Jones Farm']);
+    expect(screen.queryByText(/No billing split|When the job starts/)).toBeNull();
+    expect(unsaved.dirty).toBe(false);
+  });
+
+  it('does not say it when the field is split between farms, or once the job is started', async () => {
+    await openJob();
+    await pickLastPayer('Smith Farm');
+    fireEvent.change(screen.getByPlaceholderText('%'), { target: { value: '60' } });
+    expect(screen.queryByText(START_NOTE)).toBeNull();
+    cleanup();
+    farms(reply(true, JONES));
+    await openJob({ status: 'in_progress' });
+    await pickLastPayer('Smith Farm');
+    expect(screen.queryByText(START_NOTE)).toBeNull();
+  });
+});
+
+describe('a started job after the field is sold to Smith', () => {
+  // Field Setup has Smith as the owner now; the job was started while it was Jones's.
+  const sold = (billing_defaults: Split[] = []): Answer => ({ data: [{ id: 'north', customer_id: 'smith', owner: { farm_name: 'Smith Farm' }, billing_defaults }], error: null });
+
+  it('fills in the locked owner where nothing is saved, and saves them', async () => {
+    answer = () => sold();
+    farms(reply(true, JONES));
+    await openJob({ status: 'in_progress' });
+    expect(payerNames()).toEqual(['Jones Farm']);
+    expect(screen.getByText('No billing split is set. Saving this job will bill Jones Farm 100% for North 40.')).toBeInTheDocument();
+    await save();
+    expect(saves()[0].field_shares).toEqual(jonesPaysAll);
+  });
+
+  it('fills in the locked owner of a field that is put back, and the owner of now of one that is new to the job', async () => {
+    moreFields = [{ id: 'east', field_name: 'East 80', customer_id: 'smith', is_active: true }];
+    answer = (ids) => ({ data: ids.map((id) => ({ id, customer_id: 'smith', owner: { farm_name: 'Smith Farm' }, billing_defaults: [] })), error: null });
+    farms(reply(true, JONES));
+    await openJob({ status: 'in_progress', job_fields: [] });
+    await addNorth();
+    expect(payerNames()).toEqual(['Jones Farm']);
+    mapPick = { ...NORTH_PICK, field_id: 'east', field_name: 'East 80' };
+    await addNorth();
+    expect(payerNames()).toEqual(['Jones Farm', 'Smith Farm']);
+  });
+
+  it("still takes Field Setup's split first", async () => {
+    answer = () => sold(HALF);
+    farms(reply(true, JONES));
+    await openJob({ status: 'in_progress' });
+    expect(percents()).toEqual(['50', '50']);
+  });
+
+  it('blocks the save when the locked owner could not be read, never filling in the owner of now, and Try again reads it', async () => {
+    answer = () => sold();
+    farms(LOST, reply(true, JONES));
+    await openJob({ status: 'in_progress' });
+    expect(screen.getByText(NOT_READ)).toBeInTheDocument();
+    expect(payerNames()).toEqual([]);
+    await pressPayerRetry();
+    await settled();
+    expect(payerNames()).toEqual(['Jones Farm']);
+    expect(unsaved.dirty).toBe(false);
+  });
+
+  it('asks for no locked owner on a deleted job, and says nothing is unread', async () => {
+    answer = () => sold();
+    farms({ data: null, error: null });
+    await openJob({ status: 'in_progress', deleted_at: '2026-03-02T00:00:00Z' });
+    expect(farmReads).toBe(0);
+    expect(screen.queryByText(/couldn't load the billing split/)).toBeNull();
+  });
+
+  it('does not take the answer of a job in another state than the page has', async () => {
+    answer = () => sold();
+    farms(reply(false, JONES));
+    await openJob({ status: 'in_progress' });
+    expect(screen.getByText(NOT_READ)).toBeInTheDocument();
   });
 });
 
@@ -437,11 +688,6 @@ describe('what counts as changed after Try again', () => {
 });
 
 describe('adding, removing and replacing a field', () => {
-  const addNorth = async () => {
-    if (!screen.queryByText('Map adds North 40')) await press('Select locations on map');
-    await act(async () => { fireEvent.click(await screen.findByText('Map adds North 40')); });
-    await settled();
-  };
   const EMPTY = { job_fields: [] };
 
   it('refuses the save when the added field could not be read, then Try again works', async () => {
@@ -560,7 +806,8 @@ describe('adding, removing and replacing a field', () => {
 describe('the rows a save really sends', () => {
   const noPercent = 'North 40 has a customer with no percent. Enter a percent above 0, or remove that share.';
   const noCustomer = 'North 40 has a percent with no customer. Pick the customer, or remove that share.';
-  const smithPaysAll = { job_field_shares: [{ field_id: 'north', ...pays('smith', 100) }] };
+  /** Started: one farm saved for a whole field stands then. */
+  const smithPaysAll = { status: 'in_progress', job_field_shares: [{ field_id: 'north', ...pays('smith', 100) }] };
 
   it('refuses a percentage with no customer, and says a customer is needed', async () => {
     await openJob(smithPaysAll);
@@ -627,7 +874,7 @@ describe('the rows a save really sends', () => {
 
   it('saves with no split when every payer was removed, and the page then fills it in from Field Setup', async () => {
     answer = () => north(HALF);
-    await openJob({ job_field_shares: [{ field_id: 'north', ...pays('smith', 100) }] });
+    await openJob(smithPaysAll);
     await press('Remove share');
     job = { ...job, job_field_shares: [] };
     await save();
@@ -703,7 +950,7 @@ describe("Field Setup's split is no longer the one on the job", () => {
   it('says so, and the button is an unsaved edit of that field only', async () => {
     const home = [{ field_id: 'home', ...pays('smith', 100) }];
     answer = () => ({ data: [...north(now()).data!, { id: 'home', customer_id: 'smith', owner: { farm_name: 'Smith Farm' }, billing_defaults: [pays('jones', 100)] }], error: null });
-    await openJob({ job_fields: [jobField('home', 'Home Place'), jobField('north', 'North 40', 1)], job_field_shares: [...home, ...saved] });
+    await openJob({ status: 'in_progress', job_fields: [jobField('home', 'Home Place'), jobField('north', 'North 40', 1)], job_field_shares: [...home, ...saved] });
     expect(screen.getByText(LINE)).toBeInTheDocument();
     expect(unsaved.dirty).toBe(false);
     setDate('2026-03-09');
@@ -918,7 +1165,7 @@ describe("Field Setup's split is no longer the one on the job", () => {
     it('keeps the failure words and the button when removing another field clears the comparison', async () => {
       const home = { field_id: 'home', ...pays('smith', 100) };
       answer = (_ids, n) => (n === 1 ? north(now()) : FAILED);
-      await openJob({ job_fields: [jobField('north', 'North 40'), jobField('home', 'Home Place', 1)], job_field_shares: [...saved, home] });
+      await openJob({ status: 'in_progress', job_fields: [jobField('north', 'North 40'), jobField('home', 'Home Place', 1)], job_field_shares: [...saved, home] });
       await press("Use the field's split");
       expect(screen.getByText(FAILED_WORDS)).toBeInTheDocument();
       await act(async () => { fireEvent.click(screen.getAllByTitle('Remove field')[1]); });
@@ -937,7 +1184,7 @@ describe("Field Setup's split is no longer the one on the job", () => {
       const home = { field_id: 'home', ...pays('smith', 100) };
       const pressed = held();
       answer = (_ids, n) => (n === 1 ? north(now()) : n === 2 ? pressed.promise : north(split));
-      await openJob({ job_fields: [jobField('north', 'North 40'), jobField('home', 'Home Place', 1)], job_field_shares: [...saved, home] });
+      await openJob({ status: 'in_progress', job_fields: [jobField('north', 'North 40'), jobField('home', 'Home Place', 1)], job_field_shares: [...saved, home] });
       await press("Use the field's split");
       await act(async () => { fireEvent.click(screen.getAllByTitle('Remove field')[1]); });
       await settled();
@@ -1037,7 +1284,7 @@ describe("Field Setup's split is no longer the one on the job", () => {
     it("keeps the field's place and payer order, so the old split typed back leaves the job unchanged", async () => {
       const home = { field_id: 'home', ...pays('smith', 100) };
       answer = () => ({ data: [...north([...now()].reverse()).data!, { id: 'home', customer_id: 'smith', owner: { farm_name: 'Smith Farm' }, billing_defaults: [] }], error: null });
-      await openJob({ job_fields: [jobField('north', 'North 40'), jobField('home', 'Home Place', 1)], job_field_shares: [...saved, home] });
+      await openJob({ status: 'in_progress', job_fields: [jobField('north', 'North 40'), jobField('home', 'Home Place', 1)], job_field_shares: [...saved, home] });
       await press("Use the field's split");
       expect(percents()).toEqual(['25', '75', '100']);
       expect(unsaved.dirty).toBe(true);
@@ -1147,7 +1394,7 @@ describe('the Field box and the payer box keep their value', () => {
   describe.each(CASES)('$what', ({ setUp, job: saved, fields, payers }) => {
     it.each(GESTURES)('%s', async (_how, gesture) => {
       setUp?.();
-      await openJob(saved);
+      await openJob({ status: 'in_progress', ...saved });
       const before = percents();
       const names = [shown(fieldBoxes()), shown(payerBoxes())];
       await goThrough(gesture);
@@ -1163,7 +1410,7 @@ describe('the Field box and the payer box keep their value', () => {
     const chemical = { id: 'chem-1', product_id: 'weed', product: { product_name: 'Weedout' }, quantity: 80, unit: 'Gal', rate_per_acre: 1, rate_unit: 'Gal',
       price_per_unit_cents: 1500, cost_per_unit_cents: 500, customer_supplied: false, sort_order: 0 };
     await openJob({
-      job_fields: [{ ...jobField('north', 'North 40'), crop: 'Corn', planted_acres: 38 }, jobField('home', 'Home Place', 1)], job_chemicals: [chemical],
+      status: 'in_progress', job_fields: [{ ...jobField('north', 'North 40'), crop: 'Corn', planted_acres: 38 }, jobField('home', 'Home Place', 1)], job_chemicals: [chemical],
       job_field_shares: [old, northShare('smith', 30, false), { field_id: 'home', ...pays('smith', 100) }],
     });
     for (const [, gesture] of GESTURES) await goThrough(gesture);
@@ -1196,7 +1443,7 @@ describe('the Field box and the payer box keep their value', () => {
     mapPick = { field_id: 'new', field_name: 'Home Place', customer_id: 'jones', customer_name: 'Jones Farm', crop: null, billable_acres: 40 };
     listedCustomers = LISTED_CUSTOMERS.filter((c) => c.id !== 'jones'); // only the map knows the name
     answer = () => ({ data: [{ id: 'new', customer_id: 'jones', owner: { farm_name: 'Jones Farm' }, billing_defaults: [] }], error: null });
-    await openJob({ job_fields: [jobField('home', 'Home Place')], job_field_shares: [{ field_id: 'home', ...pays('smith', 100) }] });
+    await openJob({ status: 'in_progress', job_fields: [jobField('home', 'Home Place')], job_field_shares: [{ field_id: 'home', ...pays('smith', 100) }] });
     await press('Select locations on map');
     await act(async () => { fireEvent.click(await screen.findByText('Map adds North 40')); });
     await settled();

@@ -8,6 +8,8 @@ import { localSql } from './local-db';
 // tier 2, $12.34, and pays $6.13. Invented data, local database only.
 const FLAG = 'per_line_split_billing_enabled';
 const ACTOR = `(SELECT id FROM auth.users WHERE email = '${process.env.LOCAL_TEST_EMAIL!.replaceAll("'", "''")}')`;
+/** Today in Iowa, as the app counts days: the database's own current_date is tomorrow there from 6 pm on. */
+const TODAY = `(now() AT TIME ZONE 'America/Chicago')::date`;
 test.describe.configure({ timeout: 180_000 });
 
 const asUser = (sql: string) => localSql(`BEGIN;
@@ -49,9 +51,9 @@ function seedJob(split: 'none' | 'half') {
     INSERT INTO public.application_services (id, name, default_rate_per_acre_cents, cost_per_acre_cents, is_active) VALUES ('${id.service}', 'Payer spray ${tag}', 500, 200, true);
     -- Jones's rate in every season these tests touch: sprayed yesterday, scheduled today, moved three days on (October 1 starts a season).
     INSERT INTO public.customer_application_rates (customer_id, application_service_id, season, rate_per_acre_cents)
-      SELECT DISTINCT '${id.jones}'::uuid, '${id.service}'::uuid, public.compute_season(current_date + d), 613 FROM unnest(ARRAY[-1, 0, 3]) d;
+      SELECT DISTINCT '${id.jones}'::uuid, '${id.service}'::uuid, public.compute_season(${TODAY} + d), 613 FROM unnest(ARRAY[-1, 0, 3]) d;
     INSERT INTO public.jobs (id, job_number, customer_id, job_date, status, total_acres, stock_path, application_service_id, season, created_by)
-      VALUES ('${id.job}', 'PAY-${tag}', '${id.smith}', current_date, 'scheduled', 40, 'at_completion', '${id.service}', public.compute_season(current_date), ${ACTOR});
+      VALUES ('${id.job}', 'PAY-${tag}', '${id.smith}', ${TODAY}, 'scheduled', 40, 'at_completion', '${id.service}', public.compute_season(${TODAY}), ${ACTOR});
     INSERT INTO public.job_fields (job_id, field_id, acres_to_treat, sort_order) VALUES ('${id.job}', '${id.field}', 40, 0);
     INSERT INTO public.job_chemicals (job_id, product_id, quantity, unit, rate_per_acre, rate_unit, price_per_unit_cents, cost_per_unit_cents, sort_order, customer_supplied)
       VALUES ('${id.job}', '${id.product}', 40, 'Gal', 1, 'Gal', 1500, 500, 0, false);`);
@@ -71,11 +73,11 @@ async function openJob(page: Page, job: string) {
   await expect(page.getByText('Customer Shares')).toBeVisible({ timeout: 30_000 });
 }
 const saveButton = (page: Page) => page.getByRole('button', { name: 'Save Changes' });
-const ownerNote = (j: Job) => `No billing split is set. Saving this job will bill Jones ${j.tag} (invented) 100% for ${j.field}.`;
+const ownerNote = (j: Job) => `No billing split is set. If nothing changes before the job starts, it bills Jones ${j.tag} (invented) 100% for ${j.field}.`;
 const notRead = (j: Job) => `We couldn't load the billing split for ${j.field}. Your changes are still here. Try again before saving.`;
 /** Changes only the job's date, as the office does. */
 async function moveDate(page: Page, days: number) {
-  const date = localSql(`SELECT (current_date + ${days})::text;`);
+  const date = localSql(`SELECT (${TODAY} + ${days})::text;`);
   await page.getByLabel('Job Date').fill(date);
   return date;
 }
@@ -90,7 +92,7 @@ const stored = (j: Job) => localSql(`SELECT coalesce(string_agg(split_part(c.far
 function complete(j: Job) {
   asUser(`UPDATE public.jobs SET status = 'in_progress' WHERE id = '${j.job}';
     SELECT public.complete_job('${j.job}', jsonb_build_object('acres_confirmed', true, 'expected_job_updated_at', (SELECT updated_at FROM public.jobs WHERE id = '${j.job}'),
-      'sprayed_on', (now() AT TIME ZONE 'America/Chicago')::date, 'field_acres', '[{"field_id":"${j.field_id}","acres_applied":"40"}]'::jsonb), ${ACTOR}, 'done-${j.job}') \\g /dev/null`);
+      'sprayed_on', ${TODAY}, 'field_acres', '[{"field_id":"${j.field_id}","acres_applied":"40"}]'::jsonb), ${ACTOR}, 'done-${j.job}') \\g /dev/null`);
 }
 /** payer | gallons | cents per gallon | chemical cents | fee cents | total cents, for every live invoice of the two farms */
 const bills = (j: Job) => localSql(`SELECT coalesce(string_agg(concat_ws('|', split_part(c.farm_name, ' ', 1),
@@ -113,7 +115,7 @@ function splitBilling(j: Job) {
   complete(j);
   const lines = [{ line_kind: 'service', application_service_id: j.service, description: 'Spraying', source_acres: 40 },
     { line_kind: 'chemical', product_id: j.product, description: 'Chemical', source_quantity: 40, rate_unit: 'Gal' }];
-  asUser(`SELECT public.save_field_app_split_invoice(NULL, '${j.job}', jsonb_build_object('invoice_date', current_date),
+  asUser(`SELECT public.save_field_app_split_invoice(NULL, '${j.job}', jsonb_build_object('invoice_date', ${TODAY}),
     '[{"field_id":"${j.field_id}","applied_acres":40}]'::jsonb, '${JSON.stringify(lines)}'::jsonb, ${ACTOR}, NULL, 'split-${j.job}') \\g /dev/null`);
   return bills(j);
 }
@@ -286,7 +288,7 @@ test('a tank job bills the split of the day it was sprayed; the saved copy is on
     setSetting('field_batch_stock_enabled', `'true'`);
     // Jones alone paid until yesterday, the spray day. Field Setup says 50/50 from today.
     asOwner(`INSERT INTO public.field_billing_split_versions (id, field_id, version_number, effective_from) VALUES
-        ('${id.before}', '${j.field_id}', 1, current_date - 90), ('${id.now}', '${j.field_id}', 2, current_date);
+        ('${id.before}', '${j.field_id}', 1, ${TODAY} - 90), ('${id.now}', '${j.field_id}', 2, ${TODAY});
       INSERT INTO public.field_billing_split_payers (version_id, customer_id, product_share_micro_pct, application_share_micro_pct) VALUES
         ('${id.before}', '${j.jones}', 100000000, 100000000), ('${id.now}', '${j.smith}', 50000000, 50000000), ('${id.now}', '${j.jones}', 50000000, 50000000);
       INSERT INTO public.vehicles (id, vehicle_name, vehicle_type, status) VALUES ('${id.rig}', 'Payer Rig ${j.tag}', 'ground', 'active');
@@ -304,7 +306,7 @@ test('a tank job bills the split of the day it was sprayed; the saved copy is on
     asUser(`SELECT public.confirm_field_load('${id.load}'::uuid, '${id.rig}'::uuid, 'Payer Mixer ${j.tag}', 200, 160, NULL, NULL,
       ARRAY['${j.job}'::uuid], '${inputs}'::jsonb, 'load-${id.load}') \\g /dev/null`);
     const rev = localSql(`SELECT current_revision_id FROM public.field_loads WHERE id = '${id.load}';`);
-    const day = localSql(`SELECT (current_date - 1)::text;`);
+    const day = localSql(`SELECT (${TODAY} - 1)::text;`);
     const pass = JSON.stringify({ field_id: j.field_id, applicator_id: actor, vehicle_id: id.rig, carrier_rate_gpa: 5, start_at: `${day}T15:00:00Z`, end_at: `${day}T16:00:00Z`,
       segments: [{ load_id: id.load, sprayed_revision_id: rev, observed_revision_id: rev, applied_acres: 40 }] });
     const gauge = JSON.stringify({ load_id: id.load, observed_revision_id: rev, leftover_gallons: 0, disposition: 'ran_dry' });

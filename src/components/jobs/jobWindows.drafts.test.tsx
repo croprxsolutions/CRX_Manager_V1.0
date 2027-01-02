@@ -6,7 +6,7 @@ import JobTagsManager from './JobTagsManager';
 import JobBatchesManager from './JobBatchesManager';
 
 type Reply = { data: unknown[] | null; error: { code?: string; message: string } | null };
-const h = vi.hoisted(() => ({ write: vi.fn() }));
+const h = vi.hoisted(() => ({ write: vi.fn(), reload: vi.fn() }));
 
 vi.mock('../../contexts/AuthContext', () => ({ useAuth: () => ({ profile: { id: 'staff-1' } }) }));
 vi.mock('../ui/Toast', () => ({ useToast: () => ({ toast: vi.fn() }) }));
@@ -30,6 +30,7 @@ const press = (name: string) => act(async () => { fireEvent.click(screen.getByRo
 
 beforeEach(() => {
   release = [];
+  h.reload.mockReset().mockResolvedValue(undefined);
   h.write.mockReset().mockImplementation(() => new Promise<Reply>((resolve) => {
     release.push((reply) => act(async () => resolve(reply)));
   }));
@@ -37,9 +38,9 @@ beforeEach(() => {
 
 describe.each([
   { kind: 'tag', add: 'Add Tag', newBox: 'New tag name', rowBox: 'Tag name for Fungicide', saved: 'Fungicide',
-    show: () => render(<JobTagsManager open onClose={vi.fn()} tags={[tag]} onChanged={vi.fn()} />) },
+    show: () => render(<JobTagsManager open onClose={vi.fn()} tags={[tag]} onChanged={h.reload} />) },
   { kind: 'batch', add: 'Add Batch', newBox: 'New batch name', rowBox: 'Batch name for Monday', saved: 'Monday',
-    show: () => render(<JobBatchesManager open onClose={vi.fn()} batches={[batch]} memberCounts={{}} onChanged={vi.fn()} />) },
+    show: () => render(<JobBatchesManager open onClose={vi.fn()} batches={[batch]} memberCounts={{}} onChanged={h.reload} />) },
 ])('$kind window', ({ add, newBox, rowBox, saved, show }) => {
   it('keeps the next name typed while the first saves', async () => {
     show();
@@ -70,10 +71,22 @@ describe.each([
     // The draft is gone, so the box shows the list's own value again.
     expect(screen.getByLabelText(rowBox)).toHaveValue(saved);
   });
+
+  it('shows the saved name until the list is loaded again, so a later change never brings the old one back', async () => {
+    let listIsBack: () => void = () => {};
+    h.reload.mockImplementation(() => new Promise<void>((resolve) => { listIsBack = resolve; }));
+    show();
+    type(rowBox, 'Renamed');
+    await press('Save');
+    await release[0](SAVED);
+    expect(screen.getByLabelText(rowBox)).toHaveValue('Renamed');
+    await act(async () => listIsBack());
+    expect(screen.getByLabelText(rowBox)).toHaveValue(saved);
+  });
 });
 
 it('keeps a batch description typed while the batch saves', async () => {
-  render(<JobBatchesManager open onClose={vi.fn()} batches={[batch]} memberCounts={{}} onChanged={vi.fn()} />);
+  render(<JobBatchesManager open onClose={vi.fn()} batches={[batch]} memberCounts={{}} onChanged={h.reload} />);
   type('New batch name', 'First');
   await press('Add Batch');
   type('New batch description', 'For Tuesday');

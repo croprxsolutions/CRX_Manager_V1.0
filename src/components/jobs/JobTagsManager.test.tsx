@@ -20,7 +20,7 @@ const fungicide: JobTag = {
 const herbicide: JobTag = { ...fungicide, id: 'herbicide', name: 'Herbicide' };
 
 function renderManager() {
-  const onChanged = vi.fn();
+  const onChanged = vi.fn().mockResolvedValue(undefined);
   render(<JobTagsManager open onClose={vi.fn()} tags={[fungicide, herbicide]} onChanged={onChanged} />);
   return onChanged;
 }

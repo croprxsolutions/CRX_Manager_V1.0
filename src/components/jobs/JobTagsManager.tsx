@@ -19,7 +19,8 @@ interface JobTagsManagerProps {
   onClose: () => void;
   tags: JobTag[];
   /** Called after any create / edit / delete so the parent can refetch. */
-  onChanged: () => void;
+  /** Loads the list again; a saved draft stays until it is back, so the boxes never show the old values. */
+  onChanged: () => Promise<void>;
 }
 
 /** Inline swatch picker shared by the add-row and each edit-row. */
@@ -120,8 +121,8 @@ export default function JobTagsManager({ open, onClose, tags, onChanged }: JobTa
         .select();
       checkMutationResult(result, 'Update job tag');
       toast('success', 'Tag updated');
+      await onChanged();
       setEdits((prev) => withoutSavedDraft(prev, tag.id, draft));
-      onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === '23505') {

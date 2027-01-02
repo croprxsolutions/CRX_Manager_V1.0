@@ -20,7 +20,8 @@ interface JobBatchesManagerProps {
   /** jobId count per batch (for the "N job(s)" hint). */
   memberCounts: Record<string, number>;
   /** Called after any create / rename / delete so the parent can refetch. */
-  onChanged: () => void;
+  /** Loads the list again; a saved draft stays until it is back, so the boxes never show the old values. */
+  onChanged: () => Promise<void>;
 }
 
 /**
@@ -101,8 +102,8 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
         .select();
       checkMutationResult(result, 'Update job batch');
       toast('success', 'Batch updated');
+      await onChanged();
       setEdits((prev) => withoutSavedDraft(prev, b.id, draft));
-      onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
       if (code === '23505') {

@@ -242,6 +242,33 @@ function OverflowChips({ items, expanded, onToggle, jobId, field }: {
   );
 }
 
+/**
+ * Loads of the filter choices can overlap. `settle` takes each answer and returns whether to show its list: never one
+ * older than the list shown. Whether a choice failed always follows its newest answered load (#4789).
+ */
+function useChoiceLoads() {
+  const [failedChoices, setFailedChoices] = useState<ReadonlySet<FilterChoices>>(() => new Set());
+  const loads = useRef(0);
+  const answered = useRef(new Map<FilterChoices, number>());
+  const shown = useRef(new Map<FilterChoices, number>());
+  const startLoad = useCallback(() => ++loads.current, []);
+  const settle = useCallback((choices: FilterChoices, load: number, failed: boolean) => {
+    if (load > (answered.current.get(choices) ?? 0)) {
+      answered.current.set(choices, load);
+      setFailedChoices((prev) => {
+        if (prev.has(choices) === failed) return prev;
+        const next = new Set(prev);
+        if (failed) next.add(choices); else next.delete(choices);
+        return next;
+      });
+    }
+    if (failed || load < (shown.current.get(choices) ?? 0)) return false;
+    shown.current.set(choices, load);
+    return true;
+  }, []);
+  return { failedChoices, startLoad, settle };
+}
+
 export default function Jobs() {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -265,13 +292,7 @@ export default function Jobs() {
   // Reference lists for the multi-select pickers.
   const [customers, setCustomers] = useState<{ id: string; farm_name: string }[]>([]);
   // Filter choices whose last load failed (#4789): the filter says so instead of looking empty.
-  const [failedChoices, setFailedChoices] = useState<ReadonlySet<FilterChoices>>(() => new Set());
-  const noteChoices = useCallback((choices: FilterChoices, failed: boolean) => setFailedChoices((prev) => {
-    if (prev.has(choices) === failed) return prev;
-    const next = new Set(prev);
-    if (failed) next.add(choices); else next.delete(choices);
-    return next;
-  }), []);
+  const { failedChoices, startLoad, settle } = useChoiceLoads();
   const emptyChoices = (choices: FilterChoices, none: string) =>
     (failedChoices.has(choices) ? `${choices} could not be loaded. Reload to try again.` : none);
   const [applicators, setApplicators] = useState<{ id: string; full_name: string }[]>([]);
@@ -343,6 +364,7 @@ export default function Jobs() {
   // Field-app parity #6: load every reference list the filter pickers need in
   // one shot (customers, applicators, vehicles, application-service "types").
   const fetchReferenceLists = useCallback(async () => {
+    const load = startLoad();
     const [custRes, applRes, vehRes, svcRes] = await Promise.all([
       // Every active customer, page by page: the Customers filter is a multi-select
       // over this list, and one read stops silently at the server's 1,000-row cap.
@@ -357,74 +379,71 @@ export default function Jobs() {
       supabase.from('vehicles').select('id, vehicle_name').eq('status', 'active').order('vehicle_name'),
       supabase.from('application_services_crew').select('id, name').eq('is_active', true).order('sort_order'),
     ]);
+    const showCustomers = settle('Customers', load, !!custRes.error);
     if (custRes.error) {
       // No list rather than a short one: the filter then offers no customers and says why.
       Sentry.captureException(custRes.error, { tags: { source: 'fetch', action: 'load_jobs_customer_filter_list' } });
       toast('error', 'Failed to load customers for the filter');
       setCustomers([]);
-    } else {
+    } else if (showCustomers) {
       setCustomers(custRes.data ?? []);
     }
-    noteChoices('Customers', !!custRes.error);
     for (const [choices, error] of [['Applicators', applRes.error], ['Vehicles', vehRes.error], ['Types', svcRes.error]] as const) {
       if (error) Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_jobs_filter_choices' }, extra: { choices } });
-      noteChoices(choices, !!error);
     }
-    if (!applRes.error) {
+    if (settle('Applicators', load, !!applRes.error)) {
       setApplicators(((applRes.data || []) as { id: string | null; full_name: string | null }[])
         .filter((a) => a.id).map((a) => ({ id: a.id as string, full_name: a.full_name ?? '—' })));
     }
-    if (!vehRes.error) setVehicles((vehRes.data || []) as { id: string; vehicle_name: string }[]);
-    if (!svcRes.error) setAppServices((svcRes.data || []) as { id: string; name: string }[]);
-  }, [toast, office, noteChoices]);
+    if (settle('Vehicles', load, !!vehRes.error)) setVehicles((vehRes.data || []) as { id: string; vehicle_name: string }[]);
+    if (settle('Types', load, !!svcRes.error)) setAppServices((svcRes.data || []) as { id: string; name: string }[]);
+  }, [toast, office, startLoad, settle]);
 
   // Field-app parity #6: ground crews drive the Ground Crew filter + manager.
-  const crewsLoadRef = useRef(0);
-  const crewsShownRef = useRef(0);
   const fetchCrews = useCallback(async () => {
-    const loadId = ++crewsLoadRef.current;
+    const load = startLoad();
     const { data, error } = await supabase
       .from('ground_crews')
       .select('*')
       .eq('is_active', true)
       .order('name');
-    if (loadId < crewsShownRef.current) return; // a newer load already filled the list
-    noteChoices('Ground crews', !!error);
+    const show = settle('Ground crews', load, !!error);
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_ground_crews' } });
       return;
     }
-    crewsShownRef.current = loadId;
-    setCrews((data || []) as GroundCrew[]);
-  }, [noteChoices]);
+    if (show) setCrews((data || []) as GroundCrew[]);
+  }, [startLoad, settle]);
 
   // Field-app parity #3: load the full batch catalog for the filter + managers.
   const fetchBatches = useCallback(async () => {
+    const load = startLoad();
     const { data, error } = await supabase
       .from('job_batches')
       .select('*')
       .order('name');
-    noteChoices('Batches', !!error);
+    const show = settle('Batches', load, !!error);
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_job_batches' } });
       return;
     }
-    setAllBatches((data || []) as JobBatch[]);
-  }, [noteChoices]);
+    if (show) setAllBatches((data || []) as JobBatch[]);
+  }, [startLoad, settle]);
 
   // Field-app parity #4: load the full tag catalog for the filter + managers.
   const fetchTags = useCallback(async () => {
+    const load = startLoad();
     const { data, error } = await supabase
       .from('job_tags')
       .select('*')
       .order('name');
-    noteChoices('Job tags', !!error);
+    const show = settle('Job tags', load, !!error);
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_job_tags' } });
       return;
     }
-    setAllTags((data || []) as JobTag[]);
-  }, [noteChoices]);
+    if (show) setAllTags((data || []) as JobTag[]);
+  }, [startLoad, settle]);
 
   // Field-app parity #8: load THIS user's saved job-list layout. RLS guarantees
   // the row (if any) belongs to the signed-in user, so a different user gets
@@ -1396,7 +1415,7 @@ export default function Jobs() {
         toast('error', `Summary generated for ${fetched.length} job(s)${csvNote}; ${excluded.length} excluded (see the report's Jobs Excluded list).`);
       } else if (!hasRows) {
         toast('info', `Summary generated for ${fetched.length} job(s) but no chemical lines were found — PDF only, no CSV written.`);
-      } else {
+      } else if (missedMarks.length === 0) {
         toast('success', `Chemical summary generated across ${fetched.length} job(s) (PDF + CSV)`);
       }
     } catch (err) {
@@ -2309,7 +2328,7 @@ export default function Jobs() {
         open={manageTagsOpen}
         onClose={() => setManageTagsOpen(false)}
         tags={allTags}
-        onChanged={() => { fetchTags(); refreshQuietly(); }}
+        onChanged={() => { refreshQuietly(); return fetchTags(); }}
       />
       <JobTagsBulkModal
         open={bulkTagsOpen}
@@ -2336,7 +2355,7 @@ export default function Jobs() {
         onClose={() => setManageBatchesOpen(false)}
         batches={allBatches}
         memberCounts={batchMemberCounts}
-        onChanged={() => { fetchBatches(); refreshQuietly(); }}
+        onChanged={() => { refreshQuietly(); return fetchBatches(); }}
       />
       <JobBatchAssignModal
         open={assignBatchOpen}

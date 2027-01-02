@@ -436,18 +436,24 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
     setProducts(products.filter(p => p.tempId !== tempId));
   }
 
+  // The message box is at the top of a long form; the pop-up is seen from the Create Ticket button.
+  function showSaveError(message: string) {
+    setError(message);
+    toast('error', message);
+  }
+
   async function handleSave() {
     if (!profile) return;
     setError(null);
 
     if (!formData.customer_id) {
-      setError('Please select a customer before saving.');
+      showSaveError('Please select a customer before saving.');
       return;
     }
 
     // A recovered uncertain attempt re-sends its frozen payload and does not read the catalog.
     if (catalogLoadFailed && !attemptUncertain) {
-      setError('Failed to load Products. Close this window and open it again to retry.');
+      showSaveError('Failed to load Products. Close this window and open it again to retry.');
       return;
     }
 
@@ -459,7 +465,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
       products.some((p) => !p.unit || rateNeedsUnit(p)),
     );
     if (unitBlock) {
-      setError(unitBlock);
+      showSaveError(unitBlock);
       return;
     }
 
@@ -467,7 +473,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
     const missingRateUnit = attemptUncertain ? [] : products.filter(rateNeedsUnit);
     if (missingRateUnit.length > 0) {
       const names = missingRateUnit.map((p) => p.product_name || 'unnamed product').join(', ');
-      setError(`Pick the rate unit (per acre) for: ${names}. The invoice is worked out from the rate and its unit.`);
+      showSaveError(`Pick the rate unit (per acre) for: ${names}. The invoice is worked out from the rate and its unit.`);
       return;
     }
 
@@ -574,11 +580,11 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
       const message = err instanceof Error ? err.message : 'Failed to create ticket';
       if (persistedAttemptRef.current) {
         setAttemptUncertain(true);
-        setError(message.toLowerCase().includes('outcome is uncertain')
+        showSaveError(message.toLowerCase().includes('outcome is uncertain')
           ? message
           : `Save outcome is uncertain. Retry this same ticket without editing: ${message}`);
       } else {
-        setError(message);
+        showSaveError(message);
       }
     } finally {
       setSaving(false);

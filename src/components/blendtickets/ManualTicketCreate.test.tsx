@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => {
     rpc: vi.fn(),
     lookup: vi.fn(),
     captureException: vi.fn(),
+    toast: vi.fn(),
     getKey: vi.fn(() => {
       if (!idemState.current) idemState.current = `manual-idem-${++idemState.sequence}`;
       return idemState.current;
@@ -66,6 +67,10 @@ vi.mock('../../lib/sentry', () => ({
   Sentry: { captureException: mocks.captureException },
 }));
 
+vi.mock('../ui/Toast', () => ({
+  useToast: () => ({ toast: mocks.toast }),
+}));
+
 import { ManualTicketCreate } from './ManualTicketCreate';
 
 const UUIDS = [
@@ -97,7 +102,7 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     window.sessionStorage.clear();
     for (const mock of [
       mocks.from, mocks.rpc, mocks.lookup, mocks.captureException,
-      mocks.getKey, mocks.resetKey,
+      mocks.getKey, mocks.resetKey, mocks.toast,
     ]) mock.mockReset();
     // validateBlendMath was NOT in that list, so a `mockReturnValue` set by one of
     // the two warning-tier tests below leaked into every test that ran after it —
@@ -509,6 +514,11 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
     expect(await screen.findByText(/Pick the rate unit \(per acre\) for: Roundup PowerMax\./)).toBeInTheDocument();
     expect(mocks.rpc).not.toHaveBeenCalled();
+    // The box is at the top of a long form, so the refusal also pops up where the button is, on every click.
+    const asked = expect.stringMatching(/^Pick the rate unit \(per acre\) for: Roundup PowerMax\./);
+    expect(mocks.toast.mock.calls).toEqual([['error', asked]]);
+    fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
+    expect(mocks.toast.mock.calls).toEqual([['error', asked], ['error', asked]]);
 
     fireEvent.change(screen.getByLabelText('Rate/Acre'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));

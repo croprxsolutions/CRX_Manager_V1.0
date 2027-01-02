@@ -202,15 +202,20 @@ if (part(1)) {
   try {
     const file = path.join(dir, "packet.md");
     writeFileSync(file, " \r\n");
-    assert.throws(() => readPacket(file, process.cwd()), /empty/);
+    assert.throws(() => readPacket(file), /empty/);
     writeFileSync(file, "x".repeat(PACKET_MAX_BYTES + 1));
-    assert.throws(() => readPacket(file, process.cwd()), /the limit is/);
+    assert.throws(() => readPacket(file), /the limit is/);
     writeFileSync(file, "a\r\nb\r\n");
-    assert.equal(readPacket(file, process.cwd()), "a\nb");
-    assert.throws(() => readPacket(file, dir), /outside the repository folder/, "root cause: a packet in the checkout is refused");
-    assert.throws(() => readPacket(path.join("docs", "manual", "DECISION_LOG.md"), process.cwd()), /limit is|outside the repository folder/, "root cause: also by a relative path");
+    assert.equal(readPacket(file), "a\nb");
+    assert.throws(() => readPacket("README.md"), /outside every repository folder/, "root cause: a packet in this checkout is refused, also by a relative path");
+    // Any other checkout too: a worktree's .git is a file, a clone's is a folder.
+    const other = path.join(dir, "other", "docs");
+    mkdirSync(other, { recursive: true });
+    writeFileSync(path.join(dir, "other", ".git"), "gitdir: elsewhere\n");
+    writeFileSync(path.join(other, "packet.md"), "a");
+    assert.throws(() => readPacket(path.join(other, "packet.md")), /outside every repository folder/, "root cause: a packet in another checkout is refused");
     writeFileSync(file, `code\nconst k = "${"ghp" + "_"}${"a".repeat(24)}";`);
-    assert.throws(() => readPacket(file, process.cwd()), /shaped like a password or key/, "root cause: a key inside the packet is refused");
+    assert.throws(() => readPacket(file), /shaped like a password or key/, "root cause: a key inside the packet is refused");
     writeFileSync(file, "a\nb\n");
     writeFileSync(path.join(dir, ".env.local"), "SAMPLE=1");
     let calls = 0;

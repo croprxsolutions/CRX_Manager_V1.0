@@ -461,13 +461,14 @@ export function runLunaReview({
 // ── Astra names the root cause (codex-review Step 3C, Mason, 2027-01-02) ────
 // The packet quotes reviewed code, which may be hostile, so it is a file read here and sent on stdin: nothing in it
 // reaches a shell, and Astra runs with Sol's own locks (credential files denied, no connectors, no writes, no network).
-// It also quotes review findings word for word, which never go into this public repository, so it may not sit in the
-// checkout, where the next commit could pick it up (Sol MED).
-export function readPacket(file, checkout) {
+// It also quotes review findings word for word, which never go into this public repository, so it may not sit in any
+// checkout, where a later commit could pick it up (Sol MED, Luna MED).
+export function readPacket(file) {
   const { text, real } = readNote(file, PACKET_MAX_BYTES);
-  const inside = path.relative(realpathSync.native(checkout), real);
-  if (!path.isAbsolute(inside) && inside.split(path.sep)[0] !== "..") throw new Error("Keep the packet outside the repository folder: it quotes review findings and must never be committed.");
-  return text;
+  for (let dir = path.dirname(real); ; dir = path.dirname(dir)) {
+    if (existsSync(path.join(dir, ".git"))) throw new Error("Keep the packet outside every repository folder: it quotes review findings and must never be committed.");
+    if (dir === path.dirname(dir)) return text;
+  }
 }
 
 export function buildRootCausePrompt({ packet, canary }) {
@@ -850,7 +851,7 @@ export function main(argv = process.argv.slice(2), codexDeps = {}, { codeHealth 
     if (opts.rootCause) {
       RESULT = "ASTRA ROOT CAUSE";
       const usage = codexDeps.spawn ? null : { role: "astra-root-cause", target: "packet", rerunReason: null };
-      const run = runRootCause({ packet: readPacket(opts.rootCause, rootDir), sourceRoot: rootDir, usage, ...codexDeps });
+      const run = runRootCause({ packet: readPacket(opts.rootCause), sourceRoot: rootDir, usage, ...codexDeps });
       if (run.outcome !== "answered") return reportDidNotRun(run.reason);
       console.log(run.text);
       console.log(`\n${RESULT} RESULT: ANSWERED by ${ASTRA_MODEL} (exit ${EXIT_CLEAN}). Advice only: it clears nothing. Check it against the code before you act on it.`);

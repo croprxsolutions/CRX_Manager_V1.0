@@ -2671,6 +2671,9 @@ not json
       const blockedLog = [{ head_sha: h1, run: "a" }, { head_sha: h1, run: "a", verdict: "blockers" }, { head_sha: h2, run: "b" }, { head_sha: h3, run: "c", verdict: "clean" }].map((entry) => JSON.stringify(entry)).join("\n");
       assert.deepEqual([h1, h1.toUpperCase(), h2, h3].map((sha) => solBlockedHead(`${blockedLog}\nnot json`, sha)), [true, true, false, false], "root cause: only a recorded blocked verdict on that commit counts");
       assert.equal(solBlockedHead(`${blockedLog}\n${JSON.stringify({ head_sha: h1, run: "d", verdict: "clean" })}`, h1), false, "root cause: a later clean verdict on the commit replaces the blocked one");
+      const late = [{ run: "old" }, { run: "new" }, { run: "new", verdict: "clean" }, { run: "old", verdict: "blockers" }].map((entry) => JSON.stringify({ head_sha: h1, ...entry })).join("\n");
+      assert.equal(solBlockedHead(late, h1), false, "root cause: an older run's late blocked verdict does not replace the newer clean one");
+      assert.equal(solBlockedHead(`${blockedLog}\n${JSON.stringify({ head_sha: h1, run: "t" })}`, h1), true, "root cause: a later run with no verdict leaves the commit blocked");
       for (const hidden of [`<!--\n${PREPR_APPROVAL_LINE}\n-->`, `\`\`\`\n${PREPR_APPROVAL_LINE}\n\`\`\``]) {
         assert.equal(gate(4, { decisionLog: `## ${today} — PR #1653\n\n**Decision (Mason, ${today}):** park it.\n${hidden}\n` }).refuse, true, "root cause: an approval line in a comment or example never unlocks");
       }

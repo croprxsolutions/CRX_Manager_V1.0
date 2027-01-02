@@ -2332,17 +2332,20 @@ export function nextSolRound(ledgerText, branchCommits, headSha) {
   return countSolRounds(`${ledgerText || ""}\n${JSON.stringify({ head_sha: headSha })}`, [...(branchCommits || []), headSha]);
 }
 
-// True when Sol's newest verdict on this exact commit is blocked (a timed-out run has none). Running it again at the root-cause round would spend another review on
+// True when the newest run to start on this exact commit, of those that gave a verdict, was blocked. Running it again at the root-cause round would spend another review on
 // the code that round just refused, so the gate below sends it to Mason.
 export function solBlockedHead(ledgerText, headSha) {
-  let newest = null;
-  for (const line of String(ledgerText || "").split(/\r?\n/)) {
+  const starts = new Map();
+  let newest = { at: -1, verdict: null };
+  for (const [at, line] of String(ledgerText || "").split(/\r?\n/).entries()) {
     try {
       const entry = JSON.parse(line);
-      if (entry?.verdict && String(entry.head_sha).toLowerCase() === String(headSha).toLowerCase()) newest = entry.verdict;
+      if (String(entry?.head_sha).toLowerCase() !== String(headSha).toLowerCase()) continue;
+      if (entry.verdict === undefined) starts.set(entry.run, at);
+      else if ((starts.get(entry.run) ?? at) > newest.at) newest = { at: starts.get(entry.run) ?? at, verdict: entry.verdict };
     } catch { /* not a ledger line */ }
   }
-  return newest === "blockers";
+  return newest.verdict === "blockers";
 }
 
 // round is the real number of the run; counted is where it stands against the stop below.

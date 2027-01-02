@@ -8,6 +8,7 @@ import { supabase, checkMutationResult } from '../../lib/db';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { Sentry } from '../../lib/sentry';
 import { useLatestRef } from '../../hooks/useLatestRef';
+import { withoutSavedDraft } from './savedDraft';
 import { useAuth } from '../../contexts/AuthContext';
 import type { JobBatch } from '../../types';
 import { toSentryError } from '../../lib/sentryError';
@@ -100,12 +101,7 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
         .select();
       checkMutationResult(result, 'Update job batch');
       toast('success', 'Batch updated');
-      setEdits((prev) => {
-        if (prev[b.id] !== draft) return prev; // typed while this saved
-        const copy = { ...prev };
-        delete copy[b.id];
-        return copy;
-      });
+      setEdits((prev) => withoutSavedDraft(prev, b.id, draft));
       onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;

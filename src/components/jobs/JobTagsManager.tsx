@@ -8,6 +8,7 @@ import { supabase, checkMutationResult } from '../../lib/db';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { Sentry } from '../../lib/sentry';
 import { useLatestRef } from '../../hooks/useLatestRef';
+import { withoutSavedDraft } from './savedDraft';
 import { useAuth } from '../../contexts/AuthContext';
 import type { JobTag } from '../../types';
 import { JOB_TAG_COLORS, DEFAULT_JOB_TAG_COLOR } from './jobTagColors';
@@ -119,12 +120,7 @@ export default function JobTagsManager({ open, onClose, tags, onChanged }: JobTa
         .select();
       checkMutationResult(result, 'Update job tag');
       toast('success', 'Tag updated');
-      setEdits((prev) => {
-        if (prev[tag.id] !== draft) return prev; // changed while this saved
-        const copy = { ...prev };
-        delete copy[tag.id];
-        return copy;
-      });
+      setEdits((prev) => withoutSavedDraft(prev, tag.id, draft));
       onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;

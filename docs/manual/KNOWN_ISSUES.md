@@ -1,6 +1,6 @@
 # Known Issues — what is open today
 
-**Last verified:** 2026-12-14 for the live ledger only (latest live row `20261214092124`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
+**Last verified:** 2027-01-02 for the live ledger only (latest live row `20261219164456`); KI-30 EPA numbers 2026-11-09; other evidence retains its stated dates. Triage 2026-11-22: see changelog.d.
 
 **WP-PM-3 local candidate source review: 2026-11-02.** WP-PM-3 (`20261103100000_product_active_guard`) was applied live 2026-11-02; KI-89–KI-91 closed 2026-11-08 and KI-92 closed 2026-11-10 (see the closed list).
 
@@ -41,7 +41,7 @@ archive. Do not re-fix something listed here as ACCEPTED without a new decision 
 | Status (counted 2026-12-02) | Count |
 |---|---|
 | Numbered entries still open, partly open, check-first or waiting on a Mason decision (0 BLOCKER, 9 HIGH, 36 MED, 25 LOW) | 70 |
-| Numbered entries fixed on staging, waiting for the production release (KI-187, KI-189, KI-191) | 3 |
+| Numbered entries whose fix is released and live, not yet closed (KI-187, KI-189, KI-191; re-read 2027-01-02) | 3 |
 | Numbered entries released and live, waiting only on a deployed-screen retest (KI-199, KI-200, KI-203) | 3 |
 | Accepted numbered entries in the area sections (KI-02, KI-26, KI-36, KI-50, KI-120, KI-176, KI-177, KI-179, KI-180, KI-181; the full accepted list is the "Accepted risks" table) | 10 |
 | Backlog or roadmap entries, not defects (KI-204) | 1 |
@@ -69,9 +69,9 @@ Each item's full entry is in its area section below. "Severity unsure" marks a r
 | Field applications | KI-185 | HIGH | Fix live (PR #3242; migration `20270420150100` applied live 2026-12-10 in v0.3.0, ledger `20261210052620`); the parts listed in the entry stay open | A job sprayed on 80 acres but planned at 100 bills for 100, and deducts stock for 100. | Mason (field-app billing) |
 | Field applications | KI-198 | HIGH | Open (re-checked 2026-12-02: still present) | The same shared-field job can bill different totals depending on which billing screen is used. | Mason (field-app billing) |
 | Field applications | #2061 | HIGH (severity unsure) | Check first (part 1 fixed and live; part 2 not traced, re-checked 2026-12-02) | A job could be billed twice. | Mason (field-app billing) |
-| Field applications | KI-187 | HIGH | Fixed on staging (PR #2679), not released | One spray recorded through both a blend ticket and its job could deduct stock twice. Production has no blend tickets yet. | Mason (field-app billing) |
+| Field applications | KI-187 | HIGH | Fix released and live 2026-12-03 (PR #2679, ledger `20261203142237`); close after one real blend-ticket and job check | One spray recorded through both a blend ticket and its job could deduct stock twice. Production has no blend tickets yet. | Mason (field-app billing) |
 | Orders and deliveries | KI-199 | HIGH | Released and live 2026-11-28; deployed-screen retest pending | Partial deliveries are overstated, and field drafts can go to the wrong grower. | Mason (field-app billing) |
-| Quotes and bookings | KI-190 | HIGH | Partly fixed: #2318 and #2645 live; #2764 (migration `20270319120000`) on staging only, not applied live | Two reps drawing from one booking can order at quantities or prices that neither of them saw. | Taha |
+| Quotes and bookings | KI-190 | HIGH | Fixes live: #2318, #2645 and #2764 (migration `20270319120000`, ledger `20261203125923`); the last order cases are not yet proved on live | Two reps drawing from one booking can order at quantities or prices that neither of them saw. | Taha |
 | Orders and deliveries | KI-167 | HIGH (severity unsure) | Open | The office must fix a line's unit by hand before it can be re-delivered. No amounts change. | Taha |
 | Inventory | KI-168 | HIGH (severity unsure) | Open | That purchase cannot be used as an actual-cost basis. Nothing reads it yet because costing is parked. | Agent (unassigned) |
 | Permissions | KI-169 | HIGH | Open | Hiding Invoices or Record Payments from a person still lets them reach those actions in the database. | Taha |
@@ -143,7 +143,7 @@ the booked price at what is left on the booking. Rule needed first: what price d
 Live had one draft quote, no open booking and no active job when these were logged.
 - Nightly database sweeps flag the quote version writer and the Schedule job function until their reviewed fingerprints
   are updated after the apply (`scripts/db-invariant-sweeps/allowlist.json`).
-- v0.5.0 needs a handover step before its batch: its originals refuse once this release is applied.
+- Done: v0.5.0's handover step (`20270427160600`) was applied first in its batch on 2026-12-19 (ledger `20261219090816`).
 - An old job line in a unit the stock cannot count keeps its raw hold, and the booking keeps its full hold too.
 - Schedule job by a rep without the Jobs page: the booking shows its old hold and the next save can ask for a reload.
   Two sections share one retry key after a lost reply.
@@ -176,6 +176,8 @@ Live had one draft quote, no open booking and no active job when these were logg
   `save_quote` called directly can mark a draft sent without a version (the app never does).
 
 ### KI-193 — A duplicated or template quote can be emailed without being repriced or checked
+
+> **Live ledger read 2027-01-02: applied and merged, ready to close.** `20270427160400_quote_first_send_check` went live 2026-12-17 (ledger `20261217064158`, PR #4115, v0.4.6); GitHub #2182 is closed. The lines below are older. The screen was not re-tested in this read.
 
 > **2026-12-11: FIXED in a PR, not applied (Taha).** Migration `20270427160400_quote_first_send_check` refuses a never-sent quote's first version unless its lines are ready and at today's tier price (`QUOTE_FIRST_SEND_NOT_READY`); "Email to grower" saves a never-sent draft first and lists the prices set by hand before it goes. Proof: `scripts/smoke/prove-first-send-check-real-schema.mjs`. Closes when applied and merged.
 
@@ -271,6 +273,8 @@ Related: KI-102 (same function, stock side).
 
 ### KI-191 — Orders converted from a booking have no salesperson
 
+> **Live ledger read 2027-01-02: database fix released and live.** `20270323130000_order_records_its_rep` was applied 2026-12-03 (ledger `20261203133847`) and is in `main`; the 2026-12-02 note below is out of date. Whether the follow-up screens shipped was not checked.
+
 > **Re-checked 2026-12-02: fixed on staging (PR #2771), not released.** Migration `20270323130000_order_records_its_rep` is not in main and not live. The rule used is the quote's own rep, not the booking's salesperson. The screens follow on a separate branch.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-05.
@@ -347,7 +351,7 @@ rule stops it. Fix: in a new migration, leave a cancelled order's status alone (
 
 ### KI-188 — Cancelling or voiding a follow-up delivery hides the still-owed quantity from Delivery Remainders
 
-> **Re-checked 2026-12-02: still present.** `20270407110000_cancel_remaining_releases_undelivered_only.sql` (staging only) touches remainders only in the close-remaining path (line 433), not cancel or void.
+> **Re-checked 2026-12-02: still present.** `20270407110000_cancel_remaining_releases_undelivered_only.sql` (live since 2026-12-03, ledger `20261203141258`) touches remainders only in the close-remaining path (line 433), not cancel or void.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Agent (unassigned) · plan W2-07 · #2179 (open).
 
@@ -449,7 +453,7 @@ If another admin locks rates while a product page is open, the page still offers
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Agent (unassigned) · plan W2-08 · #1958. Mason answered the label question 2026-11-21 (18 grams per acre); the remaining work is the data fix.
 > **Re-checked 2026-12-02:** the Piksi bullet is fixed: `20270303180000_piksi_mg_to_grams` (PR #2267) applied live 2026-11-28 (ledger `20261128192848`), and PR #64fa544b2 stops gram-stocked products offering MG in pickers. The other bullets were not re-checked.
 
-> **2026-11-22 — Piksi grams fix in review:** Mason: Piksi is grams everywhere, price unchanged. Migration `20270303180000_piksi_mg_to_grams` (not live yet) relabels every Piksi MG row to `g` with no number changed ([contract](../plans/2026-11-22-ki114-piksi-grams-CONTRACT.md)). The Piksi bullet below closes when it is live; the seed-treatment, liquid-unit and per-ton bullets stay open.
+> **2026-11-22 — Piksi grams fix in review:** Mason: Piksi is grams everywhere, price unchanged. Migration `20270303180000_piksi_mg_to_grams` (live 2026-11-28, ledger `20261128192848`) relabels every Piksi MG row to `g` with no number changed ([contract](../plans/2026-11-22-ki114-piksi-grams-CONTRACT.md)). The Piksi bullet below is therefore done; the seed-treatment, liquid-unit and per-ton bullets stay open.
 
 **MED · OPEN, planned (RT-2/RT-3) · products/rates · found 2026-11-08 ([RT-1 build sheet](../plans/2026-11-08-product-RT1-BUILD-SHEET.md) section 1)**
 RT-1's draft rates (`20261229110000`, live 2026-11-10) copy these as they are; nothing here is fixed yet. RT-2 step 1
@@ -788,6 +792,8 @@ charges only.
 
 ### KI-189 — A return after a repriced invoice line credits the order price
 
+> **Live ledger read 2027-01-02: released and live.** All three migrations named below were applied 2026-12-03 (ledger `20261203141734`, `20261203141744`, `20261203142024`) and are in `main`; GitHub #2180 is closed. The 2026-12-02 note is out of date. No live return was re-tested in this read.
+
 > **Re-checked 2026-12-02: fixed on staging, not released.** PR #2768 (A2, migration `20270409110000_return_credit_invoice_line`), PR #2719 (`20270409100000_return_tax_change_credit`) and PR #2782 (X9, `20270409120000_bill_rest_minus_returns`) are on staging only; none is in main or in the live ledger. They are held to ship together in v0.2.2.
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Open · MED · Taha (to 2026-12-15) · plan W2-16 · #2180.
@@ -881,7 +887,7 @@ click, correct focus and Escape, exactly one approval, Approved after reload.
 | #2073 | LOW | Check first | Invoice header may show the earlier customer. Live-unchanged per the issue; not traced. | Taha (to 2026-12-15) | W3-52 |
 | #2072 | LOW | Check first | During a staged apply a draft could briefly carry sales tax. Release-time concern, checkable only by a live post-apply query. | Taha (to 2026-12-15) | W3-53 |
 | #2069 | LOW | Partly open | A line could be priced in a different unit than the quote. The grower-share cost read now locks the product row (FOR SHARE); other reads in the save not checked. | Taha (to 2026-12-15) | W3-22 |
-| #2066 | MED | Check first | A return could be refused after the tax box changes. Detail withheld in issue; not traced. Re-checked 2026-12-02: the return tax-change migration `20270409100000_return_tax_change_credit` (PR #2719, same family as KI-189) is on staging only, not in main and not live; whether it closes this report was not traced. | Taha (to 2026-12-15) | W2-47 |
+| #2066 | MED | Check first | A return could be refused after the tax box changes. Detail withheld in issue; not traced. Re-checked 2026-12-02: the return tax-change migration `20270409100000_return_tax_change_credit` (PR #2719, same family as KI-189) is live since 2026-12-03 (ledger `20261203141734`) and GitHub #2066 is closed; whether it closes this report was not traced. | Taha (to 2026-12-15) | W2-47 |
 | #2105 | MED | Check first | A posting could use a product with no sold unit. The save path already refuses it (FIELD_APP_UNIT_UNCONVERTIBLE); posting itself not checked. | Mason (field-app billing) | W2-48 |
 | #2104 | LOW | Partly open | Mostly done for the grower-share cost read; other product reads in the save not confirmed locked. | Taha (to 2026-12-15) | W3-23 |
 
@@ -1225,7 +1231,7 @@ single-to-group edit, soft-deleted group members.
 |---|---|---|---|---|---|
 | #2145 | LOW | Open | Two people editing jobs on the same booking at once can have one save refused (retry works); user deactivation can lag a moment. | Mason (field-app billing) | W3-31 |
 | #2141 | LOW | Open | A job-made group draft could be cancelled leaving the job pointing at a cancelled invoice. Live has none today. | Mason (field-app billing) | W3-33 |
-| #2061 | HIGH | Check first | A job could be billed a second time. Issue says live-unchanged; not traced. Re-checked 2026-12-02: part 1 (a soft-deleted blend ticket with a live invoice) is blocked in main and live (`20270226150000_job_transfer_below_cost_whole_line.sql:340-343`, ledger `20261128191614`; `20270303100000_job_invoice_kept_epa`, ledger `20261128192844`). Part 2 (the snapshot isolation case) was not traced. Staging adds PR #2785 (`20270409190000_invoiced_job_keeps_its_tickets`, not live). | Mason (field-app billing) | W1-05 |
+| #2061 | HIGH | Check first | A job could be billed a second time. Issue says live-unchanged; not traced. Re-checked 2026-12-02: part 1 (a soft-deleted blend ticket with a live invoice) is blocked in main and live (`20270226150000_job_transfer_below_cost_whole_line.sql:340-343`, ledger `20261128191614`; `20270303100000_job_invoice_kept_epa`, ledger `20261128192844`). Part 2 (the snapshot isolation case) was not traced. PR #2785 (`20270409190000_invoiced_job_keeps_its_tickets`) is live since 2026-12-03 (ledger `20261203142200`); GitHub #2061 was closed 2026-12-25. | Mason (field-app billing) | W1-05 |
 | #1933 | MED | Check first | Some units cannot convert, so an application line may refuse or misprice. | Mason (field-app billing) | W2-50 |
 | #1926 | LOW | Check first | A very small application could bill as zero. | Mason (field-app billing) | W3-54 |
 
@@ -1337,6 +1343,8 @@ Also in scope (Sol on #3242, 2026-12-07; Mason skipped it there as pre-existing)
 way, not the rep's denied Job Schedule and Field Crew View pages, and since KI-185 it also records the acres sprayed.
 
 ### KI-122 — An admin password reset leaves the user's existing sign-ins open and is not audited
+
+> **Live files read 2027-01-02:** `create-user` v29 has the fix; `reset-user-password` v19 does not and still needs its redeploy (Mason's approval).
 
 > **Re-checked 2026-11-21 on staging `3a9694685`:** Partly open · LOW · Mason decision · plan W3-35. Code is merged on main; whether the two Edge Functions were redeployed (needs Mason) is not confirmed.
 

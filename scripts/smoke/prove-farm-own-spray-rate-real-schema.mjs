@@ -27,8 +27,9 @@ const q = (x) => `'${String(x).replaceAll("'", "''")}'`;
 const seedSql = (sql) => psql(`SET session_replication_role = replica;\n${sql}`);
 const tail = (r) => (/FARM_RATE_(?:PREFLIGHT|POSTFLIGHT|REVERSE): ([^\n]*)/.exec(r.stderr)?.[1] ?? /ERROR:\s+([^\n]*)/.exec(r.stderr)?.[1] ?? r.stderr.trim());
 const apply = () => { const r = applyAsOneMessage(path.join(ROOT, 'supabase', 'migrations', `${STEM}.sql`), { allowFailure: true }); return r.status === 0 ? 'applied' : tail(r); };
+let undoSaid = '';
 const runFile = (name) => { const r = docker(['exec', '-i', NAME, 'psql', '-U', 'postgres', '-d', 'postgres', '-X', '-q', '-v', 'ON_ERROR_STOP=1'],
-  { input: readFileSync(path.join(ROOT, 'scripts', 'smoke', name), 'utf8').replaceAll('\r\n', '\n'), allowFailure: true }); return r.status === 0 ? 'done' : tail(r); };
+  { input: readFileSync(path.join(ROOT, 'scripts', 'smoke', name), 'utf8').replaceAll('\r\n', '\n'), allowFailure: true }); undoSaid = r.stderr; return r.status === 0 ? 'done' : tail(r); };
 /** Body, mode, settings, owner, grants, arguments with defaults and result of every function in the database. */
 const functions = () => scalar(`SELECT count(*) || ' ' || md5(string_agg(concat_ws(' ', p.oid::regprocedure, md5(p.prosrc), p.prosecdef, p.provolatile, p.proisstrict, p.proconfig, p.proowner::regrole, p.proacl,
     pg_get_function_arguments(p.oid), pg_get_function_result(p.oid)), ' / ' ORDER BY p.oid::regprocedure::text)) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace;`);
@@ -99,7 +100,7 @@ function bill(J, { uid = ADMIN, reason = null, keep = false, state = null, whole
   for (const i of invoices) {
     assert.equal(sum(i.items.map((l) => l.extended_cents)), i.total_amount_cents, 'the lines are the total');
     assert.equal(sum(i.shares.map((s) => s.amount_cents)), i.total_amount_cents, 'the share row is the total');
-    assert.equal(sum(i.items.map((l) => (l.is_application_fee ? l.cost_cents : Math.round(l.cost_cents * l.quantity)))), i.total_cost_cents, 'the lines are the cost');
+    assert.equal(sum(i.items.map((l) => (l.is_application_fee ? l.cost_cents : Math.round((l.cost_cents * Math.round(l.quantity * 10000)) / 10000)))), i.total_cost_cents, 'the lines are the cost');
   }
   return whole ? JSON.stringify(invoices) : spray(invoices.flatMap((i) => i.items.filter((l) => l.is_application_fee).map((l) => [i.customer_id, l.quantity, l.unit_price_cents, l.extended_cents])));
 }
@@ -195,8 +196,21 @@ try {
     same('S1: the cost by acres', JSON.parse(bill(K, { reason: 'agreed with Oak', whole: true })).map((i) => i.items.find((l) => l.is_application_fee).cost_cents).join(' '), '54000 36000');
   }
   same('S1: no reason is asked when only a farm that pays no spraying has a rate below cost', bill(job(service(1100, { [OAK]: 800, [ELM]: 950 }, { cost: 900 }), [{ acres: 40, pays: { [ELM]: 100 } }])), 'Elm 40 x 950 = 38000');
-  // The known limit: with nobody below cost, 100 acres at 5.00 are shared by dollars, 48000 to 38000, and not by acres; the last takes the odd cent.
-  same('S1: the cost by dollars when nobody is below cost', JSON.parse(bill(job(S, HALVES), { whole: true })).map((i) => i.items.find((l) => l.is_application_fee).cost_cents).join(' '), '27906 22094');
+  // S7. With nobody below cost it goes by acres too: 100 acres at 5.00 are 300.00 and 200.00, whatever each farm pays.
+  const costs = (K, reason = null) => { const b = bill(K, { reason, whole: true }); return b.startsWith('[{') ? JSON.parse(b).map((i) => i.items.find((l) => l.is_application_fee)).map((l) => `${l.cost_cents} of ${l.extended_cents}`).join(', ') : b; };
+  same('S7: each farm carries the cost of its own acres', costs(job(S, HALVES)), '30000 of 48000, 20000 of 38000');
+  same('S7: on a split field of odd acres the costs are the whole cost', costs(job(S, [{ acres: 10.1, pays: { [OAK]: 33.33, [ELM]: 66.67 } }])), '1683 of 2694, 3367 of 6396');
+  {
+    // A quarter acre each. Elm and Ash pay exactly the cost of 5.03, Oak a cent more. The cost by acres is 125, 126 and 126; neither of the two
+    // has more than 125 to carry it, Oak has room for one cent, and the last cent is on no invoice. Before, the database refused this bill.
+    const T = service(503, { [OAK]: 504 }, { cost: 503 });
+    same('S7: no farm\'s cost is rounded over its charge', costs(job(T, [OAK, ELM, ASH].map((farm) => ({ acres: 0.25, pays: { [farm]: 100 } })))), '126 of 126, 125 of 125, 125 of 125');
+    // Oak at 4.00 is below cost and keeps its acres' share, for the typed reason. The other two are at cost and still not over their charge.
+    const quarters = [OAK, ELM, ASH].map((farm) => ({ acres: 0.25, pays: { [farm]: 100 } }));
+    same('S7: beside a farm below cost, one at cost is not put over', costs(job(service(503, { [OAK]: 400 }, { cost: 503 }), quarters), 'agreed with Oak'), '125 of 100, 125 of 125, 125 of 125');
+    // 1.25 acres, Elm and Ash a thousandth each at 7.99: less than a cent, so only Oak has a line. Of the 999 cost it carries the 998 it is charged.
+    same('S7: also when the other rates have no line', costs(job(service(799, { [OAK]: 800 }, { cost: 799 }), [{ acres: 1.25, pays: { [OAK]: 99.8, [ELM]: 0.1, [ASH]: 0.1 } }])), '998 of 998');
+  }
   // S5. What is shown is what is billed: a rate changed after the preview is refused.
   {
     const T = service(1100, { [OAK]: 800, [ELM]: 950 }); const K = job(T, HALVES); const { state } = preview(K); seedSql(setRate(T, ELM, 990));
@@ -218,6 +232,7 @@ try {
     const K = job(S, HALVES); setOffice(K, '900'); bill(K, { keep: true }); ashJoins(K);
     same('S6: a bill at the office\'s rate has that rate for whoever joins', usage(K), 'true Ash 0 to 24000, Elm 48000 to 24000');
   }
+  let tiny = null;
   bill(J, { keep: true }); seedSql(setRate(S, ELM, 990));
   same('S6: billed at their own rates, then a rate changed', usage(J), 'false'); ashJoins(J);
   // Elm was billed 38000 + 12000. Ash pays 20 acres at the standard 11.00 and 2 gallons: 22000 + 6000.
@@ -225,6 +240,11 @@ try {
   seedSql(`UPDATE public.application_services SET default_rate_per_acre_cents = 0 WHERE id = '${S}';`);
   same('S6: and with no rate the spraying cannot be compared', /^true .* unknown price$/.test(usage(J)), true);
   seedSql(`UPDATE public.application_services SET default_rate_per_acre_cents = 1100 WHERE id = '${S}'; ${setRate(S, ELM, 950)}`);
+  {
+    // A thousandth of an acre of Elm's comes to no cent, so Elm has no line. Its rate is kept with the bill: one raised later changes nothing.
+    const T = service(1100, { [OAK]: 800, [ELM]: 950 }); const K = job(T, [{ acres: 10, pays: { [OAK]: 99.99, [ELM]: 0.01 } }]); bill(K, { keep: true }); seedSql(setRate(T, ELM, 3000)); tiny = K;
+    same('S6: a share that came to no cent keeps its rate too', usage(K), 'false');
+  }
   const { set } = billed(J);
   call(ADMIN, `public.return_field_job_invoices('${J.id}'::uuid, '${set.invoice_group_id}'::uuid, ${q(set.group_state)}, 'wrong payer', 'fr-r-${J.id}')`);
   same('S6: sent back and billed again', bill(J, { keep: true }), 'Oak 60 x 800 = 48000, Elm 20 x 950 = 19000, Ash 20 x 1100 = 22000');
@@ -235,6 +255,7 @@ try {
 
   // The undo puts back every function, and the jobs bill as before; then the file goes on again.
   same('undo', runFile('farm-own-spray-rate-reverse.sql'), 'done');
+  same('undo: names the jobs billed at several rates, and no other', /billed at several spray rates: ([^.]*)\./.exec(undoSaid)?.[1], scalar(`SELECT string_agg(job_number, ', ' ORDER BY job_number) FROM public.jobs WHERE id IN ('${J.id}', '${tiny.id}');`));
   same('undo: every function as before', functions(), wasFunctions);
   same('undo: bills at the typed rate, as before', bill(typedBefore), 'Oak 60 x 825 = 49500, Elm 40 x 825 = 33000');
   setOffice(typedBefore, 'auto'); same('undo: and without it at one rate for all, as before', bill(typedBefore), SAME);

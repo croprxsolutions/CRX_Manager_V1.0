@@ -42,7 +42,7 @@ vi.mock('../components/reports/LogbookReport', () => ({ default: () => null }));
 vi.mock('../components/reports/YearEndSummaryDialog', () => ({ default: () => null }));
 
 import Reports from './Reports';
-import { readPnlCommissionDetail } from '../lib/pnlCommissionDetail';
+import { readPnlCommissionDetail, sumCents } from '../lib/pnlCommissionDetail';
 import { exportToCSV } from '../lib/csvExport';
 
 /** A P&L of $1,500.25 billed at a cost of $1,000.10, with this commission. */
@@ -93,7 +93,7 @@ afterEach(cleanup);
 
 describe('reading the commission detail', () => {
   const read = (cents: number, amount: number) => readPnlCommissionDetail(detail({ p_start_date: '2027-01-01', p_end_date: '2027-01-31' },
-    [entry('earned', 'c1', cents)], { pnl: withAmount('Commissions', amount, cents) }), '2027-01-01', '2027-01-31').netCents;
+    cents === 0 ? [] : [entry(cents > 0 ? 'earned' : 'return', 'c1', cents)], { pnl: withAmount('Commissions', amount, cents) }), '2027-01-01', '2027-01-31').netCents;
 
   it('takes the P&L commission only to the exact cent', () => {
     expect(read(17102, 171.02)).toBe(17102);
@@ -103,6 +103,17 @@ describe('reading the commission detail', () => {
   it('matches every cent of either sign, and large amounts', () => {
     for (let cents = -1200; cents <= 1200; cents += 1) expect(read(cents, cents / 100)).toBe(cents);
     for (const cents of [100_000_001, -98_765_432_109]) expect(read(cents, cents / 100)).toBe(cents);
+  });
+});
+
+describe('adding up the commission detail', () => {
+  it('is exact when the parts are larger than a number can add', () => {
+    const big = Number.MAX_SAFE_INTEGER;
+    const entries = [entry('return', '1', big), entry('return', '2', 3), entry('return', '3', -big), entry('return', '4', 9)];
+    const answer = detail({ p_start_date: '2027-01-01', p_end_date: '2027-01-31' }, [], { adjustment_cents: 12, net_cents: 12, pnl: pnl(12), entries });
+    const read = readPnlCommissionDetail(answer, '2027-01-01', '2027-01-31');
+    expect(read.netCents).toBe(12);
+    expect(sumCents(read.entries.slice(0, 2))).toBe(BigInt(big) + 3n);
   });
 });
 
@@ -192,6 +203,8 @@ describe('P&L', () => {
     fail = false;
     fireEvent.click(within(dialog).getByRole('button', { name: 'Try again' }));
     expect(dialog).toContainElement(document.activeElement as HTMLElement);
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' });  // while it loads, only Close can take focus
+    expect(within(dialog).getByRole('button', { name: 'Close' })).toHaveFocus();
     expect(await within(dialog).findByText('Net commission')).toBeInTheDocument();
   });
 
@@ -217,6 +230,9 @@ describe('P&L', () => {
     ['a part of a cent', { entries: [{ ...SALE[0], amount_cents: 18540.5 }, SALE[1], SALE[2]] }],
     ['an unknown kind', { entries: [{ ...SALE[0], kind: 'bonus' }, SALE[1], SALE[2]] }],
     ['no entries list', { entries: null }],
+    ['an entry of nothing', { entries: [...SALE, entry('return', '3', 0)] }],
+    ['a sale that earned less than nothing', { entries: [entry('earned', 'c1', 18541), entry('earned', 'c2', -1), SALE[1], SALE[2]] }],
+    ['a return with an invoice', { entries: [SALE[0], { ...SALE[1], invoices: [{ id: 'i-1', number: 'CS-2027-0001' }] }, SALE[2]] }],
   ])('refuses an answer with %s', async (_what, wrong) => {
     serve((args) => ok(detail(args, SALE, wrong)));
     await showPnl();
@@ -238,6 +254,26 @@ describe('P&L', () => {
     expect(asked()).toHaveLength(1);
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(openers()[1]).toHaveFocus();
+  });
+
+  it.each(['older figures', 'an error'])('keeps the P&L of the detail when a refresh begun before it ends with %s', async (late) => {
+    const view = await showPnl();
+    let finish: (v: Answer) => void = () => {};
+    H.answer = (name, args) => (name === 'get_bottom_line_pnl' ? new Promise((done) => { finish = done; })
+      : ok(name === 'get_pnl_commission_detail' ? detail(args, [...SALE, entry('return', '3', -1736)]) : []));
+    // the detail is asked for, then the sign-in refreshes and the page reloads its P&L
+    fireEvent.click(openers()[0]);
+    const before = H.calls.length;
+    H.auth.profile = { ...H.auth.profile };
+    H.toast = vi.fn();
+    view.rerender(<MemoryRouter><Reports /></MemoryRouter>);
+    await waitFor(() => expect(H.calls.slice(before).some((c) => c.name === 'get_bottom_line_pnl')).toBe(true));
+    expect(await screen.findByText('Net commission')).toBeInTheDocument();
+    await act(async () => finish(late === 'an error' ? { data: null, error: { message: 'offline' } } : { data: pnl(17102), error: null }));
+    fireEvent.keyDown(document, { key: 'Escape' });
+    await waitFor(() => expect(openers()[0]).toBeEnabled());
+    expect(screen.getAllByText('$153.66')).toHaveLength(2);
+    expect(screen.queryByText('$171.02')).not.toBeInTheDocument();
   });
 
   it('ignores an answer that arrives after closing', async () => {
@@ -274,6 +310,15 @@ describe('P&L', () => {
     await waitFor(() => expect(openers()[0]).toBeEnabled());
     expect(screen.getAllByText('$171.02')).toHaveLength(2);
     expect(screen.queryByText('$50.00')).not.toBeInTheDocument();
+  });
+
+  it('names the year that was asked for, however early', async () => {
+    await showPnl();
+    setDates('0027-01-01', '0027-01-31');
+    serve((args) => ok(detail(args, [])), () => 0);
+    await waitFor(() => expect(openers()[0]).toBeEnabled());
+    fireEvent.click(openers()[0]);
+    expect(await screen.findByText('Jan 1, 27 to Jan 31, 27')).toBeInTheDocument();
   });
 
   it('offers Try again when the P&L itself fails', async () => {
@@ -313,6 +358,10 @@ describe('P&L', () => {
     fireEvent.change(screen.getByLabelText('Search rep, order, job or invoice'), { target: { value: '' } });
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
     expect(within(screen.getByRole('dialog')).getAllByRole('row')).toHaveLength(251);
+    // the button is gone: focus is on the count, and Tab from there stays in the window
+    expect(screen.getByText(/Showing 250 of 250 entries/)).toHaveFocus();
+    fireEvent.keyDown(document.activeElement!, { key: 'Tab' });
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Close' })).toHaveFocus();
   });
 
   it('lists the P&L on a phone, and opens the detail from its Commissions line', async () => {

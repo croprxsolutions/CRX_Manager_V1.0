@@ -56,8 +56,13 @@ function readEntry(value: unknown, startDate: string, endDate: string): PnlCommi
   if (!isCents(cents)) refuse('an entry amount is not whole cents');
   if (![value.rep, value.order_id, value.order_number, value.job_id, value.job_number].every(isTextOrNull)) refuse('an entry label is not text');
   if (!Array.isArray(invoices) || !invoices.every((i) => isRecord(i) && typeof i.id === 'string' && isTextOrNull(i.number))) refuse('an entry has no invoice list');
+  // As the database writes them: no empty entry, a sale only earns, and a return is recorded by order, not invoice.
+  if (cents === 0 || (kind === 'earned' ? cents < 0 : invoices.length > 0)) refuse('an entry is not one of its kind');
   return value as unknown as PnlCommissionEntry;
 }
+
+/** Added up exactly, however large the parts are. */
+export const sumCents = (entries: PnlCommissionEntry[]): bigint => entries.reduce((sum, e) => sum + BigInt(e.amount_cents), 0n);
 
 /** The P&L of the same reading: every line, in whole cents, each profit its own subtraction, and this net commission. */
 function readPnl(value: unknown, net: number): PnLRow[] {
@@ -81,8 +86,8 @@ export function readPnlCommissionDetail(data: unknown, startDate: string, endDat
   if (!Array.isArray(data.entries)) refuse('no entries');
   const entries = data.entries.map((e) => readEntry(e, startDate, endDate));
   if (new Set(entries.map((e) => `${e.kind}:${e.id}`)).size !== entries.length) refuse('an entry is listed twice');
-  const sum = (kind: PnlCommissionEntry['kind']) => entries.reduce((s, e) => (e.kind === kind ? s + e.amount_cents : s), 0);
-  if (sum('earned') !== earned || sum('return') !== adjustments || earned + adjustments !== net) refuse('the entries do not add up');
+  const sum = (kind: PnlCommissionEntry['kind']) => sumCents(entries.filter((e) => e.kind === kind));
+  if (sum('earned') !== BigInt(earned) || sum('return') !== BigInt(adjustments) || sumCents(entries) !== BigInt(net)) refuse('the entries do not add up');
   return { earnedCents: earned, adjustmentCents: adjustments, netCents: net, pnl: readPnl(data.pnl, net), entries };
 }
 

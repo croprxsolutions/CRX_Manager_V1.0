@@ -234,7 +234,8 @@ export default function Reports() {
   const pnlRows = pnl.start === startDate && pnl.end === endDate ? pnl.rows : NO_PNL.rows;
   const pnlStale = pnl.rows.length > 0 && pnlRows.length === 0;
   // The commission detail brings the P&L of its own reading.
-  const takeFreshPnl = useCallback((rows: PnLRow[]) => setPnl({ rows, start: startDate, end: endDate }), [startDate, endDate]);
+  const pnlTaken = useRef(0);
+  const takeFreshPnl = useCallback((rows: PnLRow[]) => { pnlTaken.current += 1; setPnl({ rows, start: startDate, end: endDate }); }, [startDate, endDate]);
   const [grossSalesData, setGrossSalesData] = useState<GrossSalesRow[]>([]);
   const [grossSalesGroupBy, setGrossSalesGroupBy] = useState<'product' | 'customer' | 'salesman'>('product');
   const [custBalanceData, setCustBalanceData] = useState<CustomerBalanceRow[]>([]);
@@ -489,10 +490,13 @@ export default function Reports() {
   const fetchPnL = useCallback(async () => {
     if (!startDate || !endDate) { setPnl(NO_PNL); reportLoaded('financial:pnl'); return; }
     const seq = reportLoadSeq.current;
+    const taken = pnlTaken.current;
     // P&L is a fixed handful of line items, far below the row cap, whose function order is the
     // order the cards show; one call keeps that order.
     const { data, error } = await supabase.rpc('get_bottom_line_pnl', { p_start_date: startDate, p_end_date: endDate });
     if (seq !== reportLoadSeq.current) return;
+    // The commission detail brought its P&L while this was on its way: the page keeps matching the detail.
+    if (taken !== pnlTaken.current) { reportLoaded('financial:pnl'); return; }
     if (error) {
       setPnl(NO_PNL);
       markReportFailed('financial:pnl');

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
 import Badge, { type BadgeVariant } from '../ui/Badge';
 import Button from '../ui/Button';
@@ -6,9 +6,8 @@ import DataTable, { type Column } from '../ui/DataTable';
 import { LoadFailedState } from '../ui/EmptyState';
 import Modal from '../ui/Modal';
 import { supabase, assertRpcResult } from '../../lib/db';
-import { parseLocalDate } from '../../lib/dateUtils';
 import { formatExactCents } from '../../lib/money';
-import { entryLabel, readPnlCommissionDetail, searchEntries, type PnlCommissionDetail as Detail, type PnlCommissionEntry } from '../../lib/pnlCommissionDetail';
+import { entryLabel, readPnlCommissionDetail, searchEntries, sumCents, type PnlCommissionDetail as Detail, type PnlCommissionEntry } from '../../lib/pnlCommissionDetail';
 import { Sentry } from '../../lib/sentry';
 import { toSentryError } from '../../lib/sentryError';
 import type { PnLRow } from '../../types';
@@ -16,9 +15,24 @@ import type { PnLRow } from '../../types';
 const PAGE = 200;
 const SEARCH_FROM = 10;
 const LINK = 'text-crx-green font-medium underline underline-offset-2 hover:text-crx-green-hover rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-crx-green';
-const money = (cents: number) => formatExactCents(BigInt(cents));
-const day = (date: string) => parseLocalDate(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const money = (cents: number | bigint) => formatExactCents(BigInt(cents));
+/** Read as written: a year such as 0027 stays 27. */
+const day = (date: string) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
 const LABEL_TONE: Record<ReturnType<typeof entryLabel>, BadgeVariant> = { Earned: 'default', 'Taken back': 'warning', 'Given back': 'info' };
+
+/**
+ * Tab from a place that only holds focus (its button went away) when nothing after it can take focus: on to the
+ * dialog's first control. Left alone, the browser would move focus out of the dialog.
+ */
+function keepTabInside(e: KeyboardEvent<HTMLElement>) {
+  const from = e.target as HTMLElement;
+  if (e.key !== 'Tab' || e.shiftKey || from.tabIndex !== -1) return;
+  const stops = Array.from(from.closest('[role="dialog"]')?.querySelectorAll<HTMLElement>('a[href], button:not(:disabled), input:not(:disabled)') ?? []);
+  if (stops.length === 0 || stops.some((stop) => from.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING)) return;
+  e.preventDefault();
+  e.stopPropagation();
+  stops[0].focus();
+}
 
 const EntryBadge = ({ entry }: { entry: PnlCommissionEntry }) => {
   const label = entryLabel(entry);
@@ -78,6 +92,11 @@ function Entries({ detail, datesReversed }: { detail: Detail; datesReversed: boo
   const [limit, setLimit] = useState(PAGE);
   const found = useMemo(() => searchEntries(detail.entries, search), [detail, search]);
   const shown = useMemo(() => found.slice(0, limit), [found, limit]);
+  const count = useRef<HTMLSpanElement>(null);
+  const showMore = () => {
+    if (limit + PAGE >= found.length) count.current?.focus();  // the button that was pressed goes away
+    setLimit(limit + PAGE);
+  };
   return (
     <div>
       <DataTable
@@ -94,13 +113,13 @@ function Entries({ detail, datesReversed }: { detail: Detail; datesReversed: boo
       />
       {search.trim() !== '' && found.length > 0 && (
         <p className="mt-3 text-sm text-secondary">
-          {found.length} matching {found.length === 1 ? 'entry' : 'entries'}, net <span className="tabular-nums">{money(found.reduce((s, e) => s + e.amount_cents, 0))}</span>
+          {found.length} matching {found.length === 1 ? 'entry' : 'entries'}, net <span className="tabular-nums">{money(sumCents(found))}</span>
         </p>
       )}
-      {found.length > shown.length && (
+      {found.length > PAGE && (
         <div className="mt-3 flex flex-wrap items-center gap-3 text-sm text-secondary">
-          <span>Showing {shown.length} of {found.length} entries. The totals above include all of them.</span>
-          <Button variant="secondary" onClick={() => setLimit((n) => n + PAGE)}>Show more</Button>
+          <span ref={count} tabIndex={-1} className="focus:outline-none">Showing {shown.length} of {found.length} entries. The totals above include all of them.</span>
+          {found.length > shown.length && <Button variant="secondary" onClick={showMore}>Show more</Button>}
         </div>
       )}
     </div>
@@ -182,7 +201,7 @@ export default function PnlCommissionDetail({ startDate, endDate, shownPnl, onCl
 
   return (
     <Modal open onClose={onClose} size="large" title="Commissions" subtitle={`${day(startDate)} to ${day(endDate)}`}>
-      <div ref={body} tabIndex={-1} className="phone-touch space-y-5 focus:outline-none" aria-busy={!detail && !failed}>
+      <div ref={body} tabIndex={-1} onKeyDown={keepTabInside} className="phone-touch space-y-5 focus:outline-none" aria-busy={!detail && !failed}>
         {failed ? <LoadFailedState title="The commission detail could not be loaded" onRetry={retry} /> : !detail ? (
           <div className="space-y-3" aria-hidden="true">
             <div className="h-20 rounded-lg bg-gray-100 motion-safe:animate-pulse" />

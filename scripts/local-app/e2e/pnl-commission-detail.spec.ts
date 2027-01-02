@@ -37,6 +37,11 @@ const noSidewaysScroll = async (page: Page, at: string) =>
   expect(await page.evaluate(() => (document.documentElement.scrollWidth <= document.documentElement.clientWidth ? [] : ['the page', ...Array.from(document.querySelectorAll('main *'))
     .filter((el) => el.getBoundingClientRect().right > document.documentElement.clientWidth + 1).slice(0, 4).map((el) => `${el.tagName}.${el.className}`)])), `no sideways scroll ${at}`).toEqual([]);
 const entryRows = (page: Page) => dialog(page).getByRole('table').getByRole('row').filter({ hasNot: page.getByRole('columnheader') });
+/** Leaves only this rep's entries, so a copy with more than a page of older ones cannot hide them. */
+async function onlyRep(page: Page, repName: string) {
+  const search = dialog(page).getByPlaceholder('Search rep, order, job or invoice');
+  if (await search.count() > 0) await search.fill(repName);
+}
 /** Asked again while the table is being swapped for the phone list, when the target is briefly gone. */
 const tall = (target: Locator, at: string) => expect.poll(async () => (await target.boundingBox())?.height ?? 0, `touch height ${at}`).toBeGreaterThanOrEqual(44);
 
@@ -69,6 +74,7 @@ test('the P&L shows cents, and Commissions opens to the entries that make it up'
   await page.keyboard.press('Enter');
   await expect(dialog(page)).toContainText(`${spoken(start)} to ${spoken(today)}`);
   await expectTotals(page, plus(18540, -1438));
+  await onlyRep(page, fixture.repName);
   const mine = entryRows(page).filter({ hasText: fixture.repName });
   const [o1, o2, i1, i2] = [fixture.orderNumber(first), fixture.orderNumber(second), fixture.invoiceNumber(first), fixture.invoiceNumber(second)];
   const seen = async () => (await mine.allTextContents()).map((t) => t.replaceAll(' (opens in a new tab)', '')).sort();
@@ -91,6 +97,7 @@ test('the P&L shows cents, and Commissions opens to the entries that make it up'
     await page.screenshot({ path: test.info().outputPath(`pnl-${width}.png`), fullPage: true });
     await openers(page).nth(1).click();
     await expectTotals(page, plus(18540, -1438));
+    await onlyRep(page, fixture.repName);
     await expect(dialog(page).getByText(fixture.repName).first()).toBeVisible();
     const search = dialog(page).getByPlaceholder('Search rep, order, job or invoice');
     if (width < 768 && await search.count() > 0) await tall(search, `search at ${width}`);
@@ -116,6 +123,7 @@ test('the P&L shows cents, and Commissions opens to the entries that make it up'
   await expect(page.getByText(net(16566), { exact: true })).toHaveCount(2);
   await openers(page).nth(1).click();
   await expectTotals(page, plus(18540, -1974));
+  await onlyRep(page, fixture.repName);
   expect(await seen()).toEqual([...listed, row('Taken back', o2, '-', -1736), row('Given back', o2, '-', 1200)].sort());
   await page.screenshot({ path: test.info().outputPath('detail-given-back.png') });
 
@@ -141,12 +149,14 @@ test('an old sale returned now, an empty period, a failed and a late answer', as
   await openPnl(page, oldStart, oldEnd);
   await openers(page).first().click();
   await expectTotals(page, [before[0][0] + 16640, before[0][1]]);
+  await onlyRep(page, fixture.repName);
   await expect(entryRows(page).filter({ hasText: fixture.repName })).toHaveCount(1);
   await page.keyboard.press('Escape');
 
   await openPnl(page, start, today);
   await openers(page).first().click();
   await expectTotals(page, [before[1][0], before[1][1] - 1200]);
+  await onlyRep(page, fixture.repName);
   const mine = entryRows(page).filter({ hasText: fixture.repName });
   await expect(mine).toHaveCount(1);
   await expect(mine).toContainText('Taken back');
@@ -173,7 +183,7 @@ test('an old sale returned now, an empty period, a failed and a late answer', as
   await expectTotals(page, [before[1][0], before[1][1] - 1200]);
   await page.keyboard.press('Escape');
 
-  // An answer for these dates arrives after they were changed.
+  // An answer for these dates arrives after the window was closed and the dates were changed.
   let release = () => {};
   const held = new Promise<void>((done) => { release = done; });
   await page.route(DETAIL, async (route) => { const answer = await route.fetch(); await held; await route.fulfill({ response: answer }).catch(() => {}); });
@@ -183,7 +193,9 @@ test('an old sale returned now, an empty period, a failed and a late answer', as
   await page.getByLabel('Start Date').fill('2001-01-01');
   await page.getByLabel('End Date').fill('2001-01-31');
   await expect(openers(page).first()).toBeEnabled();
+  const arrived = page.waitForEvent('requestfinished', (r) => r.url().includes('get_pnl_commission_detail'));
   release();
+  await arrived;
   await page.unroute(DETAIL);
   await expect(dialog(page)).toHaveCount(0);
   await expect(page.getByText('$0.00', { exact: true })).toHaveCount(10);

@@ -24,7 +24,7 @@ Reproduced on that Dev before any change, each job billed both ways on a real mi
 | S3 | **Not asked about:** the grower's own product, a product marked as given at $0, a line with 0 sprayed, a service that charges nobody on the split, a split without a source job. |
 | S4 | **A list price is the one of the job's first spray day,** at each farm's own level, its level now, read with the two functions Create Invoice uses (`_field_work_price_on`, `_farm_level_price`). A list price that day that is not whole cents, or none, is no price, as there. A split without a job reads today's, as before. |
 | S5 | **A product's price typed on a line stays for every farm on it** (Mason, 2027-01-01, typed-price decision). The page says so at the box and on the saved result, and a later save that changed a price lists it, with the words a field invoice made by hand uses. One farm's own typed price is marked as that. |
-| S6 | **A product marked as given at $0** bills $0 on every split, also when it had a price on the spray day. A price typed on it is refused, as on every invoice. |
+| S6 | **A product marked as given at $0** bills $0 on every split, also when it had a price on the spray day or stands in a quote. A price typed on it is refused, as on every invoice. |
 
 ## Who, and every other way in
 - Who may save a split does not change: active admins and sales reps with the page on. The public function and its checks run before S1, so nobody else learns what a job holds.
@@ -40,7 +40,7 @@ Reproduced on that Dev before any change, each job billed both ways on a real mi
 - **Undo:** `scripts/smoke/split-billing-like-create-invoice-reverse.sql`, after the screen.
 
 ## Delivery
-One PR into `Dev` with the database and the page: each works with the other's earlier version. At the release the database goes first, as always.
+One PR into `Dev` with the database and the page: each works with the other's earlier version. At the release the database goes first, as always. This file does not need `20270507050000`, which waits for the new app.
 
 ## Proof cases
 Numbers are those in `scripts/smoke/prove-split-billing-like-create-invoice-real-schema.mjs`.
@@ -81,8 +81,8 @@ One cold read by Astra (gpt-6.3-astra, high), 2027-01-01, with the contract, the
 **Not so, or already proven**
 - 2, 18: a product marked as given at $0 can't have a cost or a list price (constraints), and its invoice line refuses any price (`PRICE_FIXED_AT_ZERO`, case 2g).
 - 14: a job line's quantity can't be blank. 17: the page sends one form of an id, and the lines are then compared as stored.
-- 31: a repeat gives back only the person's own finished save. 32: the earlier refusals are about a split, not a job. 35: a trigger refuses tank jobs (case 2m), and case 3a is the page check.
-- 36: page tests and a browser walk go through it. 37, 38: the activity list shows the name of who did it and hides billing entries as before. 28, 29, 33, 46, 52: the functions, policies and tests named there exist and were not in the packet; the prover runs on the whole schema.
+- 31: a repeat gives back the finished save with the same key and the same request, as before this change. 32: the earlier refusals are about a split, not a job. 35: a trigger refuses tank jobs (case 2m), and case 3a is the page check.
+- 36: page tests and a browser walk go through it. 37, 38: the activity list shows the name of who did it. Staff who can read a job see the entry, now with the products and amounts that are not on the split, and no price. 28, 29, 33, 46, 52: the functions, policies and tests named there exist and were not in the packet; the prover runs on the whole schema.
 
 **Kept as it is**
 - 6, 8, 9: an amount or acres other than what was sprayed is warned about on the page (Mason, 2026-12-25: warn). 10: two service lines are both on the page. 15, 16, 27, 30: as in Create Invoice, or under Known limits.

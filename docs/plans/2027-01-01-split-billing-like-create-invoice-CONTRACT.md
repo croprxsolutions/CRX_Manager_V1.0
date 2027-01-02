@@ -81,7 +81,7 @@ One cold read by Astra (gpt-6.3-astra, high), 2027-01-01, with the contract, the
 **Not so, or already proven**
 - 14: a job line's quantity can't be blank. 17: the page sends one form of an id, and the lines are then compared as stored.
 - 31: a repeat gives back the finished save with the same key and the same request, as before this change. 32: the earlier refusals are about a split, not a job. 35: a trigger refuses tank jobs (case 2m), and case 3a is the page check.
-- 36: page tests and a browser walk go through it. 37, 38: the activity list shows the name of who did it. Staff who can read a job see the entry, now with the products and amounts that are not on the split, and no price. 28, 29, 33, 46, 52: the functions, policies and tests named there exist and were not in the packet; the prover runs on the whole schema.
+- 36: page tests and a browser walk go through it. 37, 38: the activity list shows the name of who did it. Admins, sales reps and Billing Office see the entry, now with the products and amounts that are not on the split, and no price. 28, 29, 33, 46, 52: the functions, policies and tests named there exist and were not in the packet; the prover runs on the whole schema.
 
 **Kept as it is**
 - 6, 8, 9: an amount or acres other than what was sprayed is warned about on the page (Mason, 2026-12-25: warn). 10: two service lines are both on the page. 15, 16, 27, 30: as in Create Invoice, or under Known limits.

@@ -173,7 +173,12 @@ describe('sanitizeError', () => {
       .toBe('Nothing was saved. "Post-Emergence" is already a choice');
   });
 
-  it.each(['QUOTE_RESEND_REQUIRED', 'SPLIT_CHEMICAL_PRICE_UNRESOLVED', 'SPLIT_CHEMICAL_BELOW_COST', 'SPLIT_LEFT_OFF', 'FIELD_APP_QUOTE_PRICE_CONFLICT', 'FIELD_APP_QUOTE_PRICE_CHANGED'])('shows what %s says about the quote, without the code', (code) => {
+  it('a split that leaves something off its job says what, in words', () => {
+    expect(sanitizeError({ message: "SPLIT_LEFT_OFF: Not on this split: Mix (10 gal). Saving closes the job, so it can't be billed later." }))
+      .toBe("Nothing was saved. Not on this split: Mix (10 gal). Saving closes the job, so it can't be billed later.");
+  });
+
+  it.each(['QUOTE_RESEND_REQUIRED', 'SPLIT_CHEMICAL_PRICE_UNRESOLVED', 'SPLIT_CHEMICAL_BELOW_COST', 'FIELD_APP_QUOTE_PRICE_CONFLICT', 'FIELD_APP_QUOTE_PRICE_CHANGED'])('shows what %s says about the quote, without the code', (code) => {
     expect(sanitizeError({ message: `${code}: the quote price of Mix for North Farm is below cost. Correct the quote.` }))
       .toBe('Nothing was saved. The quote price of Mix for North Farm is below cost. Correct the quote.');
   });

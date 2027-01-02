@@ -135,6 +135,9 @@ interface ResultShare {
   typed?: 'every' | 'this';
 }
 
+/** What a saved split charges, by farm and product: every price, and those a later save reports when they changed. */
+interface SavedPrices { invoices: string; farms: number; all: LinePrices; told: LinePrices }
+
 let uidCounter = 0;
 function nextUid(): string {
   // Client-only React list key for a line row (not a security token / idempotency key).
@@ -198,7 +201,7 @@ function leftOffOf(err: unknown): { said: string; keys: string[] } | null {
   if (!said) return null;
   try {
     const keys: unknown = JSON.parse(String((err as { details?: unknown }).details));
-    return Array.isArray(keys) && keys.length > 0 && keys.every((k) => typeof k === 'string') ? { said, keys } : null;
+    return Array.isArray(keys) && keys.length > 0 && keys.every((k) => typeof k === 'string') ? { said: said.replace(/[\p{Cc}\p{Cf}]+/gu, ' '), keys } : null;
   } catch {
     return null;
   }
@@ -357,7 +360,7 @@ function FieldAppSplitInvoiceEditor() {
   /** What they said may be left off, and for which job. */
   const leftOffOkRef = useRef<{ jobId: string; keys: string[] }>({ jobId: '', keys: [] });
   /** Each farm's product prices as the last readback had them, to say which ones a later save changed. */
-  const pricesRef = useRef<{ invoices: string; prices: LinePrices } | null>(null);
+  const pricesRef = useRef<SavedPrices | null>(null);
   const [posting, setPosting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [showPostConfirm, setShowPostConfirm] = useState(false);
@@ -840,16 +843,18 @@ function FieldAppSplitInvoiceEditor() {
     if (stale()) return false;
     setResultShares(shares);
     const farms = new Map(invoices.map((i) => [i.id, { id: i.customer_id, name: customerNamesRef.current[i.customer_id] || 'a farm' }]));
+    const pricesOf = (rows: Array<Record<string, unknown>>) => linePrices(rows.map((s) => (
+      { ...itemMap.get(s.invoice_item_id as string), unit_price_cents: Number(s.unit_price_cents ?? 0), price_source: s.base_price_source })), '', farms);
+    const rows = shareRows as Array<Record<string, unknown>>;
     // A price typed for one farm is what the person just did, so it is not repeated to them.
-    pricesRef.current = { invoices: memberNames(invoices), prices: linePrices((shareRows as Array<Record<string, unknown>>).filter((s) => s.price_mode !== 'override')
-      .map((s) => ({ ...itemMap.get(s.invoice_item_id as string), unit_price_cents: Number(s.unit_price_cents ?? 0), price_source: s.base_price_source })), '', farms) };
+    pricesRef.current = { invoices: memberNames(invoices), farms: farms.size, all: pricesOf(rows), told: pricesOf(rows.filter((s) => s.price_mode !== 'override')) };
     acceptVersions();
     return true;
   }, []);
 
-  const sayChangedPrices = (before: { prices: LinePrices } | null) => {
+  const sayChangedPrices = (before: SavedPrices | null) => {
     const now = pricesRef.current;
-    const changed = before && now && changedPricesMessage(now.invoices, before.prices, now.prices);
+    const changed = before && now && changedPricesMessage(now.invoices, before.all, now.told, now.farms);
     if (changed && shownRef.current) toast('warning', changed, { sticky: true });
   };
 

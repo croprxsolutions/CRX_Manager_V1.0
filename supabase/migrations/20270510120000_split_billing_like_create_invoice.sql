@@ -10,7 +10,7 @@
 --      p_invoice.left_off_ok. Then it saves, and the activity entry of the save says what is not on the split.
 --   2. a list price is the one of the first spray day, at each farm's own level.
 --   For every split:
---   3. a product marked as given at $0 bills $0, as on Create Invoice. It was refused before, as a product without a price.
+--   3. a product marked as given at $0 is still refused (Mason, 2026-12-21: later, with blend tickets), now in words that say to take it off.
 --
 -- NOT CHANGED: quotes, typed prices, service rates, how a line is shared, the public function with its checks and retry key, posting, owner,
 --   grants, settings and every row. A saved draft keeps its prices until it is saved again.
@@ -45,11 +45,13 @@ DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
       ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '41316bfb88ccc3fe796e5eeb80925e98'),
+      ('public.save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '4a36aa971f6bda51eb08dd178a5255ba'),
       ('public._is_no_cost_item(uuid)', 'e21ff74726d228714736feffc90bb1a3'),
       ('public._field_work_price_on(uuid,date)', 'c174338df578bf9ee6909ebd3dfaa14b'),
       ('public._farm_level_price(integer,numeric,numeric,numeric)', '39cd8c34bb35757ac88c39e4eda2a19b'),
       ('public._job_line_sprayed_qty_20270418(uuid,numeric)', 'cbec39dfe5e62045cf0afc572b0ac478'),
-      ('public.resolve_field_app_chemical_price(uuid,uuid[],integer,bigint,uuid[],date)', '2f6fe91f7c639d953e3d8c525c06f168')) AS pin(sig, body_md5)
+      ('public.resolve_field_app_chemical_price(uuid,uuid[],integer,bigint,uuid[],date)', '2f6fe91f7c639d953e3d8c525c06f168'),
+      ('public._field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', '3181dc0d98ec1c84fac949dc8b292d8a')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];
@@ -62,6 +64,19 @@ BEGIN
   END IF;
 END
 $preflight$;
+
+DO $others$
+BEGIN
+  IF (SELECT count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname = '_save_field_app_split_invoice_impl') <> 1 THEN
+    RAISE EXCEPTION 'SPLIT_LIKE_PREFLIGHT: there is another function named _save_field_app_split_invoice_impl';
+  END IF;
+  -- The fee read from before or after 20270507050000: both give rate_per_acre_cents.
+  IF NOT EXISTS (SELECT 1 FROM pg_proc p WHERE p.oid = to_regprocedure('public.compute_application_service_fee(uuid,uuid,numeric,integer)')
+                  AND md5(replace(p.prosrc, chr(13), '')) IN ('de29f41a9e73b4f6ad4d58490b438f0e', '6d42a10753c1e6324d2bf8c579e67f9a')) THEN
+    RAISE EXCEPTION 'SPLIT_LIKE_PREFLIGHT: compute_application_service_fee is not a body this file was written against';
+  END IF;
+END
+$others$;
 
 -- 20270508160000's body with the three changes above.
 CREATE OR REPLACE FUNCTION public._save_field_app_split_invoice_impl(p_billing_set_id uuid, p_source_job_id uuid, p_invoice jsonb, p_fields jsonb, p_lines jsonb, p_performed_by uuid, p_application_service_id uuid, p_idempotency_key text, p_request_hash text)
@@ -796,6 +811,12 @@ BEGIN
           INTO v_inv_unit, v_form, v_line_unit_cost
           FROM products p WHERE p.id = v_product_id;
 
+        -- A split doesn't bill a product marked as given at $0 yet (Mason, 2026-12-21). Say so: no quote, price or admin would help.
+        IF public._is_no_cost_item(v_product_id) THEN
+          RAISE EXCEPTION 'SPLIT_CHEMICAL_PRICE_UNRESOLVED: % is given at $0, and a split can''t bill that yet. Take it off this split, then save again.',
+            (SELECT p.product_name FROM products p WHERE p.id = v_product_id) USING ERRCODE = 'invalid_parameter_value';
+        END IF;
+
         -- Per-customer price map (Option B): each billing-set member priced at their OWN
         -- assigned_tier, and from their OWN sent quote only (KI-81, Mason 2026-11-17). resolve_field_app_chemical_price() naturally makes manual/quote shared
         -- (tier-independent) and only the tier fallback per-customer, so a manual/quote line
@@ -806,7 +827,7 @@ BEGIN
                  resolve_field_app_chemical_price(
                     v_product_id, ARRAY(SELECT jsonb_array_elements_text(v_member_fields -> m.cust)::uuid),
                     COALESCE((SELECT c.assigned_tier FROM customers c WHERE c.id = m.cust::uuid), 1),
-                    v_chem_manual, CASE WHEN m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])) OR public._is_no_cost_item(v_product_id) THEN '{}'::uuid[] ELSE ARRAY[m.cust::uuid] END,  -- KI-81: a typed per-person price skips their quote
+                    v_chem_manual, CASE WHEN m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])) THEN '{}'::uuid[] ELSE ARRAY[m.cust::uuid] END,  -- KI-81: a typed per-person price skips their quote
                     -- KI-81: on the date this grower's child invoice carries (the job's date first).
                     COALESCE(v_job_app_date, (p_invoice->>'invoice_date')::date,
                              (SELECT i.invoice_date FROM invoices i
@@ -818,10 +839,10 @@ BEGIN
           INTO v_chem_res_map
           FROM unnest(v_members) AS m(cust);
         -- A job's list price is the one of its first spray day, as Create Invoice reads it (_job_farm_prices), not today's. One that is not
-        -- whole cents is no price there, and none (0) here; a product given at $0 is $0, whatever it cost that day.
+        -- whole cents is no price there, and none (0) here.
         IF p_source_job_id IS NOT NULL THEN
           SELECT jsonb_object_agg(r.key, CASE WHEN r.value->>'price_source' = 'tier'
-                   THEN r.value || jsonb_build_object('unit_price_cents', CASE WHEN l.price = round(l.price, 2) AND NOT public._is_no_cost_item(v_product_id) THEN (l.price * 100)::bigint ELSE 0 END)
+                   THEN r.value || jsonb_build_object('unit_price_cents', CASE WHEN l.price = round(l.price, 2) THEN (l.price * 100)::bigint ELSE 0 END)
                    ELSE r.value END)
             INTO v_chem_res_map
             FROM jsonb_each(v_chem_res_map) AS r
@@ -841,30 +862,28 @@ BEGIN
         -- bill $0, be flagged suppressed_zero_total, and STILL post — consuming inventory + RUP records
         -- with NO receivable and no operator signal. Require a real positive price for EVERY member. A
         -- manual override (already validated > 0 above) resolves the same for everyone, so it passes.
-        -- A product marked as given at $0 is $0 for everyone, as on Create Invoice.
-        IF v_chem_manual IS NULL AND NOT public._is_no_cost_item(v_product_id) AND EXISTS (
+        IF v_chem_manual IS NULL AND EXISTS (
           SELECT 1 FROM unnest(v_members) AS m(cust)
            WHERE COALESCE((v_chem_price_map->>m.cust)::bigint, 0) <= 0
              AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])))  -- KI-81: their typed price bills
         ) THEN
-          RAISE EXCEPTION 'SPLIT_CHEMICAL_PRICE_UNRESOLVED: % has no price for %. Correct the quote there, or %, then save again.',
+          RAISE EXCEPTION 'SPLIT_CHEMICAL_PRICE_UNRESOLVED: % has no price for %. Correct the quote there, or ask an admin%, then save again.',
             COALESCE((SELECT p.product_name FROM products p WHERE p.id = v_product_id), 'A product'),
             (SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM unnest(v_members) AS m(cust) JOIN customers c ON c.id = m.cust::uuid
               WHERE COALESCE((v_chem_price_map->>m.cust)::bigint, 0) <= 0 AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[]))))
               || CASE WHEN p_source_job_id IS NOT NULL THEN ' on the day this job was sprayed' ELSE '' END,
             -- A list price set today is not the spray day's.
-            CASE WHEN p_source_job_id IS NULL THEN 'ask an admin to set the product''s list price' ELSE 'type a price for that farm' END
+            CASE WHEN p_source_job_id IS NULL THEN ' to set the product''s list price' ELSE '' END
             USING ERRCODE = 'invalid_parameter_value';
         END IF;
         -- Below cost at a farm's own price: refused here by name. The lines' own check refuses it too, but knows no farm.
         IF v_chem_manual IS NULL AND EXISTS (
           SELECT 1 FROM unnest(v_members) AS m(cust), products p
            WHERE p.id = v_product_id AND (v_chem_price_map->>m.cust)::bigint < ROUND(p.current_cost * 100) AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])))) THEN
-          RAISE EXCEPTION 'SPLIT_CHEMICAL_BELOW_COST: The price of % for % is below cost. Correct the farm''s quote%, or the product''s cost if that is wrong, then save again.',
+          RAISE EXCEPTION 'SPLIT_CHEMICAL_BELOW_COST: The price of % for % is below cost. Correct the farm''s quote or price level, or the product''s cost if that is wrong, then save again.',
             COALESCE((SELECT p.product_name FROM products p WHERE p.id = v_product_id), 'A product'),
             (SELECT string_agg(c.farm_name, ' and ' ORDER BY c.farm_name) FROM unnest(v_members) AS m(cust) JOIN customers c ON c.id = m.cust::uuid JOIN products p ON p.id = v_product_id
-              WHERE (v_chem_price_map->>m.cust)::bigint < ROUND(p.current_cost * 100) AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[])))),
-            CASE WHEN p_source_job_id IS NULL THEN ' or price level' ELSE ', type a price for that farm' END
+              WHERE (v_chem_price_map->>m.cust)::bigint < ROUND(p.current_cost * 100) AND NOT (m.cust = ANY (COALESCE(v_caller_override, '{}'::text[]))))
             USING ERRCODE = 'P0001';
         END IF;
 
@@ -1537,7 +1556,7 @@ DO $postflight$
 DECLARE v_wrong text;
 BEGIN
   SELECT string_agg(pin.sig, ', ' ORDER BY pin.sig) INTO v_wrong FROM (VALUES
-      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '179f0d294bef9161289214bc0895d8c3')) AS pin(sig, body_md5)
+      ('public._save_field_app_split_invoice_impl(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text,text)', '766e6457c74c47d9949d9e3e6aac20ca')) AS pin(sig, body_md5)
     LEFT JOIN pg_proc p ON p.oid = to_regprocedure(pin.sig)
    WHERE p.oid IS NULL OR md5(replace(p.prosrc, chr(13), '')) IS DISTINCT FROM pin.body_md5 OR p.proowner <> 'postgres'::regrole
       OR p.proconfig IS DISTINCT FROM ARRAY['search_path=public, pg_temp'];

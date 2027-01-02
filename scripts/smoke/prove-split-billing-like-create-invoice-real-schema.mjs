@@ -138,6 +138,17 @@ try {
   // ── Apply ──
   const wasElse = others();
   like('apply, statement by statement: refused', applyText(readText(`supabase/migrations/${STEM}.sql`)), /SPLIT_LIKE_PREFLIGHT: run this file as one transaction/);
+  // A changed helper, a second function of the name, and the older fee read.
+  const body = (sig) => scalar(`SELECT pg_get_functiondef('public.${sig}'::regprocedure);`);
+  for (const sig of ['save_field_app_split_invoice(uuid,uuid,jsonb,jsonb,jsonb,uuid,uuid,text)', '_field_work_price_on(uuid,date)', '_field_app_sent_quote_price_cents(uuid,uuid[],uuid[],date)', 'compute_application_service_fee(uuid,uuid,numeric,integer)']) {
+    const was = body(sig), mark = /AS (\$\w*\$)/.exec(was)[0];
+    assert.equal(applyText(`${was.replace(mark, () => `${mark}\n-- changed`)};`), 'done');
+    like(`apply, ${sig.split('(')[0]} changed: refused`, apply(), /^SPLIT_LIKE_PREFLIGHT: /);
+    assert.equal(applyText(`${was};`), 'done');
+  }
+  seedSql(`CREATE FUNCTION public.${IMPL}(p_one uuid) RETURNS jsonb LANGUAGE sql AS $f$ SELECT NULL::jsonb $f$;`);
+  like('apply, a second function of the name: refused', apply(), /^SPLIT_LIKE_PREFLIGHT: there is another function named/);
+  seedSql(`DROP FUNCTION public.${IMPL}(uuid);`);
   same('apply', apply(), 'applied');
   like('apply again: refused', apply(), /SPLIT_LIKE_PREFLIGHT: not the body/);
   same('apply: no other function changed', others(), wasElse);
@@ -182,14 +193,12 @@ try {
   both('2e a quote written between the planned and the sprayed day, beside a list price', J3, [chemical(Q)], 'Home 6 x 3000 = 18000, North 4 x 2250 = 9000');
   const LATE = product({ from: [null, null, null], history: [[5, [33, 30, 27]]] }), J6 = job([{ product: LATE }]);
   like('2f no list price on the spray day, Create Invoice', createInvoice(J6), /^JOB_FARM_PRICE_NEEDED/);
-  like('2f no list price on the spray day, Split Billing', split(J6, [chemical(LATE)]), /^SPLIT_CHEMICAL_PRICE_UNRESOLVED: .* has no price for .* on the day this job was sprayed\. Correct the quote there, or type a price for that farm, then save again\.$/);
+  like('2f no list price on the spray day, Split Billing', split(J6, [chemical(LATE)]), /^SPLIT_CHEMICAL_PRICE_UNRESOLVED: .* has no price for .* on the day this job was sprayed\. Correct the quote there, or ask an admin, then save again\.$/);
   const typed = (home, north) => split(J6, [chemical(LATE, { shares: [HOME, NORTH].map((customer_id, i) => ({ customer_id, price_mode: 'override', override_unit_price_cents: [home, north][i] })) })]);
   same('2f a price typed for each farm bills them, two prices', typed(3000, 3100), 'Home 6 x 3000 = 18000, North 4 x 3100 = 12400');
   same('2f and one price', typed(3000, 3000), 'Home 6 x 3000 = 18000, North 4 x 3000 = 12000');
   quote(NORTH, J6.spots[1], LATE, 22.5); same('2f the larger farm typed, the other on its quote', split(J6, [chemical(LATE, { shares: [{ customer_id: HOME, price_mode: 'override', override_unit_price_cents: 3000 }, { customer_id: NORTH }] })]), 'Home 6 x 3000 = 18000, North 4 x 2250 = 9000');
-  both('2g a product given at $0', J5, [chemical(A), chemical(FREE)], 'Home 6 x 3000 = 18000, Home 6 x 0 = 0, North 4 x 2400 = 9600, North 4 x 0 = 0');
-  const GIVEN = product({ name: 'Given', from: [30, 27, 24], history: [[5, [0, 0, 0]]], cost: 0, noCost: true }); both('2g given at $0 now, with a price on the spray day', job([{ product: A }, { product: GIVEN }]), [chemical(A), chemical(GIVEN)], 'Home 6 x 3000 = 18000, Home 6 x 0 = 0, North 4 x 2400 = 9600, North 4 x 0 = 0');
-  like('2g a price typed on it is refused', split(J5, [chemical(A), chemical(FREE, { manual_override: true, source_unit_price_cents: 1500 })]), /PRICE_FIXED_AT_ZERO/);
+  like('2g a product given at $0 is still refused, and says what to do', split(J5, [chemical(A), chemical(FREE)]), /^SPLIT_CHEMICAL_PRICE_UNRESOLVED: Given .* is given at \$0, and a split can't bill that yet\. Take it off this split, then save again\.$/);
   const NO_YEAR = job([{ product: A }], { serviced: true }); seedSql(`UPDATE public.jobs SET season = NULL WHERE id = '${NO_YEAR.id}';`);
   like('2g a job without a season: the charge asked about is read for the season it would be billed in', split(NO_YEAR, [chemical(A)]), /^SPLIT_LEFT_OFF/);
   same('2h a price typed on the line is for every farm', split(J2, [chemical(UP, { manual_override: true, source_unit_price_cents: 2250 })]), 'Home 6 x 2250 = 13500, North 4 x 2250 = 9000');
@@ -197,7 +206,7 @@ try {
   same('2j a split without a job reads today, as before', split({ id: null, spots: owned(J2) }, [chemical(UP)]), 'Home 6 x 3300 = 19800, North 4 x 2700 = 10800');
   same('2k a draft saved before keeps its prices until it is saved again', stored(draftSet), 'Home 6 x 3300 = 19800, North 4 x 2700 = 10800');
   same('2k saved again, the spray day\'s', split(draft, [chemical(UP)], { set: draftSet }), PAID_A);
-  const LOW = product({ cost: 31, history: [[5, [40, 40, 40]]] }); like('2l a spray-day price below cost is refused', split(job([{ product: LOW }]), [chemical(LOW)]), /is below cost\. Correct the farm's quote, type a price for that farm, or the product's cost if that is wrong, then save again\./);
+  const LOW = product({ cost: 31, history: [[5, [40, 40, 40]]] }); like('2l a spray-day price below cost is refused', split(job([{ product: LOW }]), [chemical(LOW)]), /is below cost\. Correct the farm's quote or price level, or the product's cost if that is wrong, then save again\./);
 
   const TANK = job([{ product: A }]); seedSql(`UPDATE public.jobs SET stock_path = 'batch' WHERE id = '${TANK.id}';`);
   like('2m a job that takes its stock from tanks is still not billed here', split(TANK, [chemical(A)]), /^BATCH_JOB_BILLING_FORBIDDEN/);

@@ -19,6 +19,7 @@ import { formatCents, formatExactUSD, formatUnitUSD, formatUSD } from '../lib/mo
 import { inventoryRowLeftOut, inventoryValueNote, summarizeInventoryValue } from '../lib/inventoryValue';
 import { parseDollarsToCentsSigned } from '../lib/parseCents';
 import LogbookReport from '../components/reports/LogbookReport';
+import PnlReport from '../components/reports/PnlReport';
 import RecordNumber from '../components/reports/RecordNumber';
 import ChemicalSaleHistory from '../components/reports/ChemicalSaleHistory';
 import { DATE_PRESETS } from '../lib/chemicalSaleHistory';
@@ -66,6 +67,7 @@ const BOOKED_SALES_NOTE = 'Booked sales: confirmed and fulfilled orders, includi
 // Profit by customer / product / month is profit; a rep keeps only their own commissions.
 const ADMIN_ONLY_PROFIT_TABS: ReadonlySet<ProfitTab> = new Set(['customer', 'product', 'revenue']);
 const NO_COMMISSIONS: CommissionRow[] = [];
+const NO_PNL: { rows: PnLRow[]; start: string; end: string } = { rows: [], start: '', end: '' };
 // A rep's own commission rows, without order_profit (profit is admin-only).
 // Price list columns; an admin's list adds current_cost through withAdminCosts (cost is admin-only).
 const PRICE_LIST_COLUMNS = 'id, product_name, sku, category, vendor, tier1_price, tier2_price, tier3_price, product_form, container_type, container_size, unit_size';
@@ -227,7 +229,13 @@ export default function Reports() {
   const markPaidKeys = useRef(new Map<string, { key: string; date: string }>());
 
   // ─── FINANCIAL data ─────────────────────────────────────────
-  const [pnlData, setPnlData] = useState<PnLRow[]>([]);
+  // The P&L with the dates it was loaded for. Under any other dates it is not shown, opened or exported.
+  const [pnl, setPnl] = useState<{ rows: PnLRow[]; start: string; end: string }>(NO_PNL);
+  const pnlRows = pnl.start === startDate && pnl.end === endDate ? pnl.rows : NO_PNL.rows;
+  const pnlStale = pnl.rows.length > 0 && pnlRows.length === 0;
+  // The commission detail brings the P&L of its own reading.
+  const pnlTaken = useRef(0);
+  const takeFreshPnl = useCallback((rows: PnLRow[]) => { pnlTaken.current += 1; setPnl({ rows, start: startDate, end: endDate }); }, [startDate, endDate]);
   const [grossSalesData, setGrossSalesData] = useState<GrossSalesRow[]>([]);
   const [grossSalesGroupBy, setGrossSalesGroupBy] = useState<'product' | 'customer' | 'salesman'>('product');
   const [custBalanceData, setCustBalanceData] = useState<CustomerBalanceRow[]>([]);
@@ -248,7 +256,7 @@ export default function Reports() {
     if (isAdmin || !ADMIN_ONLY_FINANCIAL_TABS.has(financialTab)) return;
     commissionRequestId.current += 1;
     setFinancialTab('customer_balance');
-    setPnlData([]);
+    setPnl(NO_PNL);
     setGrossSalesData([]);
     setCommBalanceData([]);
     setCommPaymentDetailData([]);
@@ -480,19 +488,22 @@ export default function Reports() {
   // rows then come back in one fixed sequence on every call, and no row can repeat or go
   // missing at a page seam (rows equal in every column are interchangeable).
   const fetchPnL = useCallback(async () => {
-    if (!startDate || !endDate) { setPnlData([]); reportLoaded('financial:pnl'); return; }
+    if (!startDate || !endDate) { setPnl(NO_PNL); reportLoaded('financial:pnl'); return; }
     const seq = reportLoadSeq.current;
+    const taken = pnlTaken.current;
     // P&L is a fixed handful of line items, far below the row cap, whose function order is the
     // order the cards show; one call keeps that order.
     const { data, error } = await supabase.rpc('get_bottom_line_pnl', { p_start_date: startDate, p_end_date: endDate });
     if (seq !== reportLoadSeq.current) return;
+    // The commission detail brought its P&L while this was on its way: the page keeps matching the detail.
+    if (taken !== pnlTaken.current) { reportLoaded('financial:pnl'); return; }
     if (error) {
-      setPnlData([]);
+      setPnl(NO_PNL);
       markReportFailed('financial:pnl');
       toast('error', `P&L failed: ${error.message}`);
       return;
     }
-    setPnlData(assertRpcResult<PnLRow[]>(data, 'get_bottom_line_pnl'));
+    setPnl({ rows: assertRpcResult<PnLRow[]>(data, 'get_bottom_line_pnl'), start: startDate, end: endDate });
     reportLoaded('financial:pnl');
   }, [startDate, endDate, toast, reportLoaded, markReportFailed]);
 
@@ -1251,7 +1262,7 @@ export default function Reports() {
   const handleFinancialCSV = () => {
     if (!isAdmin && ADMIN_ONLY_FINANCIAL_TABS.has(financialTab)) return;
     if (financialTab === 'pnl') {
-      exportToCSV(pnlData as unknown as Record<string, unknown>[], [
+      exportToCSV(pnlRows as unknown as Record<string, unknown>[], [
         { key: 'line_item', header: 'Line Item' },
         { key: 'amount', header: 'Amount', format: fmtCSV },
         { key: 'pct_of_revenue', header: '% of Revenue', format: (v) => `${Number(v).toFixed(1)}%` },
@@ -1446,12 +1457,6 @@ export default function Reports() {
     { key: 'orders', header: 'Orders', sortable: true },
   ];
 
-  const pnlCols: Column<PnLRow>[] = [
-    { key: 'line_item', header: 'Line Item', render: (r) => <span className={r.line_item === 'Net Profit' || r.line_item === 'Revenue' ? 'font-bold text-nav-dark' : ''}>{r.line_item}</span> },
-    { key: 'amount', header: 'Amount', render: (r) => <span className={`font-mono ${r.line_item === 'Net Profit' ? 'text-crx-green font-bold text-lg' : ''}`}>{fmt(r.amount)}</span> },
-    { key: 'pct_of_revenue', header: '% of Revenue', render: (r) => `${r.pct_of_revenue.toFixed(1)}%` },
-  ];
-
   const grossSalesCols: Column<GrossSalesRow>[] = [
     { key: 'group_name', header: grossSalesGroupBy.charAt(0).toUpperCase() + grossSalesGroupBy.slice(1), sortable: true, render: (r) => <span className="font-medium text-nav-dark">{r.group_name}</span> },
     { key: 'total_revenue', header: 'Booked Sales', sortable: true, render: (r) => <span className="font-mono">{fmt(r.total_revenue)}</span> },
@@ -1639,7 +1644,7 @@ export default function Reports() {
           <label className="block text-xs font-medium text-secondary mb-1">End Date</label>
           <input type="date" aria-label="End Date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="px-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green" />
         </div>
-        <div className="flex gap-1.5">
+        <div className="flex flex-wrap gap-1.5">
           {[
             { key: 'all', label: 'All Time' },
             { key: 'this_season', label: 'This Season' },
@@ -1775,7 +1780,7 @@ export default function Reports() {
       {/* ═══ FINANCIAL ═══ */}
       {category === 'financial' && (
         <>
-          <div className="flex gap-1 bg-gray-100 p-1 rounded-lg w-fit">
+          <div className="flex max-w-full flex-wrap gap-1 bg-gray-100 p-1 rounded-lg w-fit">
             {financialTabs.map((t) => (
               <button key={t.key} onClick={() => setFinancialTab(t.key)} className={`px-4 py-2 text-sm font-medium rounded-md transition-colors ${financialTab === t.key ? 'bg-white text-nav-dark shadow-sm' : 'text-secondary hover:text-nav-dark'}`}>
                 {t.label}
@@ -1783,23 +1788,13 @@ export default function Reports() {
             ))}
           </div>
 
-          {dateFilterBar(handleFinancialCSV, reportFailed || (isAdmin && financialTab === 'commission_balance' && !commissionExportReady))}
+          {dateFilterBar(handleFinancialCSV, reportFailed || (financialTab === 'pnl' && pnlStale) || (isAdmin && financialTab === 'commission_balance' && !commissionExportReady))}
 
           {reportFailedBanner}
 
-          {/* P&L summary cards */}
-          {isAdmin && financialTab === 'pnl' && pnlData.length > 0 && (
-            <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
-              {pnlData.map((row) => (
-                <Card key={row.line_item}>
-                  <div className="text-center">
-                    <p className="text-xs text-secondary mb-1">{row.line_item}</p>
-                    <p className={`text-lg font-bold font-mono ${row.line_item === 'Net Profit' ? 'text-crx-green' : 'text-nav-dark'}`}>{fmt(row.amount)}</p>
-                    <p className="text-xs text-secondary">{row.pct_of_revenue.toFixed(1)}% of revenue</p>
-                  </div>
-                </Card>
-              ))}
-            </div>
+          {isAdmin && financialTab === 'pnl' && (reportFailed
+            ? <Button variant="secondary" loading={loading} onClick={() => { void fetchFinancial(); }}>Try again</Button>
+            : <PnlReport key={`${startDate}:${endDate}`} rows={pnlRows} startDate={startDate} endDate={endDate} loading={loading || pnlStale} onFreshPnl={takeFreshPnl} />
           )}
 
           {isAdmin && financialTab === 'commission_balance' && commissionAsOfDate && (
@@ -1817,9 +1812,8 @@ export default function Reports() {
             </div>
           )}
 
-          {!reportFailed && <Card padding={false}>
+          {!reportFailed && financialTab !== 'pnl' && <Card padding={false}>
             <div className="p-5">
-              {isAdmin && financialTab === 'pnl' && <DataTable data={pnlData as unknown as Record<string, unknown>[]} columns={pnlCols as unknown as Column<Record<string, unknown>>[]} emptyTitle="No P&L data" emptyDescription="Select a date range to generate P&L" loading={loading} />}
               {isAdmin && financialTab === 'gross_sales' && <DataTable data={grossSalesData as unknown as Record<string, unknown>[]} columns={grossSalesCols as unknown as Column<Record<string, unknown>>[]} searchable searchKeys={['group_name']} emptyTitle="No gross sales data" emptyDescription="Select a date range" loading={loading} />}
               {financialTab === 'customer_balance' && !loading && custBalanceUnavailable.length > 0 && (
                 <div role="alert" className="mb-4 flex gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">

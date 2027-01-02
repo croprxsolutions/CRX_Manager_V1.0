@@ -162,3 +162,16 @@ it('a typed price says it is for every farm, in the box, on the result and when 
   save();
   await screen.findByText('typed, for this farm');
 }, 15_000);
+
+it('a price typed for every farm is reported also when one farm has its own, and when that own price ends', async () => {
+  await open();
+  H.save.mockResolvedValue(SAVED);
+  save();
+  await screen.findByText('$24.00');
+  H.shares = [share(1, 2250, { base_price_source: 'manual' }), share(2, 2000, { base_price_source: 'manual', price_mode: 'override' })];
+  save();
+  await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', 'Invoice INV-1, INV-2: a typed price is for every farm on the invoice. Invented Max for Smith was $30.00 per Gal and is now $22.50 per Gal. Check this before you post.', { sticky: true }));
+  H.shares = [share(1, 2250, { base_price_source: 'manual' }), share(2, 2400)];
+  save();
+  await waitFor(() => expect(H.toast).toHaveBeenCalledWith('warning', expect.stringContaining('Invented Max for Jones was $20.00 per Gal and is now $24.00 per Gal.'), { sticky: true }));
+}, 15_000);

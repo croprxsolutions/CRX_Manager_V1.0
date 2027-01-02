@@ -48,6 +48,7 @@ import {
   type PostedScope,
 } from '../../lib/fieldInvoiceList';
 import { toSentryError } from '../../lib/sentryError';
+import { sanitizeError } from '../../lib/errorSanitizer';
 
 // Field-app parity #23: the dedicated "Posted Field Application Invoices" page
 // (ChemMan's /#/invoices/posted "Posted Invoices"). Lists ONLY invoices already
@@ -481,8 +482,7 @@ export default function FieldInvoicesPostedPanel() {
           delete unpostKeysRef.current[row.id];
         } catch (err) {
           Sentry.captureException(err, { tags: { rpc: 'unpost_invoice', page: 'field-invoices-posted' } });
-          const msg = err instanceof Error ? err.message : String(err);
-          failures.push(`${row.invoice_number}: ${msg}`);
+          failures.push(`${row.invoice_number}: ${sanitizeError(err)}`);
           // Keep the failed invoice's key cached so a retry reuses it, unless the server proved nothing ran
           // under it (key used for another request or person): retire it, since an unpost cannot repeat
           // (the body refuses an invoice no longer posted) and the list reloads below.

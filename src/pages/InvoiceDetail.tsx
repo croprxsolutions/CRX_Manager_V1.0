@@ -537,7 +537,8 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
   // Post loading
   const [posting, setPosting] = useState(false);
   // The post itself is over and only its outcome is being read: another invoice opened meanwhile need not wait for it.
-  const readingOutcomeRef = useRef(false);
+  // Each press has its own mark, so an older read never releases the lock of a newer post.
+  const readingOutcomeRef = useRef<symbol | null>(null);
   // True while Post's pre-checks run, before the confirm opens. With `posting` it locks the form, so
   // nothing typed during the post flow can be lost to the reload that follows it.
   const [postChecking, setPostChecking] = useState(false);
@@ -1253,7 +1254,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     // A confirm left open by Back must not come back with its old words on the way forward.
     setShowPostConfirm(false);
     if (readingOutcomeRef.current) {
-      readingOutcomeRef.current = false;
+      readingOutcomeRef.current = null;
       setPosting(false);
     }
     if (!isNew && id) fetchInvoice(id);
@@ -1798,9 +1799,10 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
     // Once the page moves to another invoice, that one is unlocked and this post no longer owns the lock.
     const movedDuringPost = activeInvoiceIdRef.current !== id;
     if (movedDuringPost) setPosting(false);
-    else readingOutcomeRef.current = true;
+    const reading = Symbol('post outcome');
+    if (!movedDuringPost) readingOutcomeRef.current = reading;
     const settled = await settledNow();
-    const unlocked = movedDuringPost || !readingOutcomeRef.current;
+    const unlocked = movedDuringPost || readingOutcomeRef.current !== reading;
     const stillHere = activeInvoiceIdRef.current === id;
     // Shown over another invoice, a reason has to say which one it is about.
     const about = stillHere ? '' : `${invoice.invoice_number}: `;
@@ -1876,7 +1878,7 @@ function InvoiceDetail({ routeArea }: InvoiceDetailProps) {
       unlocked = await explainFailedPost(err);
     } finally {
       if (!unlocked) {
-        readingOutcomeRef.current = false;
+        readingOutcomeRef.current = null;
         setPosting(false);
       }
     }

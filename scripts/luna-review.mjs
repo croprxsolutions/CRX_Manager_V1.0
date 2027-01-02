@@ -42,7 +42,7 @@
 
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, realpathSync } from "node:fs";
 import { receiptDirFor, recordReviewReceipt } from "../.claude/hooks/review-receipt-lib.mjs";
 import { carriesDev, DEV_BASE } from "./lib/dev-base.mjs";
 import { NO_LIVE_TOOL_ARGS } from "./lib/codex-computer-use.mjs";
@@ -502,8 +502,9 @@ export function runRootCause({
 }) {
   const canary = `CRXPACKET-${Date.now()}-${randomBytes(4).toString("hex")}`;
   const workDir = mkdtempSync(path.join(tmpdir(), "crx-root-cause-"));
-  const emptyDir = mkdtempSync(path.join(tmpdir(), "crx-root-cause-cwd-"));
+  const emptyDir = path.join(workDir, "cwd");
   try {
+    mkdirSync(emptyDir);
     const finalPath = path.join(workDir, "astra-final.txt");
     const prompt = buildRootCausePrompt({ packet, canary });
     const args = buildCodexExecArgs({
@@ -529,7 +530,6 @@ export function runRootCause({
     return text ? { outcome: "answered", text } : didNotRun("no-final", "Astra gave no answer.");
   } finally {
     rmSync(workDir, { recursive: true, force: true });
-    rmSync(emptyDir, { recursive: true, force: true });
   }
 }
 

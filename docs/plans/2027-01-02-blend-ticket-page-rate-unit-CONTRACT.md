@@ -6,7 +6,7 @@ Read at `origin/Dev` 05f78cbd51 (2027-01-02). Follow-up of `2027-01-02-blend-tic
 
 - On the ticket's own page, **Save Changes** is refused while any product line has a rate above zero and no rate unit. The message is the new-ticket form's: "Pick the rate unit (per acre) for: <products>. The invoice is worked out from the rate and its unit."
 - Picking or clearing the product on a line clears its rate unit, so it is asked again. Picking the same product again keeps it.
-- A line whose product was switched off keeps its product and unit when someone only passes through the product box. Before, leaving the box cleared the product.
+- A line whose product was switched off names it, "(switched off)", in the product box. Before, the box was blank, and only passing through it cleared the product. It can still be cleared on purpose.
 - A line with no rate, or a zero rate, saves without a rate unit, as on the form.
 - A seed or each product with no stock unit offers its unit size as the rate unit, as on the form and as the invoice reads it. Without this the page would ask for a unit it does not offer.
 - **Who may act:** unchanged. **Server:** unchanged, as in PR 4888. `save_blend_ticket` still accepts a blank rate unit.
@@ -37,7 +37,7 @@ Unit tests in `src/pages/BlendTicketDetail.test.tsx`; S1, S2, S4 and S5 fail on 
 - S3. No rate, or zero: saves without a rate unit.
 - S4. Changing or clearing the product clears the rate unit; picking the same one keeps it.
 - S5. An each product with no stock unit offers its unit size.
-- S6. Passing through the box of a switched-off product changes nothing.
+- S6. Passing through the box of a switched-off product changes nothing; emptying it clears the product.
 - S7. A line being edited is not compared with a guessed unit. A failed unit list stops a rate with no unit, and not a line with no rate.
 
 Running app and its database (`scripts/local-app/e2e/blend-ticket-page-rate-unit.spec.ts`):

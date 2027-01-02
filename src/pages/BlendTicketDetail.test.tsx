@@ -488,6 +488,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
     const save = () => fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     const rateUnitOf = (name: string) => screen.findByRole('combobox', { name: `Rate unit per acre for ${name}` });
     const pickProduct = async (from: string, to: string) => {
+      await waitForEditTracking(); // the product box settles on its saved name just after the page appears
       fireEvent.change(screen.getByDisplayValue(new RegExp(from)), { target: { value: to } });
       fireEvent.click(await screen.findByRole('option', { name: new RegExp(to) }));
     };
@@ -496,7 +497,10 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
       withLines([{ ...line, rate_per_acre: null, rate_per_acre_unit: null }]);
       renderTicket();
       const unit = await rateUnitOf('Invented Chem A');
-      fireEvent.change(screen.getAllByRole('spinbutton').find((box) => (box as HTMLInputElement).value === '' && box.closest('.col-span-4')?.textContent?.includes('Rate/Acre'))!, { target: { value: '2' } });
+      await waitForEditTracking();
+      // The line's two number boxes are quantity, then rate.
+      const editor = screen.getByRole('group', { name: 'Ticket products editor' });
+      fireEvent.change(within(editor).getAllByRole('spinbutton')[1], { target: { value: '2' } });
       save();
       expect(mockToast).toHaveBeenCalledWith('error', 'Pick the rate unit (per acre) for: Invented Chem A. The invoice is worked out from the rate and its unit.');
       expect(savedLines()).toBeUndefined();
@@ -545,6 +549,7 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
       withLines([line]);
       renderTicket();
       expect(await rateUnitOf('Invented Chem A')).toHaveValue('Gal');
+      await waitForEditTracking();
       const picker = screen.getByDisplayValue(/Invented Chem A/);
       fireEvent.change(picker, { target: { value: '' } });
       fireEvent.blur(picker);
@@ -554,15 +559,28 @@ describe('BlendTicketDetail — Phase 1 contract', () => {
       expect(savedLines()).toBeUndefined();
     });
 
-    it('keeps a switched-off product and its unit when someone only passes through the product box', async () => {
+    it('names a switched-off product and keeps it when someone only passes through the box', async () => {
       withLines([{ ...line, product_id: 'old', product_name: 'Invented Old Chem', product: { id: 'old', product_form: 'liquid', inventory_unit: 'Gal', is_active: false } }]);
       renderTicket();
       expect(await rateUnitOf('Invented Old Chem')).toHaveValue('Gal');
-      const picker = screen.getByPlaceholderText('Select Product');
+      await waitForEditTracking();
+      const picker = screen.getByDisplayValue('Invented Old Chem (switched off)');
       fireEvent.focus(picker);
       fireEvent.blur(picker);
       save();
       await waitFor(() => expect(savedLines()).toEqual([expect.objectContaining({ product_id: 'old', rate_per_acre: 2, rate_per_acre_unit: 'Gal' })]));
+    });
+
+    it('lets a switched-off product be cleared on purpose', async () => {
+      withLines([{ ...line, product_id: 'old', product_name: 'Invented Old Chem', rate_per_acre: null, product: { id: 'old', product_form: 'liquid', inventory_unit: 'Gal', is_active: false } }]);
+      renderTicket();
+      await rateUnitOf('Invented Old Chem');
+      await waitForEditTracking();
+      const picker = screen.getByDisplayValue('Invented Old Chem (switched off)');
+      fireEvent.change(picker, { target: { value: '' } });
+      fireEvent.blur(picker);
+      save();
+      await waitFor(() => expect(savedLines()).toEqual([expect.objectContaining({ product_id: null })]));
     });
 
     it('does not compare a line being edited with a guessed unit', async () => {

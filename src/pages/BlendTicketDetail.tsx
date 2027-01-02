@@ -1739,6 +1739,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
               ? (catalog.product_form ?? null)
               : (product.product?.product_form ?? null);
             const inventoryUnit = catalog ? catalog.inventory_unit : product.product?.inventory_unit;
+            // A switched-off product saved on the line is named too: a blank box would clear it when someone only passes through.
+            const offList = product.product_id && !catalog
+              ? [{ value: product.product_id, label: `${product.product_name} (switched off)` }] : [];
             const unitSize = catalog ? catalog.unit_size : product.product?.unit_size;
             return (
             <div key={product.id} className={`grid grid-cols-12 gap-3 items-start p-4 rounded-lg ${
@@ -1751,11 +1754,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                   Product
                 </label>
                 <SearchableSelect
-                  options={allProducts.map((p) => ({ value: p.id, label: productOptionLabel(p) }))}
+                  options={[...offList, ...allProducts.map((p) => ({ value: p.id, label: productOptionLabel(p) }))]}
                   value={product.product_id || ''}
                   onChange={(value) => {
-                    // A switched-off product is not in the list, so leaving its box reads as a clear nobody made.
-                    if (!value && !catalog) return;
                     updateProduct(index, 'product_id', value || null);
                     // The rate unit was picked for another product, or for none; ask again.
                     if ((product.product_id || '') !== value) updateProduct(index, 'rate_per_acre_unit', null);

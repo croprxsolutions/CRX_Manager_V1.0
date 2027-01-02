@@ -156,6 +156,18 @@ describe('Dispatched List', () => {
     expect(await screen.findByText(/may not have finished/)).toBeInTheDocument();
   });
 
+  it('keeps an unconfirmed reassign when only its retry is refused because the role changed (#4400)', async () => {
+    h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
+    h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
+    renderList();
+    await loseReplyOnReassign(northCard);
+    expect(await screen.findByText(/may not have finished/)).toBeInTheDocument();
+    h.dispatchHandler.fn = () => Promise.resolve({ data: null, error: { code: 'P0001', message: 'INSUFFICIENT_ROLE: admin or sales_rep required' } });
+    fireEvent.click(screen.getByRole('button', { name: /Finish it/ }));
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('error', 'Failed to reassign. Please try again.'));
+    expect(await screen.findByText(/may not have finished/)).toBeInTheDocument();
+  });
+
   it('says an earlier removal may be saved when only its retry is refused for page access (#3544)', async () => {
     h.listHandler.fn = () => Promise.resolve({ data: [h.row('1', 'North 80', 'app-bob', 'Bob Applicator')], error: null });
     h.dispatchHandler.fn = () => Promise.reject(new TypeError('Failed to fetch'));
@@ -198,7 +210,7 @@ describe('Dispatched List', () => {
     expect(await screen.findByText(/may not have finished/)).toBeInTheDocument();
     first.unmount();
     renderList();
-    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('info', 'Your earlier reassignment was saved.'));
+    await waitFor(() => expect(stableToast.toast).toHaveBeenCalledWith('info', 'The list already shows your earlier reassignment.'));
     expect(screen.queryByText(/may not have finished/)).not.toBeInTheDocument();
     expect(h.dispatchCalls).toHaveLength(1);
     expect(sessionStorage.length).toBe(0);

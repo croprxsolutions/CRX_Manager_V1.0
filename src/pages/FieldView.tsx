@@ -167,6 +167,24 @@ function emptyCompleteForm(): CompleteForm {
   };
 }
 
+/** What was typed for one job, and the planned acres its boxes started from. */
+interface CompleteDraft {
+  form: CompleteForm;
+  plannedAcres: Record<string, string>;
+}
+
+/** The form for a job: what was typed for it earlier, with any acres box nobody changed set to the plan of now. */
+function draftFor(card: FieldViewJobCard, earlier: CompleteDraft | undefined): CompleteDraft {
+  const plannedAcres: Record<string, string> = {};
+  const fieldAcres: Record<string, string> = {};
+  for (const { job_field_id: id, location_acres: acres } of card.locations) {
+    plannedAcres[id] = acres != null ? String(acres) : '';
+    const typed = earlier?.form.fieldAcres[id];
+    fieldAcres[id] = typed !== undefined && typed !== earlier?.plannedAcres[id] ? typed : plannedAcres[id];
+  }
+  return { form: { ...(earlier?.form ?? emptyCompleteForm()), fieldAcres }, plannedAcres };
+}
+
 function completionNotesStatus(notes: string, completing: boolean) {
   // An online save can fall back to offline. Count code points like the receipt, including emoji.
   const left = 4000 - Array.from(notes).length;
@@ -195,14 +213,16 @@ function readCompletion(card: FieldViewJobCard, fieldAcres: CompleteForm['fieldA
   return { fields };
 }
 
-/** The confirm box's words: what completing does, after a warning when the bill cannot follow the acres sprayed. */
+/** The confirm box's words: the acres being confirmed and what completing does, after a warning when the bill cannot follow the acres sprayed. */
 function completeConfirm(card: CompletionCard | null, detail: CardDetail | undefined, fieldAcres: CompleteForm['fieldAcres'], isOnline: boolean) {
   const does = isOnline
     ? 'Inventory will be deducted and an application record created.'
     : "You're offline — this will save now and sync (deduct inventory / create the record) when you reconnect.";
-  const sprayed = card ? readCompletion(card, fieldAcres, false).fields?.reduce((sum, f) => sum + f.acres_applied, 0) ?? 0 : 0;
+  const fields = card ? readCompletion(card, fieldAcres, false).fields ?? [] : [];
+  const sprayed = fields.reduce((sum, f) => sum + f.acres_applied, 0);
   const warning = card && noPlannedAcresWarning(card, detail?.chemicals, sprayed);
-  return warning ? { variant: 'warning', message: `${warning} ${does}` } as const : { variant: 'info', message: does } as const;
+  const message = `${fields.length > 0 ? `Acres sprayed: ${Number(sprayed.toFixed(2)).toLocaleString('en-US')}. ` : ''}${does}`;
+  return warning ? { variant: 'warning', message: `${warning} ${message}` } as const : { variant: 'info', message } as const;
 }
 
 function shouldQueueCompletion(error: unknown, replyStatus: number | undefined): boolean {
@@ -313,7 +333,11 @@ export default function FieldView() {
   // Which job's form is open now, for replies that land after the operator moved to another job.
   const completeFormCardRef = useRef<CompletionCard | null>(null);
   completeFormCardRef.current = completeFormCard;
-  const [completeForm, setCompleteForm] = useState<CompleteForm>(emptyCompleteForm());
+  // What was typed, job by job (#4274): closing a form, a reload or another job's form never erases it.
+  const [completeDrafts, setCompleteDrafts] = useState<Record<string, CompleteDraft>>({});
+  const completeFormOf = (card: CompletionCard | null) => (card && completeDrafts[card.job_id]?.form) || emptyCompleteForm();
+  const editCompleteForm = (jobId: string, change: (form: CompleteForm) => Partial<CompleteForm>) => setCompleteDrafts((all) => (
+    all[jobId] ? { ...all, [jobId]: { ...all[jobId], form: { ...all[jobId].form, ...change(all[jobId].form) } } } : all));
   const [completeConfirmFor, setCompleteConfirmFor] = useState<CompletionCard | null>(null);
   const [completingCard, setCompletingCard] = useState<CompletionCard | null>(null);
   const completing = completingCard !== null;
@@ -758,12 +782,10 @@ export default function FieldView() {
       return;
     }
     setExpandedId(card.job_id); // Complete lives in the expanded panel (needs detail loaded)
+    // Already open on this version: a second tap leaves it as it is.
+    if (completeFormCard?.job_id === card.job_id && completeFormCard.job_updated_at === version) return;
     // Freeze the acres and their version together so a refresh cannot update an open form's version.
-    const seeded = emptyCompleteForm();
-    for (const loc of card.locations) {
-      seeded.fieldAcres[loc.job_field_id] = loc.location_acres != null ? String(loc.location_acres) : '';
-    }
-    setCompleteForm(seeded);
+    setCompleteDrafts((all) => ({ ...all, [card.job_id]: draftFor(card, all[card.job_id]) }));
     setCompleteFormCard({ ...card, job_updated_at: version });
   };
 
@@ -772,16 +794,22 @@ export default function FieldView() {
     setCompleteConfirmFor(card);
   };
 
-  // A reply closes and clears only the form it was sent from: another job's form, or this job's form reopened while
-  // the reply was pending (#3529), keeps its draft. Each opening makes a new card object, so identity marks the session.
+  // A reply closes only the form it was sent from: another job's form, or this job's form reopened while the reply
+  // was pending (#3529), stays open. Each opening makes a new card object, so identity marks the session.
   const closeCompleteFormFor = (session: CompletionCard) => {
     if (completeFormCardRef.current !== session) return;
     completeFormCardRef.current = null;
     setCompleteFormCard(null);
-    setCompleteForm(emptyCompleteForm());
+  };
+  // The completion is saved, so its entries are done with, unless the job's form was reopened meanwhile.
+  const finishCompleteFormFor = (session: CompletionCard) => {
+    closeCompleteFormFor(session);
+    if (completeFormCardRef.current?.job_id === session.job_id) return;
+    setCompleteDrafts(({ [session.job_id]: _done, ...others }) => others);
   };
 
-  const notesStatus = completionNotesStatus(completeForm.notes, completing);
+  const openForm = completeFormOf(completeFormCard);
+  const notesStatus = completionNotesStatus(openForm.notes, completing);
   const handleComplete = async () => {
     if (completionInFlight.current) return;
     const card = completeConfirmFor;
@@ -789,7 +817,8 @@ export default function FieldView() {
     setCompleteConfirmFor(null); // close confirm immediately
     // A completion for this job is already saved on this phone: a second one is never queued or sent.
     if (queuedJobIds.has(card.job_id)) return;
-    const acreage = readCompletion(card, completeForm.fieldAcres, notesStatus.invalid);
+    const completeForm = completeFormOf(card);
+    const acreage = readCompletion(card, completeForm.fieldAcres, completionNotesStatus(completeForm.notes, false).invalid);
     if (acreage.error) {
       toast('error', acreage.error);
       return;
@@ -803,6 +832,9 @@ export default function FieldView() {
       actual_gallons_applied: completeForm.actual_gallons_applied || null,
       notes: completeForm.notes || null,
       field_acres: acreage.fields,
+      // The crew checked every field's acres in the form and the confirm box (#3806): a rep on another person's
+      // booking is refused without it.
+      ...(acreage.fields && acreage.fields.length > 0 ? { acres_confirmed: true } : {}),
     };
     const completeScope = card.job_id;
     const rpcParams = {
@@ -828,7 +860,7 @@ export default function FieldView() {
         completeIdem.resetKeyFor(completeScope);
         markQueued(card.job_id);
         toast('success', `Job ${card.job_number} saved offline — it will retry when connected and remain saved if it needs attention`);
-        closeCompleteFormFor(card);
+        finishCompleteFormFor(card);
       } catch (error) {
         toast('error', getOfflineStorageErrorMessage(error));
       }
@@ -852,7 +884,7 @@ export default function FieldView() {
       const result = assertRpcResult<{ record_number?: string }>(data, 'complete_job');
       completeIdem.resetKeyFor(completeScope);
       toast('success', `Job ${card.job_number} completed${result.record_number ? ` — record ${result.record_number}` : ''}`);
-      closeCompleteFormFor(card);
+      finishCompleteFormFor(card);
       await fetchCards();
     } catch (err) {
       if (shouldQueueCompletion(err, replyStatus)) {
@@ -863,7 +895,7 @@ export default function FieldView() {
       // used) retires the key; nothing ran for THIS request. Safe for a completion even if an earlier
       // attempt committed: the next try runs fresh and the body refuses a record no longer in_progress.
       // Close the form and reload so a completion an earlier attempt already committed shows; the
-      // typed values stay in completeForm if the job is still open and the form is reopened.
+      // typed values come back if the job is still open and the form is reopened.
       if (getIdempotencyBindingRejection(err)) {
         completeIdem.resetKeyFor(completeScope);
         closeCompleteFormFor(card);
@@ -1074,13 +1106,13 @@ export default function FieldView() {
                     )}
                     <fieldset disabled={completingCard === openCard} className="min-w-0 m-0 p-0 border-0">
                     <CompletionWeatherFields
-                      value={completeForm}
-                      onChange={(patch) => setCompleteForm((p) => ({ ...p, ...patch }))}
+                      value={openForm}
+                      onChange={(patch) => editCompleteForm(card.job_id, () => patch)}
                       otherJobs={cards.filter((c) => c.job_id !== card.job_id)}
                     />
                     <div className="grid grid-cols-2 gap-2 mb-3">
-                      <FieldInput label="Actual Gallons" value={completeForm.actual_gallons_applied}
-                        onChange={(v) => setCompleteForm((p) => ({ ...p, actual_gallons_applied: v }))} />
+                      <FieldInput label="Actual Gallons" value={openForm.actual_gallons_applied}
+                        onChange={(v) => editCompleteForm(card.job_id, () => ({ actual_gallons_applied: v }))} />
                     </div>
                     {openCard.locations.length > 0 && (
                       <div className="mb-3">
@@ -1091,8 +1123,8 @@ export default function FieldView() {
                               <span className="text-base text-nav-dark truncate">{loc.field_name || 'Field'}</span>
                               <input
                                 type="number" inputMode="decimal" step="any" min={0}
-                                value={completeForm.fieldAcres[loc.job_field_id] ?? ''}
-                                onChange={(e) => setCompleteForm((p) => ({ ...p, fieldAcres: { ...p.fieldAcres, [loc.job_field_id]: e.target.value } }))}
+                                value={openForm.fieldAcres[loc.job_field_id] ?? ''}
+                                onChange={(e) => { const typed = e.target.value; editCompleteForm(card.job_id, (form) => ({ fieldAcres: { ...form.fieldAcres, [loc.job_field_id]: typed } })); }}
                                 className="h-11 w-28 text-right font-heading text-xl font-bold tabular-nums bg-white border border-gray-300 rounded-lg px-2 text-nav-dark"
                               />
                             </label>
@@ -1106,8 +1138,8 @@ export default function FieldView() {
                         id={`complete-notes-${card.job_id}`}
                         aria-invalid={notesStatus.invalid}
                         aria-describedby={`completion-notes-length-${card.job_id}`}
-                        value={completeForm.notes}
-                        onChange={(e) => setCompleteForm((p) => ({ ...p, notes: e.target.value }))}
+                        value={openForm.notes}
+                        onChange={(e) => { const notes = e.target.value; editCompleteForm(card.job_id, () => ({ notes })); }}
                         rows={2}
                         className="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-base text-nav-dark"
                       />
@@ -1318,7 +1350,7 @@ export default function FieldView() {
         onClose={() => setCompleteConfirmFor(null)}
         onConfirm={handleComplete}
         title="Complete this job?"
-        {...completeConfirm(completeConfirmFor, completeConfirmFor ? details[cardDetailCacheKey(completeConfirmFor)] : undefined, completeForm.fieldAcres, isOnline)}
+        {...completeConfirm(completeConfirmFor, completeConfirmFor ? details[cardDetailCacheKey(completeConfirmFor)] : undefined, completeFormOf(completeConfirmFor).fieldAcres, isOnline)}
         confirmLabel="Complete"
         loading={completing}
       />

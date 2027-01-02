@@ -25,6 +25,7 @@ const H = vi.hoisted(() => ({
   products: [] as unknown[],
   showSecondJob: false,
   listLoads: 0,
+  jobVersion: '',
 }));
 
 const SAVED_TEXT = 'Completion saved on this phone — will send when signal returns';
@@ -60,7 +61,7 @@ vi.mock('../lib/db', async () => {
         if (name === 'start_job') return H.startJob(params);
         if (name === 'get_dispatched_list') {
           H.listLoads += 1;
-          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres, job_total_acres: H.jobTotal, job_status: H.jobStatus }));
+          const rows = DISPATCHED.map((row) => ({ ...row, location_acres: H.plannedAcres, job_total_acres: H.jobTotal, job_status: H.jobStatus, job_updated_at: H.jobVersion }));
           if (H.showSecondJob) {
             rows.push({ ...rows[0], dispatch_id: 'd2', job_field_id: 'jf2', job_id: 'job-2', job_number: 'J-101', field_id: 'f2' });
           }
@@ -100,6 +101,7 @@ beforeEach(() => {
   H.products = [];
   H.showSecondJob = false;
   H.jobStatus = 'in_progress';
+  H.jobVersion = JOB_VERSION;
   H.startJob.mockReset().mockResolvedValue({ data: { success: true }, error: null });
   H.completeJob.mockReset().mockResolvedValue({ data: { record_number: 'AR-100' }, error: null, status: 200 });
   H.queueAction.mockImplementation(async () => {
@@ -157,6 +159,16 @@ describe('FieldView: completion submission', () => {
     expect(H.toast).toHaveBeenCalledWith('error', 'Enter applied acres for North 40.');
     expect(H.completeJob).not.toHaveBeenCalled();
     expect(H.queueAction).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('names the acres in the confirm box and sends them as confirmed (online: %s) (#3806)', async (online) => {
+    H.online = online;
+    await renderFieldView();
+    const confirm = await openCompleteConfirm('39.5');
+    expect(confirm).toHaveTextContent('Acres sprayed: 39.5.');
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    const sent = online ? H.completeJob.mock.calls[0][0] : H.queueAction.mock.calls[0][0].params;
+    expect(sent.p_applied_info).toMatchObject({ acres_confirmed: true, field_acres: [{ field_id: 'f1', acres_applied: 39.5 }] });
   });
 
   it('locks only the submitting Complete form until its delayed reply arrives', async () => {
@@ -276,6 +288,86 @@ describe('FieldView: completion submission', () => {
     await waitFor(() => expect(H.toast).toHaveBeenCalledWith('success', expect.stringContaining('J-100')));
     const reloadedCard = within(screen.getByRole('button', { name: /J-101/ }).parentElement!);
     expect(reloadedCard.getByRole('spinbutton', { name: 'North 40' })).toHaveValue(12.5);
+  });
+});
+
+describe('FieldView: what was typed into Complete Job is kept (#4274)', () => {
+  const cardOf = (jobNumber: string) => within(screen.getByRole('button', { name: new RegExp(jobNumber) }).parentElement!);
+  const tapComplete = (jobNumber: string) => fireEvent.click(cardOf(jobNumber).getAllByRole('button', { name: 'Complete Job' })[0]);
+  const acresBox = (jobNumber: string) => cardOf(jobNumber).findByRole('spinbutton', { name: 'North 40' });
+  const typeInto = async (jobNumber: string, notes: string, acres?: string) => {
+    if (acres !== undefined) fireEvent.change(await acresBox(jobNumber), { target: { value: acres } });
+    fireEvent.change(await cardOf(jobNumber).findByLabelText('Notes'), { target: { value: notes } });
+  };
+  const expectTyped = async (jobNumber: string, notes: string, acres: number) => {
+    expect(await cardOf(jobNumber).findByLabelText('Notes')).toHaveValue(notes);
+    expect(await acresBox(jobNumber)).toHaveValue(acres);
+  };
+
+  it('a second tap on Complete Job leaves the open form as it is', async () => {
+    await renderFieldView();
+    tapComplete('J-100');
+    await typeInto('J-100', 'Skipped the wet corner', '31');
+    tapComplete('J-100');
+    await expectTyped('J-100', 'Skipped the wet corner', 31);
+  });
+
+  it('each job keeps its own entries when the crew goes to another job and back', async () => {
+    H.showSecondJob = true;
+    await renderFieldView();
+    tapComplete('J-100');
+    await typeInto('J-100', 'First job', '31');
+    tapComplete('J-101');
+    await expectTyped('J-101', '', 40);
+    await typeInto('J-101', 'Second job', '22');
+    tapComplete('J-100');
+    await expectTyped('J-100', 'First job', 31);
+    fireEvent.click(cardOf('J-100').getByRole('button', { name: 'Cancel' }));
+    tapComplete('J-101');
+    await expectTyped('J-101', 'Second job', 22);
+  });
+
+  it('brings the entries back when a refused retry key closed the form and the job is still open', async () => {
+    H.online = true;
+    H.completeJob.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'IDEMPOTENCY_INTENT_MISMATCH' }, status: 400 });
+    await renderFieldView();
+    tapComplete('J-100');
+    await typeInto('J-100', 'Windy at the end', '31');
+    const confirm = await openCompleteConfirm();
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    await waitFor(() => expect(screen.queryByLabelText('Notes')).toBeNull());
+    tapComplete('J-100');
+    await expectTyped('J-100', 'Windy at the end', 31);
+  });
+
+  it.each([
+    { typed: undefined, expected: 55, what: 'takes the new planned acres where nobody typed' },
+    { typed: '31', expected: 31, what: 'keeps acres the crew typed' },
+  ])('after the office changed the plan, the reopened form $what', async ({ typed, expected }) => {
+    H.online = true;
+    H.completeJob.mockResolvedValueOnce({ data: null, error: { code: 'P0001', message: 'IDEMPOTENCY_INTENT_MISMATCH' }, status: 400 });
+    await renderFieldView();
+    tapComplete('J-100');
+    await typeInto('J-100', 'Windy', typed);
+    const confirm = await openCompleteConfirm();
+    H.plannedAcres = 55;
+    H.jobVersion = '2026-12-10T17:00:00+00:00';
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    await waitFor(() => expect(screen.queryByLabelText('Notes')).toBeNull());
+    tapComplete('J-100');
+    await expectTyped('J-100', 'Windy', expected);
+  });
+
+  it('a finished completion does not leave its entries behind', async () => {
+    H.online = true;
+    await renderFieldView();
+    tapComplete('J-100');
+    await typeInto('J-100', 'Done', '31');
+    const confirm = await openCompleteConfirm();
+    await act(async () => { fireEvent.click(within(confirm).getByRole('button', { name: 'Complete' })); });
+    await waitFor(() => expect(screen.queryByLabelText('Notes')).toBeNull());
+    tapComplete('J-100');
+    await expectTyped('J-100', '', 40);
   });
 });
 

@@ -10,6 +10,10 @@
 //       "Stamp" mode (v1 behavior preserved): refresh _meta.generated_at only.
 //       Warns if the registry is still v1-shaped.
 //
+//   node scripts/regenerate-schema-registry.mjs --dev
+//       Read Q1-Q6 only from CRX Dev and rebuild .claude/schema-registry.dev.json.
+//       Standalone mode. The shared registry and TypeScript types stay untouched.
+//
 //   node scripts/regenerate-schema-registry.mjs --live
 //       Full rebuild straight from live: runs Q1-Q6 through the Supabase Management API with
 //       read_only: true, using Mason's token from Windows Credential Manager
@@ -54,9 +58,10 @@ const liveRegistryPath = path.join(here, "..", ".claude", "schema-registry.json"
 const registryPath = liveRegistryPath;
 // Staging gets its own file: hooks, tests and the session-staleness check read schema-registry.json as LIVE.
 export const stagingRegistryPath = path.join(here, "..", ".claude", "schema-registry.staging.json");
+const devRegistryPath = path.join(here, "..", ".claude", "schema-registry.dev.json");
 const today = new Date().toISOString().slice(0, 10);
 const typesPath = path.join(here, "..", "src", "types", "supabase.ts");
-export const PROJECTS = { live: "rhyzpcqhnizqbxphqdkr", staging: "fsnjredpmakbmhwowjjt" };
+export const PROJECTS = { live: "rhyzpcqhnizqbxphqdkr", staging: "fsnjredpmakbmhwowjjt", dev: "duqbejgonfvkqdkyzupk" };
 const apiBase = (ref) => `https://api.supabase.com/v1/projects/${ref}`;
 
 // Q1-Q6. Each key is the input key its rows are stored under.
@@ -105,8 +110,7 @@ const MUST_HAVE_ROWS = new Set(["migrations_high_water", "columns", "applied_nam
 
 /** Runs Q1-Q6 against live, read-only, and returns the introspection input object. Fails closed. */
 export async function liveIntrospection({ fetchImpl = fetch, token = readCredentialToken(), projectRef = PROJECTS.live } = {}) {
-  const data = {};
-  for (const [key, query] of Object.entries(INTROSPECTION_QUERIES)) {
+  async function readRows(key, query) {
     const res = await fetchImpl(`${apiBase(projectRef)}/database/query`, {
       method: "POST",
       headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
@@ -117,6 +121,24 @@ export async function liveIntrospection({ fetchImpl = fetch, token = readCredent
     let rows;
     try { rows = JSON.parse(text); } catch { throw new Error(`${key}: HTTP ${res.status}, response is not JSON`); }
     if (!res.ok || !Array.isArray(rows)) throw new Error(`${key}: HTTP ${res.status}: ${text.slice(0, 300)}`);
+    return rows;
+  }
+
+  const sections = Object.entries(INTROSPECTION_QUERIES);
+  let snapshot;
+  if (projectRef === PROJECTS.dev) {
+    // One statement gives all six sections the same snapshot even if a Dev migration lands mid-refresh.
+    const fields = sections.map(([key, sql]) =>
+      `(SELECT COALESCE(json_agg(r), '[]'::json) FROM (${sql}) AS r) AS ${key}`);
+    const rows = await readRows("Dev snapshot", `SELECT ${fields.join(",\n")}`);
+    if (rows.length !== 1 || !rows[0]) throw new Error("Expected one Dev snapshot row.");
+    snapshot = rows[0];
+  }
+
+  const data = {};
+  for (const [key, query] of sections) {
+    const rows = snapshot ? snapshot[key] : await readRows(key, query);
+    if (!Array.isArray(rows)) throw new Error(`${key}: missing array in Dev snapshot`);
     if (rows.length === 0 && MUST_HAVE_ROWS.has(key)) throw new Error(`${key}: returned no rows; refusing to write a registry from an empty result`);
     data[key] = rows;
   }
@@ -193,8 +215,9 @@ function readIntrospectionFile(inputArg) {
   return data;
 }
 
-function rebuildFromIntrospection(data, projectRef = PROJECTS.live) {
-  const registryPath = projectRef === PROJECTS.staging ? stagingRegistryPath : liveRegistryPath;
+function rebuildFromIntrospection(data, projectRef, writeRegistry) {
+  const isDev = projectRef === PROJECTS.dev;
+  const registryPath = isDev ? devRegistryPath : projectRef === PROJECTS.staging ? stagingRegistryPath : liveRegistryPath;
   for (const key of ["migrations_high_water", "sequences", "generated_columns", "check_constraints", "columns"]) {
     if (!Array.isArray(data[key])) {
       console.error(`Introspection input missing array key "${key}" — see header of this script for the format.`);
@@ -298,6 +321,21 @@ function rebuildFromIntrospection(data, projectRef = PROJECTS.live) {
     sequences,
   };
 
+  if (isDev) {
+    registry._meta.generated_from = `Supabase project ${projectRef} (DEV) — public schema introspection`;
+    registry._meta.regenerate_with = "node scripts/regenerate-schema-registry.mjs --dev";
+    registry._meta.purpose = "CRX Dev database reference for schema and migration checks.";
+    registry._meta.note = "The shared hooks use the live registry. Review skipped_constraints separately.";
+  }
+
+  writeRegistry(registryPath, registry);
+}
+
+function saveRegistry(registryPath, registry) {
+  const { check_constraints: checkConstraints, skipped_constraints: skipped, status_enums: statusEnums,
+    generated_columns: generatedColumns, columns, tables_without_updated_at: tablesWithoutUpdatedAt,
+    not_null_columns: notNullColumns, sequences } = registry;
+  const { migrations_high_water: highWater, applied_migration_names: appliedMigrationNames } = registry._meta;
   // ── v1 drift report (informational, loud) ──────────────────────────────
   let prior = null;
   try { prior = JSON.parse(readFileSync(registryPath, "utf8")); } catch { /* first run */ }
@@ -308,7 +346,7 @@ function rebuildFromIntrospection(data, projectRef = PROJECTS.live) {
     };
     for (const key of ["generated_columns", "status_enums", "tables_without_updated_at"]) {
       if (prior[key] !== undefined && canon(prior[key]) !== canon(registry[key])) {
-        console.warn(`⚠️  v1 key "${key}" changed vs the previous registry — live schema moved (or parser drift). Diff before trusting hooks.`);
+        console.warn(`⚠️  v1 key "${key}" changed vs the previous registry — schema moved (or parser drift). Diff before trusting hooks.`);
       }
     }
   }
@@ -352,13 +390,20 @@ function stampMode() {
   console.log(`To pull fresh schema data, ask Claude Code: "regenerate the schema-registry from Supabase".`);
 }
 
-async function main(args) {
+export async function main(args, { introspect = liveIntrospection, writeRegistry = saveRegistry } = {}) {
+  if (args.includes("--dev")) {
+    if (args.length !== 1) throw new Error("Use --dev alone to refresh only the Dev registry.");
+    const projectRef = PROJECTS.dev;
+    const data = await introspect({ projectRef });
+    rebuildFromIntrospection(data, projectRef, writeRegistry);
+    return;
+  }
   const projectRef = args.includes("--staging") ? PROJECTS.staging : PROJECTS.live;
   if (args.includes("--live")) {
     console.log(`Reading Supabase project ${projectRef}${projectRef === PROJECTS.staging ? " (staging)" : " (live)"}, read-only.`);
-    const data = await liveIntrospection({ projectRef });
+    const data = await introspect({ projectRef });
     const types = args.includes("--types") ? await fetchTypes({ projectRef }) : null;
-    rebuildFromIntrospection(data, projectRef);
+    rebuildFromIntrospection(data, projectRef, writeRegistry);
     if (types) {
       writeFileSync(typesPath, types.endsWith("\n") ? types : `${types}\n`);
       console.log(`Wrote src/types/supabase.ts from ${projectRef}.`);
@@ -376,7 +421,7 @@ async function main(args) {
       console.error("Usage: node scripts/regenerate-schema-registry.mjs --from-introspection <file.json | ->");
       process.exit(1);
     }
-    rebuildFromIntrospection(readIntrospectionFile(inputArg), projectRef);
+    rebuildFromIntrospection(readIntrospectionFile(inputArg), projectRef, writeRegistry);
   } else if (args.includes("--staging")) {
     console.error("--staging needs --live or --from-introspection.");
     process.exit(1);

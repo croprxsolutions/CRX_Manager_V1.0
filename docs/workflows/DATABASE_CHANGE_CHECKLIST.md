@@ -4,6 +4,12 @@ Step-by-step guide for ANY database schema change. Follow every step — skippin
 
 ---
 
+## CRX Dev reference
+
+For Dev schema questions, use [the Dev registry](../../.claude/schema-registry.dev.json). In a current Dev task worktree, run `node scripts/regenerate-schema-registry.mjs --dev` after confirming the matching Dev database run shows `success` for its **Apply new migrations** step. A skipped step gives no proof of application. The command reads the CRX Dev schema and migration history and writes only the Dev reference. Check its source and applied names under `_meta`. Review `skipped_constraints` for checks that cannot be reduced to a list of allowed values.
+
+The shared hooks still compare against the live registry. A warning there alone cannot establish that Dev is missing a migration. Check the Dev ledger before drawing that conclusion. Leave shared freshness flags in place.
+
 ## Before You Start
 
 1. **Read the existing schema** — check `docs/reference/database-schema.md` to understand what already exists

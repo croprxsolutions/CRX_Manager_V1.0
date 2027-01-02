@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { API_URL, APP_URL, IS_SCREEN_WALK } from '../target.mjs';
 import { localSql } from './local-db';
+import { addNewOrderProduct } from './new-order-picker';
 
 const baselineReproduction = false;
 const original = 'The order that was sent';
@@ -90,9 +91,7 @@ for (const rush of [false, true]) {
         await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue(customerName);
         const rushToggle = (target: Page) => target.getByRole('checkbox', { name: /Ship now, price later/ });
         if (rush) await rushToggle(page).check();
-        await page.getByRole('button', { name: /select product/i }).click();
-        await page.getByPlaceholder('Search products...').fill(productName);
-        await page.getByRole('button', { name: new RegExp(productName) }).click();
+        await addNewOrderProduct(page, productName);
         await page.getByRole('spinbutton').first().fill('1');
         await noteField(page).fill(original);
         await expect.poll(() => savedDraftNotes(page)).toBe(original);

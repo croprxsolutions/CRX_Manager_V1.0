@@ -3,9 +3,6 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Plus,
-  Trash2,
-  Search,
-  RotateCcw,
   AlertTriangle,
   X,
   PackageOpen,
@@ -13,8 +10,6 @@ import {
 import Card, { CardHeader } from '../components/ui/Card';
 import Button from '../components/ui/Button';
 import Input from '../components/ui/Input';
-import NumberBox from '../components/quotes/NumberBox';
-import Modal from '../components/ui/Modal';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { useBelowCostApproval } from '../contexts/BelowCostApprovalContext';
@@ -53,6 +48,10 @@ import { useFormDraft } from '../hooks/useFormDraft';
 import { useCreditLimitCheck } from '../hooks/useGuardrails';
 import GuardrailBanner from '../components/ui/GuardrailBanner';
 import OrderCreateBar from '../components/orders/OrderCreateBar';
+import NewOrderPicker from '../components/orders/NewOrderPicker';
+import ChangeProductPicker from '../components/orders/ChangeProductPicker';
+import NewOrderLines from '../components/orders/NewOrderLines';
+import type { NewOrderLine } from '../components/orders/NewOrderLineParts';
 import { useIsPhone } from '../hooks/useIsPhone';
 import { warnIfSavedDirectOrderOverCreditLimit } from '../lib/creditLimit';
 import { sendOrderConfirmedEmail } from '../lib/orderConfirmedEmail';
@@ -63,15 +62,16 @@ import { localToday } from '../lib/dateUtils';
 import CustomerSearchPicker, { CUSTOMER_SEARCH_SELECT, type CustomerSearchResult } from '../components/customers/CustomerSearchPicker';
 import { fetchAllRows } from '../lib/pagedRead';
 import { fetchOpenBookings, type OpenBooking } from '../lib/openBookings';
+import { bookingForProduct } from '../lib/bookingLines';
+import { ownUnit, rushRefusedText, rushUnitText, sameUnit, unitChangedText } from '../lib/changeProductText';
+import { useLineNotices } from '../components/orders/useLineNotices';
+import { useChangeProduct } from '../components/orders/useChangeProduct';
 import { validateInventoryPositionShape } from '../lib/inventoryPositionValidator';
 import { exactRound2, getQuoteTierPrice, isTierPriceMissing, pricedLine } from '../lib/quoteCalc';
-import { inventoryPositionByProduct } from '../lib/inventoryPositionLookup';
-import { CostAgeDot } from '../components/products/CostAgeDot';
-import { ProductOptionDetails } from '../components/products/ProductOptionPresentation';
+import { inventoryPositionByProduct, stockFigures, type ProductInventoryPosition } from '../lib/inventoryPositionLookup';
 import { PRODUCT_COLUMNS, withAdminCosts } from '../lib/costFields';
 import type { Product, Customer, InventoryPositionRow } from '../types';
 import { toSentryError } from '../lib/sentryError';
-import QuotePriceNote from '../components/pricing/QuotePriceNote';
 import { useQuotePrices } from '../hooks/useQuotePrices';
 import { compareToQuote } from '../lib/quotePriceMismatch';
 import { lineCents } from '../lib/quotePriceScreens';
@@ -80,20 +80,7 @@ import { lineCents } from '../lib/quotePriceScreens';
 const ORDER_CUSTOMER_SELECT = `${CUSTOMER_SEARCH_SELECT}, assigned_tier, assigned_sales_rep`;
 type OrderCustomer = CustomerSearchResult & Pick<Customer, 'assigned_tier' | 'assigned_sales_rep'>;
 
-interface LocalItem {
-  _key: string;
-  product_id: string;
-  product_name: string;
-  quantity: number;
-  price_per_unit: number;
-  price_override: number | null;
-  unit_cost: number;
-  unit_size: string | null;
-  notes: string | null;
-  profit: number;
-  net_margin: number;
-  total_price: number;
-}
+type LocalItem = NewOrderLine;
 
 let keyCounter = 0;
 function nextKey() {
@@ -220,14 +207,15 @@ export default function NewOrder() {
 
   // Restore draft on mount (runs once after loading completes)
   const [draftRestored, setDraftRestored] = useState(false);
-  const unloadedDraftCustomerRef = useRef<string | null>(null);
+  const keepPricesForCustomerRef = useRef<string | null>(null);
   useEffect(() => {
     if (!loading && !draftRestored && draft) {
       // A draft customer whose row could not be read stays unselected (customerLoadError says why).
       const draftCustomerId = draft.customerId || '';
       const draftCustomerLoaded = customers.some((customer) => customer.id === draftCustomerId);
-      // Picking that same customer again later must keep the draft's manual price overrides.
-      unloadedDraftCustomerRef.current = draftCustomerId && !draftCustomerLoaded ? draftCustomerId : null;
+      // Choosing that same customer again must keep the draft's manual price overrides: later by hand when it could
+      // not be read, or right after this restore when the page's address names it (a reload; item 32).
+      keepPricesForCustomerRef.current = !draftCustomerLoaded || draftCustomerId === customerIdParam ? draftCustomerId : null;
       setCustomerId(draftCustomerLoaded ? draftCustomerId : '');
       setOrderName(draft.orderName || '');
       setOrderDate(draft.orderDate || localToday());
@@ -256,9 +244,7 @@ export default function NewOrder() {
   const [openBookings, setOpenBookings] = useState<OpenBooking[]>([]);
   const [openBookingsDismissed, setOpenBookingsDismissed] = useState(false);
   const [showProductModal, setShowProductModal] = useState(false);
-  const [selectedItemKey, setSelectedItemKey] = useState<string | null>(null);
-  const [productSearch, setProductSearch] = useState('');
-  const [inventoryByProduct, setInventoryByProduct] = useState<Record<string, { available: number; prebooked: number; onOrder: number }>>({});
+  const [inventoryByProduct, setInventoryByProduct] = useState<Record<string, ProductInventoryPosition> | null>(null); // null: not read, or the read failed
 
   // Only the newest load may install the product list: a role change re-runs this loader while an
   // older (cost-less) load may still be in flight (Luna round 3).
@@ -309,8 +295,10 @@ export default function NewOrder() {
       toast('error', 'Failed to load inventory positions. Please refresh.');
     }
 
+    // An older load's stock never replaces a newer one's.
+    if (seq !== loadSeqRef.current) return;
     if (positionError) {
-      setInventoryByProduct({});
+      setInventoryByProduct(null);
     } else {
       try {
         const positionRows = assertRpcResult<InventoryPositionRow[]>(positionData, 'get_inventory_position');
@@ -319,7 +307,7 @@ export default function NewOrder() {
       } catch (err) {
         Sentry.captureException(toSentryError(err), { tags: { source: 'fetch', action: 'parse_inventory_position' } });
         toast('error', 'Inventory position data was malformed. Please refresh.');
-        setInventoryByProduct({});
+        setInventoryByProduct(null);
       }
     }
 
@@ -363,12 +351,10 @@ export default function NewOrder() {
   const recalcItem = useCallback(
     (item: LocalItem, tierNum: number): LocalItem => {
       const product = products.find((p) => p.id === item.product_id);
-      if (!product) return item;
-
-      const tierPrice = getTierPrice(product, tierNum);
-      const pricePerUnit = item.price_override != null ? item.price_override : tierPrice;
+      // A draft can name a product since taken out of the catalog: its own price and cost still make the total that is sent.
+      const pricePerUnit = item.price_override ?? (product ? getTierPrice(product, tierNum) : item.price_per_unit);
       const qty = item.quantity || 0;
-      const cost = product.current_cost || 0;
+      const cost = (product ? product.current_cost : item.unit_cost) || 0;
 
       // As create_direct_order stores it: ROUND(quantity × price, 2), exact decimals (To-Do 1.7).
       // A quantity that is not a real number (e.g. "1e309") stays non-finite, so the credit check refuses it.
@@ -450,9 +436,9 @@ export default function NewOrder() {
     setCustomerLoadError(null);
     setCustomerId(customer.id);
     // Recalculate all items with the new customer's tier, clearing overrides, except when this is
-    // the draft's own customer chosen again after its row failed to load: its overrides stand.
-    const keepOverrides = customer.id === unloadedDraftCustomerRef.current;
-    unloadedDraftCustomerRef.current = null;
+    // the draft's own customer chosen again (its row failed to load, or the address names it): its overrides stand.
+    const keepOverrides = customer.id === keepPricesForCustomerRef.current;
+    keepPricesForCustomerRef.current = null;
     const newTier = customer.assigned_tier || 1;
     setItems((previousItems) =>
       previousItems.map((item) => recalcItem(keepOverrides ? item : { ...item, price_override: null }, newTier))
@@ -487,7 +473,7 @@ export default function NewOrder() {
     let cancelled = false;
     setOpenBookings([]);
     setOpenBookingsDismissed(false);
-    fetchOpenBookings(customerId).then((bookings) => {
+    fetchOpenBookings(customerId, true).then((bookings) => {
       if (!cancelled) setOpenBookings(bookings);
     });
 
@@ -548,17 +534,12 @@ export default function NewOrder() {
     };
   }, [customerId, products, selectedProductKey]);
 
-  const addItem = () => {
-    setItems([...items, makeEmptyItem()]);
-  };
-
-  const removeItem = (key: string) => {
-    if (items.length === 1) {
-      toast('error', 'Cannot remove last item');
-      return;
-    }
-    setItems(items.filter((item) => item._key !== key));
-  };
+  // Removing the last line starts the list over (T1.6): the empty state shows and a wrong first pick is never stuck.
+  // From the latest list, so a Use answer in the same batch is kept (R2-2).
+  const removeItem = (key: string) => setItems((prev) => {
+    const rest = prev.filter((item) => item._key !== key);
+    return rest.length > 0 ? rest : [makeEmptyItem()];
+  });
 
   const updateItemFields = (key: string, updates: Partial<LocalItem>) => {
     // From the latest list, so two Use answers in one render batch both land (item 5).
@@ -582,12 +563,18 @@ export default function NewOrder() {
     });
   };
 
-  // Legacy single-field update (for notes, unit_size, etc.)
   const updateItem = (key: string, field: keyof LocalItem, value: string | number | null) => {
-    updateItemFields(key, { [field]: value });
+    // On a rush order a quantity is typed against the unit shown, the product's own: another unit typed before, and a
+    // price typed for it, no longer count.
+    const line = field === 'quantity' ? pickedItems.find((item) => item._key === key) : undefined;
+    const moved = line?.unit_size && priceLater && !sameUnit(orderUnitOf(line), line.unit_size) ? { unit_size: line.unit_size, price_override: null } : {};
+    // Another unit size makes the typed quantity another amount, so the unit it was typed in is kept (Mason, 30 Dec).
+    const typedIn = field === 'unit_size' ? pickedItems.find((item) => item._key === key && item.quantity > 0) : undefined;
+    updateItemFields(key, { [field]: value, ...moved, ...(field === 'quantity' && { typed_unit: undefined }), ...(typedIn && { typed_unit: typedUnitOf(typedIn) }) });
   };
 
-  const openProductModal = (itemKey: string) => {
+  // Opens a product picker, or says why it cannot open yet.
+  const whenProductsReady = (openPicker: () => void) => {
     if (productsLoadFailed) {
       toast('error', 'Products failed to load. Refresh the page before adding products.');
       return;
@@ -601,32 +588,46 @@ export default function NewOrder() {
       toast('error', customerLoadError);
       return;
     }
-    setSelectedItemKey(itemKey);
-    setShowProductModal(true);
-    setProductSearch('');
+    openPicker();
+  };
+  const openProductModal = () => whenProductsReady(() => setShowProductModal(true));
+
+  // The product-less line a pick fills: one with a typed quantity or note first (an old draft can hold several).
+  const openSlot = (list: LocalItem[]) => {
+    const typed = list.findIndex((item) => !item.product_id && (item.quantity > 0 || !!item.notes));
+    return typed >= 0 ? typed : list.findIndex((item) => !item.product_id);
   };
 
-  const selectProduct = (product: Product) => {
-    if (!selectedItemKey) return;
+  // T1.6: each pick is a line at the tier price (the first fills the empty starting line); answers its line number.
+  // Set from the latest list, so a Use answer in the same batch is kept (R2-2); key and line number come from this
+  // render's list, which is safe because a Use answer changes prices only, never which lines exist.
+  const addPickedLine = (product: Product) => {
+    const at = openSlot(items);
+    const key = at >= 0 ? items[at]._key : makeEmptyItem()._key;
+    setItems((prev) => {
+      const slot = openSlot(prev);
+      // An old draft can hold a line with no product but a typed quantity and note: both stay, as before T1.6 (r3 MED).
+      // Its price does not: the product brings its tier price.
+      const typed = slot >= 0 ? { quantity: prev[slot].quantity, notes: prev[slot].notes } : {};
+      const line = recalcItem({ ...makeEmptyItem(), ...typed, _key: key, product_id: product.id, product_name: product.product_name,
+        price_override: null, unit_cost: product.current_cost || 0, unit_size: product.unit_size || null }, customerTier);
+      return slot >= 0 ? prev.map((item, n) => (n === slot ? line : item)) : [...prev, line];
+    });
+    return { key, line: (at >= 0 ? items.slice(0, at) : items).filter((item) => item.product_id).length + 1 };
+  };
 
-    setItems(
-      items.map((item) => {
-        if (item._key !== selectedItemKey) return item;
-        // Reset override when swapping product — fresh start with tier price
-        const merged: LocalItem = {
-          ...item,
-          product_id: product.id,
-          product_name: product.product_name,
-          price_override: null,
-          unit_cost: product.current_cost || 0,
-          unit_size: product.unit_size || null,
-        };
-        return recalcItem(merged, customerTier);
-      })
-    );
+  // T1.6 Change product: the line stays where it is with its quantity; the rest is the new product's.
+  // The quantity is still in the unit it was typed in, however often the product or the unit size changes, until the quantity is edited.
+  const replaceProduct = (key: string, product: Product) => {
+    const line = items.find((item) => item._key === key);
+    const typed = line && line.quantity > 0 ? typedUnitOf(line) : undefined;
+    updateItemFields(key, { product_id: product.id, product_name: product.product_name, price_override: null, unit_size: product.unit_size || null, typed_unit: typed });
+  };
 
+  // Done: focus goes to the first new line's Quantity, else back to Add products (after the dialog hands focus back).
+  const closePicker = (firstAddedKey: string | null) => {
     setShowProductModal(false);
-    setSelectedItemKey(null);
+    requestAnimationFrame(() => document.getElementById(firstAddedKey ? `order-line-qty-${firstAddedKey}` : 'order-add-products')?.focus());
   };
 
   // ── Create Order (#2826) ──────────────────────────────────────────────────────────────────────────────────
@@ -978,7 +979,9 @@ export default function NewOrder() {
     const form: OrderFormFields = {
       customerId, orderDate, orderName, notes, customerPoNumber,
       salesmanId: picksRep ? salesRep.repId ?? undefined : undefined,
-      items,
+      // The database reads a line without a unit in the stock unit, so one with no unit goes out as the product's own
+      // unit size: a wrong unit is refused, not saved as another amount.
+      items: items.map((i) => (i.unit_size?.trim() ? i : { ...i, unit_size: productFor(i.product_id)?.unit_size || null })),
     };
     const facts = {
       version: 1 as const,
@@ -1066,18 +1069,38 @@ export default function NewOrder() {
     salesRep.restore(null, null, null);
   };
 
-  const filteredProducts = productSearch
-    ? products.filter(
-        (p) =>
-          p.product_name.toLowerCase().includes(productSearch.toLowerCase()) ||
-          p.manufacturer?.toLowerCase().includes(productSearch.toLowerCase())
-      )
-    : products;
-
   // Currency formatter
   const fmtUsd = (n: number) =>
     new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: 2 }).format(n);
 
+  // T1.6: a line shows once it has a product; the empty starting line waits behind the empty state.
+  const productFor = (productId: string) => products.find((p) => p.id === productId);
+  // The lines as shown. A rush order saves each number in the product's own unit, so its lines show that unit (null: not
+  // known). `items` keeps what was typed, for when the order becomes a normal one again.
+  const pickedItems = items.filter((i) => i.product_id)
+    .map((i) => (priceLater ? { ...i, unit_size: ownUnit(productFor(i.product_id)) } : i));
+  const enteredUnitOf = (line: LocalItem) => items.find((i) => i._key === line._key)?.unit_size?.trim() || null;
+  // The unit a normal order's line is saved in: an empty box counts as the product's own unit size, and without one as its stock unit.
+  const orderUnitOf = (line: LocalItem) => enteredUnitOf(line) || productFor(line.product_id)?.unit_size?.trim() || ownUnit(productFor(line.product_id));
+  const typedUnitOf = (line: LocalItem) => (line.typed_unit !== undefined ? line.typed_unit : orderUnitOf(line));
+  const unitTextFor = (line: LocalItem) => (line.typed_unit !== undefined && line.quantity > 0
+    ? unitChangedText(line.typed_unit, priceLater ? line.unit_size : orderUnitOf(line)) : null);
+  // A changed line's own message (unitTextFor) already asks, by the unit the quantity was typed in.
+  const rushUnitFor = (line: LocalItem) => (!priceLater ? null
+    : rushRefusedText(productFor(line.product_id)) ?? (unitTextFor(line) ? null : rushUnitText(enteredUnitOf(line), line.unit_size)));
+  const stockFor = (productId: string) => inventoryByProduct && stockFigures(inventoryByProduct[productId]);
+  // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING).
+  const tierWarningFor = (item: LocalItem) => {
+    const prod = productFor(item.product_id);
+    if (priceLater || !prod || item.price_per_unit || !isTierPriceMissing(prod, customerTier)) return null;
+    return `${prod.product_name} has no tier ${customerTier} price. Type a price per unit before saving.`;
+  };
+  // The booking a product's line is on, by one rule for the line's notice and the picker's tag (the newest line's unit).
+  const bookingForLine = (productId: string, unitSize = pickedItems.filter((i) => i.product_id === productId).pop()?.unit_size ?? null) =>
+    bookingForProduct(openBookings, productId, quoteFor({ productId, unitSize })?.quote_id);
+  const changeProduct = useChangeProduct({ lines: pickedItems, customerId, isAdmin, isFieldStaff, priceLater, enteredUnitOf, unitTextFor, replace: replaceProduct, toast,
+    tierPriceOf: (product) => (isTierPriceMissing(product, customerTier) ? null : getTierPrice(product, customerTier)) });
+  const lineNotices = useLineNotices({ lines: pickedItems, quoteFor, recheck: recheckQuote, bookingFor: bookingForLine, customerId, priceLater, saving, typePrice, changeNoteFor: changeProduct.noteFor, rushUnitFor });
   // Order totals
   const validItems = items.filter((i) => i.product_id && i.quantity > 0);
   // Summed in whole cents: each line is already exact to the cent.
@@ -1154,7 +1177,7 @@ export default function NewOrder() {
             </div>
           )}
           {!isPhone && (
-            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} />
+            <OrderCreateBar placement="inline" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} checkingPrice={lineNotices.checkingPrice} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
           )}
         </div>
       </div>
@@ -1346,11 +1369,10 @@ export default function NewOrder() {
 
       <Card>
         <CardHeader
-          title="Order Items"
+          title={pickedItems.length > 0 ? `Order Items · ${pickedItems.length} ${pickedItems.length === 1 ? 'product' : 'products'}` : 'Order Items'}
           action={
-            <Button variant="secondary" size="sm" onClick={addItem} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)}>
-              <Plus className="w-4 h-4" />
-              Add Item
+            <Button variant="secondary" size="sm" id="order-add-products" onClick={openProductModal} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)} icon={<Plus className="w-4 h-4" aria-hidden="true" />} className="min-h-11 lg:min-h-10 shrink-0 whitespace-nowrap">
+              Add products
             </Button>
           }
         />
@@ -1358,216 +1380,35 @@ export default function NewOrder() {
           {productsLoadFailed && (
             <p role="alert" className="text-sm text-red-600">Products failed to load. Refresh the page before adding products or saving this order.</p>
           )}
-          {items.map((item) => (
-            <div
-              key={item._key}
-              className="border border-gray-200 rounded-lg p-4 space-y-3"
-            >
-              <div className="flex items-start gap-3">
-                <div className="flex-1 space-y-3">
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Product *
-                      </label>
-                      <button
-                        type="button"
-                        onClick={() => openProductModal(item._key)}
-                        className="w-full px-3 py-2 text-left border border-gray-200 rounded-lg hover:border-crx-green transition-colors focus:outline-none focus:ring-2 focus:ring-crx-green/20"
-                      >
-                        {item.product_name ? <>
-                          <span>{item.product_name}</span>
-                          {products.find((product) => product.id === item.product_id) && <ProductOptionDetails product={products.find((product) => product.id === item.product_id)!} />}
-                        </> : (
-                          <span className="text-secondary flex items-center gap-2">
-                            <Search className="w-4 h-4" />
-                            Select product...
-                          </span>
-                        )}
-                      </button>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Quantity *
-                      </label>
-                      {/* Keeps what is typed: 0.05 stayed 5 when "0.0" showed as empty (Mason's QA, 2026-12-16). */}
-                      <NumberBox
-                        key={item.product_id ?? ''}
-                        step="0.01"
-                        aria-label="Quantity"
-                        value={item.quantity || ''}
-                        onText={(text) => updateItem(item._key, 'quantity', parseFloat(text) || 0)}
-                        className="w-full px-3 py-2.5 text-sm text-nav-dark bg-white border border-gray-300 rounded-lg placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green disabled:opacity-50 disabled:bg-gray-50 transition-colors duration-150"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                    {/* #2 (Codex round 2 BLOCKER): HIDE price/cost inputs from field
-                        staff — a disabled input still renders its value (raw cost +
-                        tier sell price) as legible greyed text. */}
-                    {!isFieldStaff && (<>
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Price per Unit
-                      </label>
-                      <div className="flex items-center gap-1">
-                        <NumberBox
-                          key={item.product_id ?? ''}
-                          step="any"
-                          min={0}
-                          disabled={priceLater}
-                          value={item.price_per_unit || ''}
-                          onText={(text) => typePrice(item, text ? parseFloat(text) : 0)}
-                          aria-label="Price per unit"
-                          // A stated $0 tier price shows as 0.00, not as a missing price.
-                          placeholder={item.product_id ? '0.00' : undefined}
-                          className={`w-full px-3 py-2 text-sm border rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green ${
-                            item.price_override != null
-                              ? 'border-amber-400 bg-amber-50'
-                              : 'border-gray-200'
-                          }`}
-                        />
-                        {item.price_override != null && (
-                          <button
-                            onClick={() =>
-                              updateItemFields(item._key, { price_override: null })
-                            }
-                            title={`Reset to tier ${customerTier} price: ${fmtUsd(
-                              products.find((p) => p.id === item.product_id)
-                                ? getTierPrice(products.find((p) => p.id === item.product_id)!, customerTier)
-                                : 0
-                            )}`}
-                            aria-label="Reset price to catalog"
-                            className="p-1.5 rounded text-amber-500 hover:text-amber-700 hover:bg-amber-100 transition-colors shrink-0"
-                          >
-                            <RotateCcw className="w-4 h-4" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Wave A (ordering-cycle review 2026-08-09): unit cost is
-                        display-only. create_direct_order now resolves cost from
-                        products.current_cost and discards whatever the payload
-                        carries, so an editable field here would show the rep a
-                        profit and margin the saved order will not have. Read the
-                        catalogue value, do not let it be typed over.
-                        Cost is admin-only (Mason, 2026-10-15). */}
-                    {isAdmin && (
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Unit Cost
-                      </label>
-                      <Input
-                        type="number"
-                        step="0.01"
-                        value={item.unit_cost || ''}
-                        disabled
-                        readOnly
-                        title="Cost comes from the product catalog and cannot be edited here. Update the product to change it."
-                      />
-                    </div>
-                    )}
-                    </>)}
-
-                    <div>
-                      <label className="block text-xs font-medium text-secondary mb-1">
-                        Unit Size
-                      </label>
-                      <Input
-                        value={item.unit_size || ''}
-                        onChange={(e) => updateItem(item._key, 'unit_size', e.target.value)}
-                        placeholder="e.g., 2.5 gal"
-                      />
-                    </div>
-
-                    {/* Codex round-4 P2: hide per-item Notes in rush/price-later
-                        mode — create_rush_order takes only {product_id, qty} per
-                        line and never stores item notes, so the field would be
-                        silently discarded. */}
-                    {!priceLater && (
-                      <div>
-                        <label className="block text-xs font-medium text-secondary mb-1">
-                          Notes
-                        </label>
-                        <Input
-                          value={item.notes || ''}
-                          onChange={(e) => updateItem(item._key, 'notes', e.target.value)}
-                          placeholder="Item notes..."
-                        />
-                      </div>
-                    )}
-                  </div>
-
-                  {(() => {
-                    // Early warning only: the database refuses this line on save (ORDER_PRICE_MISSING)
-                    const prod = products.find((p) => p.id === item.product_id);
-                    if (priceLater || !prod || item.price_per_unit || !isTierPriceMissing(prod, customerTier)) return null;
-                    return (
-                      <p role="status" className="flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-                        <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
-                        {prod.product_name} has no tier {customerTier} price. Type a price per unit before saving.
-                      </p>
-                    );
-                  })()}
-
-                  {item.product_id && (
-                    <QuotePriceNote quote={quoteFor({ productId: item.product_id, unitSize: item.unit_size })}
-                      chargedCents={lineCents(item.price_per_unit)} productName={item.product_name}
-                      lineKey={JSON.stringify([customerId, item._key, item.product_id, item.unit_size, priceLater])}
-                      recheck={() => recheckQuote({ productId: item.product_id, unitSize: item.unit_size })}
-                      onUse={(cents) => typePrice(item, cents / 100)} disabled={saving || priceLater} />
-                  )}
-
-                  {!isFieldStaff && item.product_id && item.quantity > 0 && (
-                    <div className="bg-gray-50 rounded-lg p-3 text-sm">
-                      <div className="flex flex-wrap gap-x-6 gap-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="text-secondary">Total:</span>
-                          <span className="font-medium font-mono">
-                            {fmtUsd(item.total_price)}
-                          </span>
-                        </div>
-                        {/* #2 (Codex round 2 BLOCKER): never show cost/profit/margin
-                            to field staff (driver/applicator) — recalcItem computes
-                            real values from product cost/tier price even in rush mode.
-                            Cost is admin-only (Mason, 2026-10-15). */}
-                        {isAdmin && (<>
-                        <div className="flex items-center gap-2">
-                          <span className="text-secondary">Profit:</span>
-                          <span className={`font-medium font-mono ${item.profit >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
-                            {fmtUsd(item.profit)}
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <span className="text-secondary">Margin:</span>
-                          <span className={`font-medium font-mono ${
-                            item.net_margin >= 20 ? 'text-emerald-600' : item.net_margin >= 10 ? 'text-amber-600' : 'text-red-600'
-                          }`}>
-                            {item.net_margin.toFixed(1)}%
-                          </span>
-                        </div>
-                        </>)}
-                        {!isFieldStaff && item.price_override != null && (
-                          <span className="text-xs text-amber-600 italic">price overridden</span>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                <button
-                  onClick={() => removeItem(item._key)}
-                  className="p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
-                  title="Remove item"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
+          {pickedItems.length === 0 && (
+            <div className="rounded-lg border border-dashed border-gray-300 px-4 py-8 text-center">
+              <PackageOpen className="mx-auto h-8 w-8 text-gray-400" aria-hidden="true" />
+              <h3 className="mt-2 text-base font-semibold text-nav-dark">No products yet</h3>
+              <p className="mx-auto mt-1 max-w-md text-sm text-secondary">Search the catalog, filter by manufacturer or type, and keep the picker open to add several in one go.</p>
+              <Button className="mt-4 min-h-11 lg:min-h-10" onClick={openProductModal} disabled={productsLoadFailed || (!!customerLoadError && !selectedCustomer)}>
+                Add products
+              </Button>
+              <p className="mt-3 text-xs text-secondary max-lg:hidden">Tip: arrow keys move through results, Enter adds.</p>
             </div>
-          ))}
+          )}
+          {pickedItems.length > 0 && (
+            <NewOrderLines
+              items={pickedItems}
+              productFor={productFor}
+              stockFor={stockFor}
+              tierPriceFor={(item) => { const prod = productFor(item.product_id); return prod ? getTierPrice(prod, customerTier) : 0; }}
+              tierWarningFor={tierWarningFor}
+              noticeFor={lineNotices.noticeFor}
+              isAdmin={isAdmin}
+              isFieldStaff={isFieldStaff}
+              priceLater={priceLater}
+              updateItem={updateItem}
+              typePrice={typePrice}
+              updateItemFields={updateItemFields}
+              removeItem={removeItem}
+              onChangeProduct={(key) => whenProductsReady(() => changeProduct.start(key))}
+            />
+          )}
         </div>
       </Card>
 
@@ -1604,69 +1445,27 @@ export default function NewOrder() {
         </Card>
       )}
 
-      <Modal
+      <NewOrderPicker
         open={showProductModal}
-        onClose={() => setShowProductModal(false)}
-        title="Select Product"
-        size="large"
-      >
-        <div className="space-y-4">
-          <Input
-            value={productSearch}
-            onChange={(e) => setProductSearch(e.target.value)}
-            placeholder="Search products..."
-          />
-
-          <div className="max-h-96 overflow-y-auto space-y-2">
-            {filteredProducts.map((product) => {
-              const tierPrice = getTierPrice(product, customerTier);
-              const inv = inventoryByProduct[product.id];
-              const onFloor = inv ? inv.available : 0;
-              const netPos = inv ? inv.onOrder + inv.available - inv.prebooked : 0;
-
-              return (
-              <button
-                key={product.id}
-                onClick={() => selectProduct(product)}
-                className="w-full text-left p-3 border border-gray-200 rounded-lg hover:border-crx-green hover:bg-gray-50 transition-colors"
-              >
-                <div className="flex flex-wrap items-center gap-x-2 font-medium text-nav-dark">{product.product_name}<CostAgeDot productId={product.id} /></div>
-                <ProductOptionDetails product={product} />
-                {product.manufacturer && (
-                  <div className="text-xs text-secondary mt-1">{product.manufacturer}</div>
-                )}
-                <div className="flex items-center gap-4 mt-2 text-xs text-secondary">
-                  {product.unit_size && <span>Size: {product.unit_size}</span>}
-                  {!isFieldStaff && tierPrice > 0 && (
-                    <span className="text-crx-green font-medium">
-                      Price:{' '}
-                      {new Intl.NumberFormat('en-US', {
-                        style: 'currency',
-                        currency: 'USD',
-                      }).format(tierPrice)}
-                    </span>
-                  )}
-                  <span className={onFloor > 0 ? 'text-blue-600' : 'text-gray-400'}>
-                    On Floor: {onFloor.toLocaleString()}
-                  </span>
-                  <span className={netPos > 0 ? 'text-emerald-600' : netPos < 0 ? 'text-red-600' : 'text-gray-400'}>
-                    Net: {netPos.toLocaleString()}
-                  </span>
-                </div>
-              </button>
-              );
-            })}
-          </div>
-
-          {filteredProducts.length === 0 && (
-            <div className="text-center py-8 text-secondary">No products found</div>
-          )}
-        </div>
-      </Modal>
+        products={products}
+        lines={pickedItems}
+        totalDollars={isFieldStaff ? null : orderTotal}
+        priceLater={priceLater}
+        tier={customerTier}
+        stockFor={stockFor}
+        bookingFor={(productId) => bookingForLine(productId)?.quote_number ?? null}
+        onAdd={addPickedLine}
+        onClose={closePicker}
+      />
+      {changeProduct.at >= 0 && (
+        <ChangeProductPicker products={products} lines={pickedItems} at={changeProduct.at} tier={customerTier} stockFor={stockFor}
+          bookingFor={(productId) => bookingForLine(productId)?.quote_number ?? null} isAdmin={isAdmin} isFieldStaff={isFieldStaff} priceLater={priceLater}
+          onPick={changeProduct.pick} onCancel={changeProduct.cancel} />
+      )}
 
       {isPhone && previousNotice(false)}
       {isPhone && (
-        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} />
+        <OrderCreateBar placement="bottom" totalDollars={createBarTotal} priceLater={priceLater} saving={saving} checkingPrice={lineNotices.checkingPrice} onCreate={handleSave} pendingPrevious={showPrevious} onFinishPrevious={handleFinishPrevious} quoteNote={quoteNote} productCount={validItems.length} unorderedCount={pickedItems.length - validItems.length} profitDollars={isAdmin ? orderProfit : undefined} />
       )}
     </div>
   );

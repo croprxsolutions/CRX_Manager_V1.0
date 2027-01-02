@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { AlertTriangle, Info } from 'lucide-react';
 import { formatCents } from '../../lib/money';
 import { compareToQuote, quotePriceNote, type QuotePriceForLine } from '../../lib/quotePriceMismatch';
-import { signedPerUnit } from '../../lib/quotePriceScreens';
+import { quoteNoteKind, signedPerUnit } from '../../lib/quotePriceScreens';
 
 interface Props {
   /** The lookup's answer; undefined while it loads or after it failed (no note then). */
@@ -24,10 +24,20 @@ interface Props {
   className?: string;
   /** While the page saves: the button is off so the price cannot change mid-save. */
   disabled?: boolean;
+  /**
+   * T1.6 (New Order): the page shows this note's messages itself, per line, so they outlive the note (a table/cards
+   * switch, or an answer that leaves the line no note). Told every message, also once the note is gone; the note then
+   * shows none of its own.
+   */
+  onMessage?: (message: QuoteNoteMessage | null) => void;
 }
+
+/** A Use press's message, for the price it was shown for. */
+export interface QuoteNoteMessage { text: string; forCents: number | null }
 
 const CHANGED = 'The quote changed. Check the new price.';
 const FAILED = "Couldn't check the quote. Try again.";
+const NOT_CHANGED = 'The price was not changed. Press Use again.';
 
 /**
  * T1.4: the note on a sale line whose price differs from the customer's presented quote (board MisOrder). Information
@@ -35,7 +45,7 @@ const FAILED = "Couldn't check the quote. Try again.";
  * lookup again and applies the price only when the fresh answer still quotes exactly that price (R74): the note may
  * be an answer from earlier, the price applied never is.
  */
-export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false }: Props) {
+export default function QuotePriceNote({ quote, chargedCents, productName, lineKey, recheck, onUse, className = '', disabled = false, onMessage }: Props) {
   const [busy, setBusy] = useState(false);
   // The message belongs to the price it was shown for: a new price on the line clears it.
   const [message, setMessage] = useState<{ text: string; forCents: number | null; forKey: string } | null>(null);
@@ -44,44 +54,51 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
   // The line as it is now, for the answer to a press: its write goes through the page's newest onUse (I1).
   // Updated before paint, so no frame sees the old line's key or handler.
   // Any change of the line or its price after a press cancels that press, even if it later changes back (item 3).
-  const latest = useRef({ lineKey, chargedCents, onUse, disabled });
+  const latest = useRef({ lineKey, chargedCents, onUse, disabled, onMessage });
   const press = useRef(0);
   useLayoutEffect(() => {
     if (latest.current.lineKey !== lineKey || latest.current.chargedCents !== chargedCents) press.current += 1;
-    latest.current = { lineKey, chargedCents, onUse, disabled };
+    latest.current = { lineKey, chargedCents, onUse, disabled, onMessage };
   });
 
   async function use(pressed: number) {
     const at = { lineKey, chargedCents, id: ++press.current };
+    // Shown here while the note is on screen; the page's onMessage hears it too, even once the note is gone.
+    const say = (text: string | null) => {
+      if (mounted.current) setMessage(text === null ? null : { text, forCents: at.chargedCents, forKey: at.lineKey });
+      latest.current.onMessage?.(text === null ? null : { text, forCents: at.chargedCents });
+    };
     setBusy(true);
-    setMessage(null);
+    say(null);
     try {
       const fresh = await recheck();
       // Another line, a price typed meanwhile, or a price field no longer editable (saving, price later): the answer
       // is dropped; that line's note comes from its own lookup.
-      if (fresh === undefined || !mounted.current || latest.current.disabled || press.current !== at.id) return;
-      const apply = latest.current.onUse;
-      if (fresh?.comparable && fresh.price_cents === pressed) apply(pressed);
-      else setMessage({ text: CHANGED, forCents: at.chargedCents, forKey: at.lineKey });
+      if (fresh === undefined || latest.current.disabled || press.current !== at.id) return;
+      const applies = fresh?.comparable && fresh.price_cents === pressed;
+      // A note gone before its answer applies nothing (its line may have changed unseen); a page that listens hears
+      // why, so the press is never silent (T1.6).
+      if (!mounted.current) { say(applies ? NOT_CHANGED : CHANGED); return; }
+      if (applies) latest.current.onUse(pressed);
+      else say(CHANGED);
     } catch {
-      if (mounted.current && press.current === at.id) setMessage({ text: FAILED, forCents: at.chargedCents, forKey: at.lineKey });
+      if (press.current === at.id) say(FAILED);
     } finally {
       if (mounted.current) setBusy(false);
     }
   }
 
   let note: ReactNode = null;
-  if (quote && chargedCents !== null && !quote.comparable) {
-    // Only a quote in another unit says so; two prices for the line's unit (conflicting_prices) shows nothing.
-    if (quote.not_comparable_reason === 'different_unit') {
-      note = (
-        <p role="status" className={`${className} flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[13px] text-secondary`}>
-          <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
-          Quoted {formatCents(quote.price_cents)} per {quote.unit_size} on {quote.quote_number}; different unit, not compared.
-        </p>
-      );
-    }
-  } else if (quote && chargedCents !== null) {
+  // quoteNoteKind is the one rule for which note shows (T1.6 reads it too, so a line never gets two notices).
+  const kind = quoteNoteKind(quote, chargedCents);
+  if (quote && kind === 'grey') {
+    note = (
+      <p role="status" className={`${className} flex items-start gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-[13px] text-secondary`}>
+        <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        Quoted {formatCents(quote.price_cents)} per {quote.unit_size} on {quote.quote_number}; different unit, not compared.
+      </p>
+    );
+  } else if (quote && chargedCents !== null && kind === 'amber') {
     const c = compareToQuote(chargedCents, quote);
     const sentence = quotePriceNote(c);
     const quotedCents = c.quotedCents;
@@ -108,7 +125,7 @@ export default function QuotePriceNote({ quote, chargedCents, productName, lineK
       );
     }
   }
-  const shown = message && message.forCents === chargedCents && message.forKey === lineKey
+  const shown = !onMessage && message && message.forCents === chargedCents && message.forKey === lineKey
     ? <p role="alert" className={`${className} text-[13px] font-medium text-amber-800`}>{message.text}</p>
     : null;
   if (!note && !shown) return null;

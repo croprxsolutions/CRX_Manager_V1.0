@@ -4,7 +4,7 @@
 import { assertRpcResult, supabase } from './db';
 import { formatCents, formatCentsMinus } from './money';
 import { parseDollarsToCents } from './parseCents';
-import { parseQuotePriceAnswer, type QuotePriceForLine } from './quotePriceMismatch';
+import { compareToQuote, parseQuotePriceAnswer, quotePriceNote, type QuotePriceForLine } from './quotePriceMismatch';
 
 /** A line to look up: its product, its unit (free text) and, for a line made from a quote, that quote line. */
 export interface QuoteLookupLine {
@@ -32,6 +32,18 @@ function signedCents(cents: number): string {
 /** "−$1.25/gal" or "+$0.25/gal". */
 export function signedPerUnit(cents: number, unit: string | null): string {
   return `${signedCents(cents)}/${unit?.trim() || 'unit'}`;
+}
+
+/**
+ * Which note QuotePriceNote shows for a line: none, the grey "different unit, not compared" one, or the amber
+ * mismatch one (T1.6 decides from it which notice a New Order line gets, and so never shows two).
+ */
+export function quoteNoteKind(quote: QuotePriceForLine | null | undefined, chargedCents: number | null): 'none' | 'grey' | 'amber' {
+  if (!quote || chargedCents === null) return 'none';
+  // Only a quote in another unit says so; two prices for the line's unit (conflicting_prices) shows nothing.
+  if (!quote.comparable) return quote.not_comparable_reason === 'different_unit' ? 'grey' : 'none';
+  const c = compareToQuote(chargedCents, quote);
+  return quotePriceNote(c) && c.quotedCents !== null ? 'amber' : 'none';
 }
 
 /** The quote price the database finds for a line, or null when the customer has no presented quote for it. */

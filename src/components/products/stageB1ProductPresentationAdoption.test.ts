@@ -5,7 +5,9 @@ import { describe, expect, it } from 'vitest';
 const root = process.cwd();
 const b1Surfaces = [
   'src/pages/QuoteBuilder.tsx',
-  'src/pages/NewOrder.tsx',
+  // T1.6: New Order's lines draw it in the table and in the cards; its picker through ProductPickerModal's rows.
+  'src/components/orders/NewOrderLinesTable.tsx',
+  'src/components/orders/NewOrderLineCards.tsx',
   'src/pages/OrderDetail.tsx',
   'src/components/deliveries/QuickDeliveryModal.tsx',
   'src/pages/DeliveryDetail.tsx',

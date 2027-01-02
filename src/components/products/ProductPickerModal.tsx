@@ -27,11 +27,20 @@ interface ProductPickerModalProps {
   /** The whole active product list (read with fetchAllRows); the picker searches it locally. */
   products: Product[];
   onPick: (product: Product) => void;
-  keepOpen: boolean;
-  onKeepOpenChange: (keep: boolean) => void;
+  /** Left out when one pick closes the picker (T1.6 Change product): no Keep open box. */
+  keepOpen?: boolean;
+  onKeepOpenChange?: (keep: boolean) => void;
   showTier2?: boolean;
   /** Right-hand detail per row, e.g. the tier price. */
   trailing?: (product: Product) => ReactNode;
+  /** T1.6: passed through to the dialog's footer (New Order's line count, total and Done). */
+  footer?: ReactNode;
+  /** T1.6: a polite line under the chips, e.g. "X is already on line 3: added again as line 5". */
+  status?: string;
+  /** T1.6 Change product: its own title, a note above the results, and the row that cannot be picked. */
+  title?: ReactNode;
+  note?: ReactNode;
+  isCurrent?: (product: Product) => boolean;
 }
 
 /**
@@ -40,7 +49,7 @@ interface ProductPickerModalProps {
  * (Mason, 2026-12-15).
  */
 export default function ProductPickerModal({
-  open, onClose, products, onPick, keepOpen, onKeepOpenChange, showTier2, trailing,
+  open, onClose, products, onPick, keepOpen, onKeepOpenChange, showTier2, trailing, footer, status, title, note, isCurrent,
 }: ProductPickerModalProps) {
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<ProductCategoryFilter>('All');
@@ -121,7 +130,7 @@ export default function ProductPickerModal({
   const narrowedBy = [category !== 'All' ? category : null, timingLabel, manufacturers.find((m) => m.value === manufacturer)?.label].filter(Boolean).join(' · ');
 
   return (
-    <Modal open={open} onClose={onClose} title="Select" accent="Product" maxWidth="max-w-2xl">
+    <Modal open={open} onClose={onClose} title={title ?? 'Select'} accent={title ? undefined : 'Product'} maxWidth="max-w-2xl" footer={footer}>
       <div className="space-y-3">
         <div className="relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-400" />
@@ -131,7 +140,7 @@ export default function ProductPickerModal({
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => moveFocus(e, 'search')}
             aria-label="Search products"
-            className="w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
+            className="min-h-11 w-full pl-9 pr-3 py-2 text-sm border border-gray-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-crx-green/20 focus:border-crx-green"
             placeholder="Search by name, SKU, category, or vendor..."
             data-autofocus
           />
@@ -145,15 +154,18 @@ export default function ProductPickerModal({
             options={[{ value: '*', label: 'All manufacturers' }, ...manufacturers]}
             onChange={(v) => setManufacturer(v === '*' ? '' : v)}
           />
-          <label className="inline-flex items-center gap-2 text-sm text-secondary cursor-pointer">
-            <input
-              type="checkbox"
-              checked={keepOpen}
-              onChange={(e) => onKeepOpenChange(e.target.checked)}
-              className="rounded border-gray-300 text-crx-green focus:ring-crx-green"
-            />
-            Keep open to add several
-          </label>
+          {onKeepOpenChange && (
+            <label className="inline-flex min-h-11 items-center gap-2 text-sm text-secondary cursor-pointer">
+              <input
+                type="checkbox"
+                checked={keepOpen}
+                onChange={(e) => onKeepOpenChange(e.target.checked)}
+                aria-label="Keep open to add several"
+                className="rounded border-gray-300 text-crx-green focus:ring-crx-green"
+              />
+              Keep open<span className="max-md:hidden"> to add several</span>
+            </label>
+          )}
         </div>
         <div role="group" aria-label="Product category" className="flex flex-wrap gap-2">
           {PRODUCT_CATEGORY_FILTERS.map((filter) => (
@@ -175,6 +187,8 @@ export default function ProductPickerModal({
             ))}
           </div>
         )}
+        {note}
+        {status && <p role="status" aria-live="polite" className="text-sm text-secondary">{status}</p>}
         <div ref={listRef} onScroll={(e) => { scrollTop.current = e.currentTarget.scrollTop; }} onKeyDown={(e) => moveFocus(e, 'list')} className="max-h-80 overflow-y-auto divide-y divide-gray-50">
           {filtered.length === 0 ? (
             <p className="text-sm text-secondary py-4 text-center">
@@ -182,7 +196,7 @@ export default function ProductPickerModal({
             </p>
           ) : (
             filtered.slice(0, rowCount).map((p) => (
-              <ProductSearchResultRow key={p.id} product={p} onClick={() => onPick(p)} trailing={(
+              <ProductSearchResultRow key={p.id} product={p} onClick={() => onPick(p)} current={isCurrent?.(p)} trailing={(
                 <div className="flex max-w-full flex-wrap items-center gap-x-4 gap-y-1 sm:max-w-64 sm:justify-end">
                   <div className="min-w-0 break-words">
                     {p.manufacturer?.trim() && <p className="font-medium text-nav-dark">{p.manufacturer.trim()}</p>}

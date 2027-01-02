@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { localSql } from './local-db';
+import { addNewOrderProduct } from './new-order-picker';
 
 const run = randomUUID().slice(0, 8);
 const customerId = randomUUID();
@@ -31,9 +32,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
 
     await page.goto(`/orders/new?customer_id=${customerId}`);
     await expect(page.getByRole('combobox', { name: 'Customer' })).toHaveValue(farm);
-    await page.getByRole('button', { name: /select product/i }).click();
-    await page.getByPlaceholder('Search products...').fill(productName);
-    await page.getByRole('button', { name: new RegExp(productName) }).click();
+    await addNewOrderProduct(page, productName);
 
     const quantity = page.getByRole('spinbutton', { name: 'Quantity' });
     const price = page.getByRole('spinbutton', { name: 'Price per unit' });

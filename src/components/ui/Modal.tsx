@@ -6,7 +6,7 @@ interface ModalProps {
   open: boolean;
   onClose: () => void;
   closeDisabled?: boolean;
-  title: string;
+  title: ReactNode;
   accent?: string;
   subtitle?: string;
   children: ReactNode;

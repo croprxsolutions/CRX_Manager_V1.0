@@ -22,6 +22,12 @@ const products = [
 ];
 
 describe('ProductPickerModal', () => {
+  it('the search box and Keep open are 44 px tall to a finger (Sol r1 LOW 13)', () => {
+    render(<ProductPickerModal open onClose={vi.fn()} products={products} onPick={vi.fn()} keepOpen={false} onKeepOpenChange={vi.fn()} />);
+    expect(screen.getByLabelText('Search products')).toHaveClass('min-h-11');
+    expect(screen.getByRole('checkbox', { name: /Keep open/ }).closest('label')).toHaveClass('min-h-11');
+  });
+
   it('combines the maker and fertilizer filters and preserves the search and scroll on reopen', async () => {
     const products = [
       { ...product('Leaf', 'Foliar Fertilizer', []), manufacturer: 'Maker A', tier2_price: 0 },
@@ -67,5 +73,25 @@ describe('ProductPickerModal', () => {
     fireEvent.click(within(await screen.findByRole('group', { name: 'Product timing' })).getByRole('button', { name: 'Post-Emerge Corn' }));
     fireEvent.click(within(screen.getByRole('group', { name: 'Product category' })).getByRole('button', { name: 'Fungicide' }));
     expect(screen.getByText('No products found in Fungicide · Post-Emerge Corn. Try All and Any timing.')).toBeInTheDocument();
+  });
+
+  it('T1.6: a footer and a polite status line show only when passed', () => {
+    const props = { onClose: vi.fn(), products, onPick: vi.fn(), keepOpen: true, onKeepOpenChange: vi.fn() };
+    const { rerender } = render(<ProductPickerModal open {...props} />);
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(document.querySelector('[data-modal-footer]')).toBeNull();
+    rerender(<ProductPickerModal open {...props} status="Idle help" footer={<button type="button">Done</button>} />);
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('Idle help');
+    expect(status).toHaveAttribute('aria-live', 'polite');
+    expect(status.tagName).toBe('P');
+    expect(document.querySelector('[data-modal-footer]')).toContainElement(screen.getByRole('button', { name: 'Done' }));
+  });
+
+  it('T1.6: Keep open keeps its full name; phones see the short label', () => {
+    render(<ProductPickerModal open onClose={vi.fn()} products={products} onPick={vi.fn()} keepOpen onKeepOpenChange={vi.fn()} />);
+    const box = screen.getByRole('checkbox', { name: 'Keep open to add several' });
+    expect(box.closest('label')).toHaveTextContent('Keep open to add several');
+    expect(screen.getByText('to add several', { exact: false }).className).toContain('max-md:hidden');
   });
 });

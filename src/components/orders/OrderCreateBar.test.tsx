@@ -46,4 +46,31 @@ describe('OrderCreateBar', () => {
     expect(onFinish).toHaveBeenCalledTimes(1);
     expect(onCreate).not.toHaveBeenCalled();
   });
+
+  it('T1.6: adds the product count and the profit only when passed', () => {
+    const { rerender } = render(<OrderCreateBar placement="inline" totalDollars={3474.5} priceLater={false} saving={false} onCreate={vi.fn()} productCount={6} profitDollars={782.5} />);
+    expect(screen.getByText('Order total').parentElement).toHaveTextContent(/^Order total · 6 products$/);
+    expect(screen.getByText('Profit')).toBeInTheDocument();
+    expect(screen.getByText('$782.50')).toBeInTheDocument();
+    rerender(<OrderCreateBar placement="inline" totalDollars={3474.5} priceLater={false} saving={false} onCreate={vi.fn()} productCount={1} />);
+    expect(screen.getByText('Order total').parentElement).toHaveTextContent(/^Order total · 1 product$/);
+    expect(screen.queryByText('Profit')).toBeNull();
+    rerender(<OrderCreateBar placement="inline" totalDollars={3474.5} priceLater={false} saving={false} onCreate={vi.fn()} />);
+    expect(screen.getByText('Order total').parentElement).toHaveTextContent(/^Order total$/);
+  });
+
+  it('T1.6 phone: with a profit the bar stacks, figures on one row and the buttons on the next', () => {
+    render(<OrderCreateBar placement="bottom" totalDollars={3474.5} priceLater={false} saving={false} onCreate={vi.fn()} productCount={6} profitDollars={782.5} />);
+    const bar = screen.getByTestId('order-bottom-bar');
+    expect(bar.className).toContain('sticky');
+    expect(bar.className).toContain('flex-col');
+    const buttonsRow = screen.getByRole('button', { name: 'Create Order' }).parentElement!;
+    expect(buttonsRow).not.toHaveTextContent('$');
+    expect(screen.getByText('$782.50').closest('[data-testid="order-bar-figures"]')).toHaveTextContent('$3,474.50');
+  });
+
+  it('T1.6: no profit in price-later mode', () => {
+    render(<OrderCreateBar placement="bottom" totalDollars={0} priceLater saving={false} onCreate={vi.fn()} profitDollars={10} />);
+    expect(screen.queryByText('Profit')).toBeNull();
+  });
 });

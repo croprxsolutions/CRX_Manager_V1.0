@@ -30,6 +30,11 @@ const typeKeys = (box: HTMLInputElement, text: string) => {
 
 describe('NewOrder number boxes keep what is typed', () => {
   it.each([['Price per unit', '0.09'], ['Quantity', '0.05']])('%s: %s typed one key at a time stays %s', async (name, text) => {
+    // T1.6: a line shows once it has a product (no product: the empty state), so the draft brings one in.
+    localStorage.setItem('crx_form_draft_new-order', JSON.stringify({ savedAt: Date.now(), data: { items: [{
+      _key: 'k1', product_id: 'p-1', product_name: 'ZZ Fake Product', quantity: 0, price_per_unit: 0, price_override: null,
+      unit_cost: 0, unit_size: null, notes: null, profit: 0, net_margin: 0, total_price: 0,
+    }] } }));
     render(<MemoryRouter initialEntries={['/orders/new']}><NewOrder /></MemoryRouter>);
     const box = (await screen.findAllByRole<HTMLInputElement>('spinbutton', { name }))[0];
     typeKeys(box, text);

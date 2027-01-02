@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { expect, test, type Page } from '@playwright/test';
 import { localSql } from './local-db';
+import { addNewOrderProduct } from './new-order-picker';
 
 // #2617 screen part, walked on the local test copy with invented data: the admin approves a below-cost quote
 // line, the cost changes while the prompt is open, the database refuses the retry, and the screen shows the
@@ -128,9 +129,7 @@ test('a new order approval is bound to the list shown and kept out of the notes,
 
   await signIn(page);
   await page.goto(`/orders/new?customer_id=${customerId}`);
-  await page.getByText('Select product...').first().click();
-  await page.getByPlaceholder('Search products...').fill(orderProduct);
-  await page.getByRole('dialog', { name: 'Select Product' }).getByText(orderProduct, { exact: true }).click();
+  await addNewOrderProduct(page, orderProduct);
   await page.locator('input[type="number"]').first().fill('2');
   await page.getByLabel('Price per unit', { exact: true }).fill('10.50');
   await page.getByLabel('Price per unit', { exact: true }).blur();
@@ -166,7 +165,10 @@ test('a new order approval is bound to the list shown and kept out of the notes,
   expect(sent[2].reason).toMatch(/^walkthrough order first look \[shown:[0-9a-f]{32}\]$/);
   expect(sent[3].reason).toMatch(/^walkthrough order approval \[shown:[0-9a-f]{32}\]$/);
   expect(sent[3].reason.slice(-41)).not.toBe(sent[2].reason.slice(-41));
-  expect(new Set(sent.map((entry) => entry.key)).size).toBe(1);
+  // Go back ends a request that saved nothing, so the next try has a new key (#2826); the refused approval and
+  // its retry then share that one.
+  expect(sent[1].key).not.toBe(sent[0].key);
+  expect(new Set(sent.slice(1).map((entry) => entry.key)).size).toBe(1);
 
   // The saved notes, which sales reps can read, hold no approval line or fingerprint; the approval log holds
   // the second reason only, without the marker.

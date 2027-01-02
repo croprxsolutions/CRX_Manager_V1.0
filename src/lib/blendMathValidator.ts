@@ -92,7 +92,7 @@ interface ProductData {
    * leaves its rate unit blank (`COALESCE(NULLIF(btrim(btp.rate_per_acre_unit), ''),
    * p.rate_unit)` inside `create_invoice_from_blend_ticket`), so this check must use
    * the same fallback — otherwise it goes quiet on exactly the rows that still bill.
-   * Recipe-applied rows always arrive with a blank rate unit, so this is the norm.
+   * The new manual ticket form withholds a rate that has no unit yet, so this applies on the ticket's own page.
    */
   product_rate_unit: string | null;
   /**

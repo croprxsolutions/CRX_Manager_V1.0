@@ -48,8 +48,9 @@ type PickerProduct = Product & ProductOptionPresentationModel;
 // Thrown inside loadTicketData when a newer load has started; it is not an error.
 const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 
-const readActiveApplicationServices = () => supabase.from('application_services')
-  .select('id, name, vehicle_id').eq('is_active', true).order('sort_order');
+// Switched-off services are read too: one saved on this ticket still bills, so it is named. They are not offered.
+const readApplicationServices = () => supabase.from('application_services')
+  .select('id, name, vehicle_id, is_active').order('sort_order');
 
 type DuplicateWarning = { message: string; dupeId: string; dupeNumber: string };
 
@@ -171,7 +172,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   // Label of the linked job; the job picker searches the database, so no job list is loaded.
   const [jobLabel, setJobLabel] = useState('');
   const [selectedJobId, setSelectedJobId] = useState<string>('');
-  const [appServices, setAppServices] = useState<{ id: string; name: string; vehicle_id: string | null }[]>([]);
+  const [appServices, setAppServices] = useState<{ id: string; name: string; vehicle_id: string | null; is_active: boolean }[]>([]);
   const [appServicesStatus, setAppServicesStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   const appServicesRead = useRef(0);
 
@@ -289,7 +290,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
               ? 'Add at least one product before creating an invoice.'
               : null;
 
-  const applyAppServices = useCallback((result: Awaited<ReturnType<typeof readActiveApplicationServices>>) => {
+  const applyAppServices = useCallback((result: Awaited<ReturnType<typeof readApplicationServices>>) => {
     if (result.error) {
       Sentry.captureException(result.error, { extra: { context: 'blend_ticket_application_services' } });
       setAppServicesStatus('failed');
@@ -302,7 +303,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
   const retryApplicationServices = async () => {
     const seq = ++appServicesRead.current;
     setAppServicesStatus('loading');
-    const result = await readActiveApplicationServices();
+    const result = await readApplicationServices();
     if (seq === appServicesRead.current && routeIdRef.current === id) applyAppServices(result);
   };
 
@@ -371,7 +372,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
           .is('deleted_at', null)
           .or('status.is.null,status.not.in.(voided,cancelled)')
           .limit(1),
-        readActiveApplicationServices(),
+        readApplicationServices(),
         supabase.from('blend_ticket_fields')
           .select('field_id, customer_id, planned_acres, sort_order')
           .eq('blend_ticket_id', id!)
@@ -1607,7 +1608,9 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                 {formData.application_service_id && !appServices.some((svc) => svc.id === formData.application_service_id) && (
                   <option value={formData.application_service_id}>Saved service unavailable</option>
                 )}
-                {appServices.map((svc) => (<option key={svc.id} value={svc.id}>{svc.name}</option>))}
+                {appServices.filter((svc) => svc.is_active || svc.id === ticket?.application_service_id || svc.id === formData.application_service_id).map((svc) => (
+                  <option key={svc.id} value={svc.id}>{svc.is_active ? svc.name : `${svc.name} (switched off)`}</option>
+                ))}
               </select>
               {appServicesStatus === 'failed' && (
                 <div className="mt-2 flex flex-wrap items-center gap-2">

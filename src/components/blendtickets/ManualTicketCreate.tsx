@@ -40,6 +40,9 @@ interface ManualProduct {
   lot_number: string;
 }
 
+/** A rate with no unit: the invoice would work it out in the product's usual unit, which is a guess. */
+const rateNeedsUnit = (p: ManualProduct) => (p.rate_per_acre ?? 0) > 0 && !p.rate_per_acre_unit.trim();
+
 interface ManualTicketPayload {
   [key: string]: string | number | null;
   customer_id: string;
@@ -294,7 +297,8 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         // operator no way to enter a unit at all. Say so instead of failing quietly.
         Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_unit_conversions' } });
         setUnitLoad('failed');
-        setError('Failed to load Units. Retry before creating this ticket.');
+        // A recovered uncertain attempt does not need the list; keep its own instruction on screen.
+        setError((current) => (persistedAttemptRef.current ? current : 'Failed to load Units. Retry before creating this ticket.'));
         return;
       }
       setUnitConversions((data || []) as UnitConversion[]);
@@ -343,7 +347,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
   }, []);
 
   function applyRecipe(recipeId: string) {
-    // A recipe line takes its rate unit from the catalog, so it waits for a catalog that loaded.
+    // A recipe line picks its units by the catalog's product form, so it waits for a catalog that loaded.
     if (catalogLoadFailed) return;
     setSelectedRecipeId(recipeId);
     if (!recipeId) return;
@@ -353,19 +357,17 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
 
     const recipeProducts: ManualProduct[] = recipe.items
       .sort((a, b) => a.sort_order - b.sort_order)
-      .map((item) => {
-        const catalog = allProducts.find((candidate) => candidate.id === item.product_id);
-        return {
-          tempId: crypto.randomUUID(),
-          product_id: item.product_id,
-          product_name: item.product_name,
-          quantity: item.quantity,
-          unit: item.unit,
-          rate_per_acre: item.rate_per_acre,
-          rate_per_acre_unit: catalog?.rate_unit || '',
-          lot_number: '',
-        };
-      });
+      .map((item) => ({
+        tempId: crypto.randomUUID(),
+        product_id: item.product_id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        unit: item.unit,
+        rate_per_acre: item.rate_per_acre,
+        // A recipe does not store the unit its rate was written in, so it is asked, never guessed (issue 4784).
+        rate_per_acre_unit: '',
+        lot_number: '',
+      }));
 
     setProducts(recipeProducts);
   }
@@ -385,15 +387,15 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
     };
     const productData = products.map(p => {
       // The rate check guards a billing path: create_invoice_from_blend_ticket
-      // prices each line from rate_per_acre and its unit, falling back to the
-      // product's own rate_unit when the line leaves it blank. Hand the catalog
-      // row's units over so the warning and the invoice agree about the line.
+      // prices each line from rate_per_acre and its unit. This form does not save a
+      // rate without its unit, so such a line is left out of the check (no rate)
+      // instead of being compared in the product's usual unit, which is a guess.
       const catalog = allProducts.find((candidate) => candidate.id === p.product_id);
       return {
         product_name: p.product_name,
         quantity: p.quantity,
         unit: p.unit || null,
-        rate_per_acre: p.rate_per_acre,
+        rate_per_acre: rateNeedsUnit(p) ? null : p.rate_per_acre,
         rate_per_acre_unit: p.rate_per_acre_unit || null,
         product_form: catalog?.product_form ?? null,
         product_rate_unit: catalog?.rate_unit ?? null,
@@ -449,16 +451,23 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
       return;
     }
 
-    // Only block when the missing list is actually costing the ticket a unit. A
-    // blank rate unit bills off the product's own rate_unit, but it should be a
-    // choice the operator made, not one a failed fetch made for them.
-    const unitBlock = blockedUnitSaveMessage(
+    // Only block when the missing list is actually costing the ticket a unit. A recovered uncertain
+    // attempt re-sends its frozen payload unchanged, so neither unit check applies to it.
+    const unitBlock = attemptUncertain ? null : blockedUnitSaveMessage(
       unitLoad,
       unitConversions,
-      products.some((p) => !p.unit || !p.rate_per_acre_unit),
+      products.some((p) => !p.unit || rateNeedsUnit(p)),
     );
     if (unitBlock) {
       setError(unitBlock);
+      return;
+    }
+
+    // The invoice reads a blank rate unit as the product's usual unit, so a rate is not saved without one.
+    const missingRateUnit = attemptUncertain ? [] : products.filter(rateNeedsUnit);
+    if (missingRateUnit.length > 0) {
+      const names = missingRateUnit.map((p) => p.product_name || 'unnamed product').join(', ');
+      setError(`Pick the rate unit (per acre) for: ${names}. The invoice is worked out from the rate and its unit.`);
       return;
     }
 
@@ -829,6 +838,8 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
                   value={product.product_id || ''}
                   onChange={(value) => {
                     updateProduct(product.tempId, 'product_id', value || null);
+                    // The rate unit was picked for another product, or for none; ask again.
+                    if ((product.product_id || '') !== value) updateProduct(product.tempId, 'rate_per_acre_unit', '');
                     const selected = allProducts.find(p => p.id === value);
                     if (selected) {
                       updateProduct(product.tempId, 'product_name', selected.product_name);
@@ -881,7 +892,7 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
                 <UnitSelect
                   unitConversions={unitConversions}
                   form={productForm}
-                  inventoryUnit={catalog?.inventory_unit}
+                  inventoryUnit={catalog?.inventory_unit || catalog?.unit_size}
                   value={product.rate_per_acre_unit}
                   onChange={(value) => updateProduct(product.tempId, 'rate_per_acre_unit', value)}
                   disabled={saving || attemptUncertain}

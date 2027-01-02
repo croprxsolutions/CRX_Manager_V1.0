@@ -17,11 +17,16 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom';
 import { buildInMemoryQuery } from '../../test-utils/inMemoryQuery';
 
-const H = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), toast: vi.fn() }));
+const H = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn(), toast: vi.fn(), limits: {} as Record<string, number | 'fails'> }));
 
 vi.mock('../../lib/db', async () => {
   const actual = await vi.importActual<typeof import('../../lib/db')>('../../lib/db');
-  return { ...actual, supabase: { from: (table: string) => H.from(table === 'invoices_postable' ? 'invoices' : table), rpc: H.rpc } };
+  // customer_credit_exposure: every customer owes $300.00, drafts included; no limit unless a test sets one.
+  const credit = async (_name: string, args: { p_customer_id: string }) => {
+    const limit = H.limits[args.p_customer_id];
+    return limit === 'fails' ? { data: null, error: { message: 'connection reset' } } : { data: { credit_limit_cents: limit ?? null, exposure_cents: 30000 }, error: null };
+  };
+  return { ...actual, supabase: { from: (table: string) => H.from(table === 'invoices_postable' ? 'invoices' : table), rpc: H.rpc }, supabaseUntyped: { rpc: credit } };
 });
 vi.mock('../../lib/sentry', () => ({ Sentry: { captureException: vi.fn() } }));
 vi.mock('../../lib/activityLogger', () => ({ logActivity: vi.fn() }));
@@ -77,6 +82,7 @@ describe('chemical invoices: the same rows post with the same RPC arguments', ()
 
   beforeEach(() => {
     vi.clearAllMocks();
+    H.limits = {};
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-09T12:00:00'));
     H.from.mockImplementation((table: string) => buildInMemoryQuery(table === 'invoices' ? ROWS : []));
@@ -145,6 +151,34 @@ describe('chemical invoices: the same rows post with the same RPC arguments', ()
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
   });
 
+  const TWO_PAYERS = ROWS.map((r) => (r.id === 'CS-SPLIT-2' ? { ...r, customer_id: 'cust-2', customer: { farm_name: 'Cedar Farm' } } : r));
+
+  it('names every customer over their limit, the unticked payer of a split too, and posts anyway', async () => {
+    H.limits = { 'cust-1': 20000, 'cust-2': 29999 };
+    H.from.mockImplementation((table: string) => buildInMemoryQuery(table === 'invoices' ? TWO_PAYERS : []));
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));
+    for (const n of ['CS-A', 'CS-SPLIT-1']) fireEvent.click(within(rowOf(n)).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Post 3 invoices…' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm).toHaveTextContent('Maple Hollow Farms is $100.00 over their $200.00 credit limit, counting these invoices. Cedar Farm is $0.01 over their $299.99 credit limit, counting this invoice.');
+    expect(H.rpc).not.toHaveBeenCalled();
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Post 3 invoices anyway' }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(2));
+  });
+
+  it('asks nothing and posts nothing when one customer\'s limit cannot be read', async () => {
+    H.limits = { 'cust-1': 20000, 'cust-2': 'fails' };
+    H.from.mockImplementation((table: string) => buildInMemoryQuery(table === 'invoices' ? TWO_PAYERS : []));
+    render(<MemoryRouter><Invoices /></MemoryRouter>);
+    await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));
+    fireEvent.click(within(rowOf('CS-SPLIT-1')).getByRole('checkbox'));
+    fireEvent.click(screen.getByRole('button', { name: 'Post 2 invoices…' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', 'The credit limit could not be checked for Cedar Farm, so nothing was posted. Try again.'));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(H.rpc).not.toHaveBeenCalled();
+  });
+
   it('does not ask to post a split when the deleted-invoice check fails', async () => {
     render(<MemoryRouter><Invoices /></MemoryRouter>);
     await waitFor(() => expect(screen.getAllByText('CS-SPLIT-1').length).toBeGreaterThan(0));
@@ -199,6 +233,7 @@ describe('field Drafts: the same rows post with the same RPC arguments', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    H.limits = {};
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-09T12:00:00'));
     H.from.mockImplementation((table: string) => buildInMemoryQuery(table === 'invoices' ? ROWS : []));
@@ -214,6 +249,26 @@ describe('field Drafts: the same rows post with the same RPC arguments', () => {
     fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: `${label}…` }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: label }));
   };
+
+  it('names a customer over their limit, and posts anyway', async () => {
+    H.limits = { 'cust-1': 20000 };
+    await renderDrafts();
+    fireEvent.click(within(rowOf('FA-1')).getByRole('checkbox'));
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Post 1 invoice…' }));
+    const confirm = await screen.findByRole('alertdialog');
+    expect(confirm).toHaveTextContent('Test Farm is $100.00 over their $200.00 credit limit, counting this invoice. Posting commits them');
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Post 1 invoice anyway' }));
+    await waitFor(() => expect(H.rpc).toHaveBeenCalledTimes(1));
+  });
+
+  it('asks nothing when the limit cannot be read', async () => {
+    H.limits = { 'cust-1': 'fails' };
+    await renderDrafts();
+    fireEvent.click(within(rowOf('FA-1')).getByRole('checkbox'));
+    fireEvent.click(within(screen.getByRole('toolbar')).getByRole('button', { name: 'Post 1 invoice…' }));
+    await waitFor(() => expect(H.toast).toHaveBeenCalledWith('error', expect.stringContaining('could not be checked for Test Farm')));
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  });
 
   // Before the shared bar this was "Post All" -> "Post 3 invoice(s)"; the calls are the same.
   it('Select All + Post sends exactly what Post All sent', async () => {

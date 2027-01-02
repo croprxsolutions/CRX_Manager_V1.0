@@ -35,6 +35,7 @@ const {
   mockBlockerReset,
   mockBlockerProceed,
   mockDownloadInvoicePdf,
+  mockCredit,
 } = vi.hoisted(() => {
   const mockRpc = vi.fn();
   const mockFrom = vi.fn();
@@ -45,7 +46,9 @@ const {
   const mockBlockerReset = vi.fn();
   const mockBlockerProceed = vi.fn();
   const mockDownloadInvoicePdf = vi.fn();
-  return { mockFrom, mockRpc, mockToast, mockNavigate, mockUseParams, mockUseUnsavedChanges, mockBlockerReset, mockBlockerProceed, mockDownloadInvoicePdf };
+  // The credit check before the post question: no limit unless a test sets one.
+  const mockCredit = vi.fn((_args: unknown): Promise<unknown> => Promise.resolve({ data: { credit_limit_cents: null, exposure_cents: 0 }, error: null }));
+  return { mockCredit, mockFrom, mockRpc, mockToast, mockNavigate, mockUseParams, mockUseUnsavedChanges, mockBlockerReset, mockBlockerProceed, mockDownloadInvoicePdf };
 });
 
 vi.mock('../lib/invoicePdf', async (importOriginal) => ({
@@ -64,6 +67,7 @@ vi.mock('../lib/costFields', async (importOriginal) => ({
 vi.mock('../lib/db', () => ({
   // The version-bearing reads use the invoices_postable view (20261022090000): same rows as invoices here.
   supabase: { from: (table: string) => mockFrom(table === 'invoices_postable' ? 'invoices' : table), rpc: mockRpc },
+  supabaseUntyped: { rpc: (_name: string, args: { p_customer_id: string }) => mockCredit(args) },
   assertRpcResult: <T,>(data: T) => data,
   checkMutationResult: () => {},
   sanitizeError: (e: unknown) => (e instanceof Error ? e.message : String(e)),
@@ -1437,6 +1441,7 @@ describe('FieldApplicationInvoice — existing single invoice (no group)', () =>
               invoice_type: 'field_application',
               invoice_date: '2026-04-29',
               season: 2026,
+              customer_id: 'cust-1',
               header_notes: '',
               status: 'draft',
               application_service_id: null,
@@ -2450,6 +2455,8 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     const invoiceRow = {
       id: 'inv-grp-1',
       invoice_number: 'INV-2001',
+      customer_id: 'cust-1',
+      customer: { farm_name: 'Farm 1' },
       invoice_type: 'field_application',
       invoice_date: '2026-04-29',
       header_notes: '',
@@ -2608,6 +2615,21 @@ describe('FieldApplicationInvoice — existing GROUP member invoice', () => {
     await renderPage();
     fireEvent.click(await screen.findByRole('button', { name: /Post Group \(/ }));
     expect(await screen.findByText(/An invoice in this split was deleted, so this payer will not be billed: Farm 3 \$600\.00 \(INV-2003\)\./)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Post anyway' }));
+    await waitFor(() => expect(mockRpc.mock.calls.map((c) => c[0])).toContain('post_invoice_group'));
+  });
+
+  it('names a payer over their limit in the post question, and asks nothing when a limit cannot be read', async () => {
+    setupGroup(['draft', 'draft']);
+    await renderPage();
+    mockCredit.mockResolvedValueOnce({ data: null, error: { message: 'connection reset' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Post Group \(/ }));
+    await waitFor(() => expect(mockToast).toHaveBeenCalledWith('error', expect.stringContaining('The credit limit could not be checked for')));
+    expect(screen.queryByRole('alertdialog', { name: 'Post Invoice Group' })).not.toBeInTheDocument();
+
+    mockCredit.mockResolvedValueOnce({ data: { credit_limit_cents: 1000, exposure_cents: 1500 }, error: null });
+    fireEvent.click(await screen.findByRole('button', { name: /Post Group \(/ }));
+    expect(await screen.findByText(/is \$5\.00 over their \$10\.00 credit limit, counting (this invoice|these invoices)\. Post all/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Post anyway' }));
     await waitFor(() => expect(mockRpc.mock.calls.map((c) => c[0])).toContain('post_invoice_group'));
   });

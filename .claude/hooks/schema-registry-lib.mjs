@@ -109,12 +109,12 @@ function readDev(file) {
   } catch (error) {
     return { registry: null, problem: error?.code === "ENOENT" ? "is missing" : "cannot be read" };
   }
-  const source = String(raw?._meta?.generated_from ?? "no source recorded");
+  const text = (v) => typeof v === "string";
+  const source = text(raw?._meta?.generated_from) ? raw._meta.generated_from : "no source recorded";
   if (!source.startsWith(`Supabase project ${DEV_PROJECT_REF} (DEV)`)) {
     return { registry: null, problem: `is not labelled as CRX Dev (its source: ${source.slice(0, 120)})` };
   }
   const bad = new Set();
-  const text = (v) => typeof v === "string";
   const texts = (v) => Array.isArray(v) && v.every(text);
   // Keeps the sound entries of a section; anything dropped puts the section's name in `bad`.
   const list = (from, name, ok) => {
@@ -128,14 +128,16 @@ function readDev(file) {
   };
   const names = list(raw._meta, "applied_migration_names", text);
   if (names.length === 0) bad.add("applied_migration_names");
-  if (!/^\d{14}$/.test(String(raw._meta.migrations_high_water))) bad.add("migrations_high_water");
+  const stamp = text(raw._meta.migrations_high_water) && /^\d{14}$/.test(raw._meta.migrations_high_water);
+  if (!stamp) bad.add("migrations_high_water");
+  const made = text(raw._meta.generated_at) ? raw._meta.generated_at : undefined; // every refusal prints it
   const registry = {
     ...raw,
-    _meta: { ...raw._meta, applied_migration_names: names },
+    _meta: { ...raw._meta, applied_migration_names: names, generated_at: made, migrations_high_water: stamp ? raw._meta.migrations_high_water : undefined },
     generated_columns: list(raw, "generated_columns", (c) => text(c?.table) && text(c?.column)),
     sequences: list(raw, "sequences", text),
     tables_without_updated_at: list(raw, "tables_without_updated_at", text),
-    check_constraints: map("check_constraints", (c) => Array.isArray(c?.values) && c.values.every((v) => text(v) || typeof v === "number")),
+    check_constraints: map("check_constraints", (c) => Array.isArray(c?.values) && c.values.length > 0 && c.values.every((v) => text(v) || typeof v === "number")),
     not_null_columns: map("not_null_columns", (t) => texts(t?.no_default) && texts(t?.with_default)),
     columns: map("columns", texts),
   };

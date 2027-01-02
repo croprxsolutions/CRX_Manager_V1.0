@@ -332,9 +332,17 @@ r = { text: stale(solo) };
 ok(/is incomplete \(applied_migration_names\)/.test(r.text) && !/\d+ migration file/.test(r.text), `and session start calls no migration missing: ${r.text}`);
 put(solo, devFile, { ...devSnapshot, not_null_columns: { ...devSnapshot.not_null_columns, lost: { no_default: [], with_default: [] } } });
 ok(/is incomplete \(columns\)/.test(column(solo, "new").text), "a table that only one section still lists is reported");
-put(solo, devFile, { ...devSnapshot, check_constraints: { "widgets.status": { values: [{}] } } });
-r = run(solo, "status-enum-check.mjs", write(solo, "UPDATE widgets SET status = 'new_state';"));
-ok(!r.denied && /is incomplete \(check_constraints\)/.test(r.text), "damaged allowed values refuse no status");
+for (const values of [[{}], []]) {
+  put(solo, devFile, { ...devSnapshot, check_constraints: { "widgets.status": { values } } });
+  r = run(solo, "status-enum-check.mjs", write(solo, "UPDATE widgets SET status = 'new_state';"));
+  ok(!r.denied && /is incomplete \(check_constraints\)/.test(r.text), "damaged or lost allowed values refuse no status");
+}
+const unprintable = { toString: 1 };
+put(solo, devFile, { ...devSnapshot, _meta: { ...devSnapshot._meta, migrations_high_water: unprintable, generated_at: unprintable } });
+r = sqlSafety("INSERT INTO widgets (old_col) VALUES (1);");
+ok(r.denied && /is incomplete \(migrations_high_water\)/.test(r.text), "malformed labels stop no check");
+put(solo, devFile, { ...devSnapshot, _meta: { ...devSnapshot._meta, generated_from: unprintable } });
+ok(/is not labelled as CRX Dev/.test(sqlSafety("SELECT 1;").text), "nor does a malformed source");
 // Session start needs only the applied-name list.
 for (const [what, damaged] of [
   ["a lost section", { ...devSnapshot, sequences: null }],

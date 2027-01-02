@@ -52,6 +52,9 @@ const STALE_TICKET_LOAD = Symbol('stale blend ticket load');
 const readApplicationServices = () => supabase.from('application_services')
   .select('id, name, vehicle_id, is_active').order('sort_order');
 
+/** A rate with no unit: the invoice would work it out in the product's usual unit, which is a guess. */
+const rateNeedsUnit = (p: BlendTicketProduct) => (p.rate_per_acre ?? 0) > 0 && !p.rate_per_acre_unit?.trim();
+
 type DuplicateWarning = { message: string; dupeId: string; dupeNumber: string };
 
 /** Another ticket with the same number and date, if there is one. Informational only. */
@@ -649,16 +652,22 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
       toast('error', 'This ticket\'s customer could not be loaded. Choose the customer again before saving.');
       return;
     }
-    // Only block when the missing list is actually costing the ticket a unit. A
-    // blank rate unit bills off the product's own rate_unit, but it should be a
-    // choice the operator made, not one a failed fetch made for them.
+    // Only block when the missing list is actually costing the ticket a unit.
     const unitBlock = blockedUnitSaveMessage(
       unitLoad,
       unitConversions,
-      products.some((p) => !p.unit || !p.rate_per_acre_unit),
+      products.some((p) => !p.unit || rateNeedsUnit(p)),
     );
     if (unitBlock) {
       toast('error', unitBlock);
+      return;
+    }
+
+    // The invoice reads a blank rate unit as the product's usual unit, so a rate is not saved without one.
+    const missingRateUnit = products.filter(rateNeedsUnit);
+    if (missingRateUnit.length > 0) {
+      const names = missingRateUnit.map((p) => p.product_name || 'unnamed product').join(', ');
+      toast('error', `Pick the rate unit (per acre) for: ${names}. The invoice is worked out from the rate and its unit.`);
       return;
     }
 
@@ -1729,6 +1738,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
               ? (catalog.product_form ?? null)
               : (product.product?.product_form ?? null);
             const inventoryUnit = catalog ? catalog.inventory_unit : product.product?.inventory_unit;
+            const unitSize = catalog ? catalog.unit_size : product.product?.unit_size;
             return (
             <div key={product.id} className={`grid grid-cols-12 gap-3 items-start p-4 rounded-lg ${
               !product.manually_corrected && product.confidence_score > 0 && product.confidence_score < 70
@@ -1744,6 +1754,8 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                   value={product.product_id || ''}
                   onChange={(value) => {
                     updateProduct(index, 'product_id', value || null);
+                    // The rate unit was picked for another product, or for none; ask again.
+                    if ((product.product_id || '') !== value) updateProduct(index, 'rate_per_acre_unit', null);
                     const selectedProduct = allProducts.find(p => p.id === value);
                     if (selectedProduct) {
                       updateProduct(index, 'product_name', selectedProduct.product_name);
@@ -1803,7 +1815,7 @@ function BlendTicketDetail({ id }: { id: string | undefined }) {
                 <UnitSelect
                   unitConversions={unitConversions}
                   form={productForm}
-                  inventoryUnit={inventoryUnit}
+                  inventoryUnit={inventoryUnit || unitSize}
                   value={product.rate_per_acre_unit || ''}
                   onChange={(value) => updateProduct(index, 'rate_per_acre_unit', value)}
                   disabled={Boolean(viewOnlyReason) || contentLocked}

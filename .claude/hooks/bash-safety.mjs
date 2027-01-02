@@ -18,6 +18,7 @@
 
 import { readFileSync } from "node:fs";
 import { checkCommandDeep, checkMigrationModify, checkAskDeep, codexExecStdinWarning } from "./bash-safety-lib.mjs";
+import { envDumpProblem } from "./env-dump-lib.mjs";
 import { literalReadOnlySearch } from "./read-only-search-lib.mjs";
 import { commandWithoutTextHeredocs } from "./codex-push-lib.mjs";
 
@@ -54,6 +55,9 @@ const cwd = process.cwd();
 try {
   const reason = checkCommandDeep(cmd, cwd);
   if (reason) out("block", reason);
+
+  const envReason = envDumpProblem(cmd);
+  if (envReason) out("block", envReason);
 
   const migReason = checkMigrationModify(cmd, cwd);
   if (migReason) out("block", migReason);

@@ -75,7 +75,7 @@ export function BlendTickets() {
   const canBulkAction = role === 'admin' || role === 'sales_rep';
   // Only the latest load may set state when paged refreshes overlap.
   const fetchSeq = useRef(0);
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (keepPageOnFailure = false) => {
     const seq = ++fetchSeq.current;
     try {
       // Read every page of both lists: a single request is silently cut off at
@@ -159,7 +159,8 @@ export function BlendTickets() {
     } catch (error) {
       if (seq !== fetchSeq.current) return;
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_blend_tickets' } });
-      setLoadState('failed');
+      // A ticket being typed is on this page: a refresh nobody asked for must not replace it with an error.
+      setLoadState((current) => (keepPageOnFailure && current === 'ready' ? current : 'failed'));
     }
   }, []);
 
@@ -663,6 +664,7 @@ export function BlendTickets() {
             setShowManualCreate(false);
             loadData();
           }}
+          onLateSave={() => loadData(true)}
         />
       )}
 

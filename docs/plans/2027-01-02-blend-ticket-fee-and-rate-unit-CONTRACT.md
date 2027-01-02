@@ -90,6 +90,6 @@ Screen only; `create_blend_ticket` is not touched. It takes the ticket's id from
 
 - **Rule:** the form gives up an id only when no send of it can still finish: the ticket was found, or it was not found and the database gave a definite refusal. A lost reply, or a retry cancelled while it waited behind its own first send, keeps the id and the frozen ticket.
 - **No expiry:** the kept ticket stays until it is settled. Once the 24-hour receipt is gone, a resend of a saved ticket is refused for its duplicate id, the ticket is found, and the form reports it as saved.
-- **Late answers:** a save whose form was closed, or whose user changed, clears its own record only. It does not close, reset or unlock the form open now.
+- **Late answers:** a save whose form was closed, or whose user changed, clears its own record only. It does not close, reset or unlock the form open now. A late save refreshes the ticket list; if that refresh fails, the page and the open form stay.
 - **Limit, unchanged:** a closed tab or another device forgets the unsettled ticket.
 - **Proof:** unit tests for each case, failing on the old form first, and `scripts/local-app/e2e/blend-ticket-slow-save.spec.ts` with the first save landing after the lookup.

@@ -95,6 +95,7 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
   const defaultProps = {
     customers: [{ id: 'c1', farm_name: 'Smith Farm' }] as unknown as Customer[],
     onComplete: vi.fn(),
+    onLateSave: vi.fn(),
   };
   let uuidIndex: number;
 
@@ -138,6 +139,7 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
       error: null,
     }));
     defaultProps.onComplete.mockReset();
+    defaultProps.onLateSave.mockReset();
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -308,7 +310,8 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
       target: { value: 'Persisted Driver' },
     });
     fireEvent.change(screen.getByPlaceholderText('Add notes...'), {
-      target: { value: 'Persisted exact intent' },
+      // Longer than any limit the reader used to have: a long note must not lose the ticket.
+      target: { value: 'Persisted exact intent '.repeat(6_000) },
     });
     fireEvent.click(screen.getByRole('button', { name: /create ticket/i }));
     expect(await screen.findByText(/save outcome is uncertain/i)).toBeInTheDocument();
@@ -498,6 +501,7 @@ describe('ManualTicketCreate retry-safe atomic creation', () => {
     await answerFirst(reply);
     await waitFor(() => expect(mocks.toast).toHaveBeenCalledWith(kind, expect.stringMatching(text)));
     expect(defaultProps.onComplete).not.toHaveBeenCalled();
+    expect(defaultProps.onLateSave).toHaveBeenCalledTimes(kind === 'success' ? 1 : 0);
     expect(window.sessionStorage.length).toBe(0);
   });
 

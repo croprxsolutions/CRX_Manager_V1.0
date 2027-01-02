@@ -28,6 +28,8 @@ type PickerProduct = Product & ProductOptionPresentationModel;
 interface ManualTicketCreateProps {
   customers: Customer[];
   onComplete: () => void;
+  /** A ticket was saved after its form was closed: show it in the list, and leave any open form alone. */
+  onLateSave: () => void;
 }
 
 interface ManualProduct {
@@ -122,8 +124,8 @@ function isSettledRefusal(error: { code?: string }, isRetry: boolean): boolean {
   return isDefinitiveRpcRejection(error);
 }
 
-function isNullableBoundedString(value: unknown, maxLength: number): boolean {
-  return value === null || (typeof value === 'string' && value.length <= maxLength);
+function isNullableString(value: unknown): boolean {
+  return value === null || typeof value === 'string';
 }
 
 function isNullableFiniteNumber(value: unknown): boolean {
@@ -131,48 +133,43 @@ function isNullableFiniteNumber(value: unknown): boolean {
 }
 
 // Kept until the ticket is settled, however long that takes: the retry sends the same ticket id, so it can
-// never make a second ticket, while dropping an unsettled one invites the operator to enter it again.
+// never make a second ticket, while dropping an unsettled one invites the operator to enter it again. So its
+// length is not limited either: the form takes any length, and a long note must not lose the ticket.
 function readPersistedUncertainManualTicket(userId: string): PersistedUncertainManualTicket | null {
   const key = uncertainManualTicketStorageKey(userId);
   try {
     const raw = window.sessionStorage.getItem(key);
     if (!raw) return null;
-    if (raw.length > 128 * 1024) {
-      window.sessionStorage.removeItem(key);
-      return null;
-    }
     const value = JSON.parse(raw) as Partial<PersistedUncertainManualTicket>;
     const payload = value.ticketPayload as Partial<ManualTicketPayload> | undefined;
     const products = Array.isArray(value.products) ? value.products : [];
     const validPayload = payload
       && typeof payload.customer_id === 'string'
       && payload.customer_id.length > 0
-      && payload.customer_id.length <= 64
-      && isNullableBoundedString(payload.ticket_date, 32)
-      && isNullableBoundedString(payload.ticket_time, 64)
-      && isNullableBoundedString(payload.job_number, 128)
-      && isNullableBoundedString(payload.invoice_number, 128)
-      && isNullableBoundedString(payload.driver_name, 256)
-      && isNullableBoundedString(payload.applicator_name, 256)
-      && isNullableBoundedString(payload.mixer_name, 256)
-      && isNullableBoundedString(payload.tank_number, 128)
-      && isNullableBoundedString(payload.vehicle_info, 512)
-      && isNullableBoundedString(payload.field_names, 2_000)
+      && isNullableString(payload.ticket_date)
+      && isNullableString(payload.ticket_time)
+      && isNullableString(payload.job_number)
+      && isNullableString(payload.invoice_number)
+      && isNullableString(payload.driver_name)
+      && isNullableString(payload.applicator_name)
+      && isNullableString(payload.mixer_name)
+      && isNullableString(payload.tank_number)
+      && isNullableString(payload.vehicle_info)
+      && isNullableString(payload.field_names)
       && isNullableFiniteNumber(payload.total_acres)
-      && isNullableBoundedString(payload.application_rate, 128)
+      && isNullableString(payload.application_rate)
       && isNullableFiniteNumber(payload.total_volume)
-      && isNullableBoundedString(payload.total_volume_unit, 64)
-      && isNullableBoundedString(payload.notes, 10_000);
+      && isNullableString(payload.total_volume_unit)
+      && isNullableString(payload.notes);
     const validProducts = products.length <= 200 && products.every((product, index) => product
-      && isNullableBoundedString(product.product_id, 64)
+      && isNullableString(product.product_id)
       && typeof product.product_name === 'string'
-      && product.product_name.length <= 512
       && typeof product.quantity === 'number'
       && Number.isFinite(product.quantity)
-      && isNullableBoundedString(product.unit, 64)
+      && isNullableString(product.unit)
       && isNullableFiniteNumber(product.rate_per_acre)
-      && isNullableBoundedString(product.rate_per_acre_unit, 64)
-      && isNullableBoundedString(product.lot_number, 256)
+      && isNullableString(product.rate_per_acre_unit)
+      && isNullableString(product.lot_number)
       && product.sequence_order === index + 1);
     const valid = value.version === 1
       && value.userId === userId
@@ -194,7 +191,7 @@ function readPersistedUncertainManualTicket(userId: string): PersistedUncertainM
   }
 }
 
-export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreateProps) {
+export function ManualTicketCreate({ customers, onComplete, onLateSave }: ManualTicketCreateProps) {
   const { profile } = useAuth();
   const formId = useId();
   const { toast } = useToast();
@@ -596,7 +593,10 @@ export function ManualTicketCreate({ customers, onComplete }: ManualTicketCreate
         }
       }
 
-      if (settleAttempt(attempt, 'success', 'The blend ticket from the form you closed was saved. Refresh the page to see it in the list.') === 'late') return;
+      if (settleAttempt(attempt, 'success', 'The blend ticket from the form you closed was saved. If it is not in the list, refresh the page before you enter it again.') === 'late') {
+        onLateSave();
+        return;
+      }
       resetCreateKey();
       setTicketAttemptId(crypto.randomUUID());
       setAttemptUncertain(false);

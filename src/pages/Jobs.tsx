@@ -41,8 +41,6 @@ import { fetchProjectedUseData } from '../lib/projectedUseReportFetch';
 import { buildProjectedUseReportData, projectedUseCsvRows } from '../lib/projectedUseReportData';
 import { generateProjectedUseReportPdf } from '../lib/projectedUseReportPdf';
 import { fetchMasterMixSummaryData } from '../lib/masterMixSummaryFetch';
-import { stampJobPrinted } from '../lib/printStamp';
-import { generateIdempotencyKey } from '../lib/idempotency';
 import { buildMasterMixSummaryData } from '../lib/masterMixSummaryData';
 import { generateMasterMixSummaryPdf } from '../lib/masterMixSummaryPdf';
 import { sanitizeError } from '../lib/errorSanitizer';
@@ -56,7 +54,7 @@ import JobTagsBulkModal from '../components/jobs/JobTagsBulkModal';
 import GroundCrewsManager from '../components/jobs/GroundCrewsManager';
 import JobBatchesManager from '../components/jobs/JobBatchesManager';
 import JobBatchAssignModal from '../components/jobs/JobBatchAssignModal';
-import PrintedStampRetryNotice, { type UnstampedReport } from '../components/jobs/PrintedStampRetryNotice';
+import { missedMarksMessage, usePrintedMarks } from '../components/jobs/usePrintedMarks';
 import PrintOptionsDialog, { type ApplicatorPrintSelection } from '../components/jobs/PrintOptionsDialog';
 import JobMassEditModal from '../components/jobs/JobMassEditModal';
 import { OtherRepJobsLine } from '../components/jobs/OtherRepNotice';
@@ -81,6 +79,10 @@ import type { Job, JobStatus, JobTag, GroundCrew, JobBatch } from '../types';
 import type { Json } from '../types/supabase';
 import { aggregateAssignedTo } from '../lib/dispatchWizard';
 import { toSentryError } from '../lib/sentryError';
+import { reportCrop } from '../lib/sprayRecordFigures';
+
+/** The filters whose choices are read from the database, as their warnings name them. */
+type FilterChoices = 'Customers' | 'Applicators' | 'Vehicles' | 'Types' | 'Ground crews' | 'Batches' | 'Job tags';
 
 interface JobChemSummary {
   product_name: string;
@@ -262,7 +264,16 @@ export default function Jobs() {
   const [showMobileFilters, setShowMobileFilters] = useState(false);
   // Reference lists for the multi-select pickers.
   const [customers, setCustomers] = useState<{ id: string; farm_name: string }[]>([]);
-  const [customersFailed, setCustomersFailed] = useState(false);
+  // Filter choices whose last load failed (#4789): the filter says so instead of looking empty.
+  const [failedChoices, setFailedChoices] = useState<ReadonlySet<FilterChoices>>(() => new Set());
+  const noteChoices = useCallback((choices: FilterChoices, failed: boolean) => setFailedChoices((prev) => {
+    if (prev.has(choices) === failed) return prev;
+    const next = new Set(prev);
+    if (failed) next.add(choices); else next.delete(choices);
+    return next;
+  }), []);
+  const emptyChoices = (choices: FilterChoices, none: string) =>
+    (failedChoices.has(choices) ? `${choices} could not be loaded. Reload to try again.` : none);
   const [applicators, setApplicators] = useState<{ id: string; full_name: string }[]>([]);
   const [vehicles, setVehicles] = useState<{ id: string; vehicle_name: string }[]>([]);
   const [appServices, setAppServices] = useState<{ id: string; name: string }[]>([]);
@@ -293,17 +304,6 @@ export default function Jobs() {
   const [sheetExporting, setSheetExporting] = useState(false);
   const [printOptionsOpen, setPrintOptionsOpen] = useState(false);
   const reportFarm = useReportFarmChoice();
-  // Chemical Application Reports that downloaded without their Printed update (#3483).
-  const [unstampedReports, setUnstampedReports] = useState<UnstampedReport[]>([]);
-  const clearUnstampedReport = (jobId: string) =>
-    setUnstampedReports((prev) => prev.filter((r) => r.jobId !== jobId));
-  // Any later print that stamps the job also settles its missing update.
-  const stampsSaved = useRef(new Map<string, number>());
-  const markPrinted = async (jobId: string, idempotencyKey?: string) => {
-    await stampJobPrinted(jobId, idempotencyKey);
-    stampsSaved.current.set(jobId, (stampsSaved.current.get(jobId) ?? 0) + 1);
-    clearUnstampedReport(jobId);
-  };
   const rowPrintsInFlight = useRef(new Set<string>());
   const [pendingRowPrints, setPendingRowPrints] = useState<ReadonlySet<string>>(() => new Set());
   // Per-row expander state, keyed "<jobId>:<field>" (customers | locations).
@@ -362,16 +362,21 @@ export default function Jobs() {
       Sentry.captureException(custRes.error, { tags: { source: 'fetch', action: 'load_jobs_customer_filter_list' } });
       toast('error', 'Failed to load customers for the filter');
       setCustomers([]);
-      setCustomersFailed(true);
     } else {
       setCustomers(custRes.data ?? []);
-      setCustomersFailed(false);
     }
-    setApplicators(((applRes.data || []) as { id: string | null; full_name: string | null }[])
-      .filter((a) => a.id).map((a) => ({ id: a.id as string, full_name: a.full_name ?? '—' })));
-    setVehicles((vehRes.data || []) as { id: string; vehicle_name: string }[]);
-    setAppServices((svcRes.data || []) as { id: string; name: string }[]);
-  }, [toast, office]);
+    noteChoices('Customers', !!custRes.error);
+    for (const [choices, error] of [['Applicators', applRes.error], ['Vehicles', vehRes.error], ['Types', svcRes.error]] as const) {
+      if (error) Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_jobs_filter_choices' }, extra: { choices } });
+      noteChoices(choices, !!error);
+    }
+    if (!applRes.error) {
+      setApplicators(((applRes.data || []) as { id: string | null; full_name: string | null }[])
+        .filter((a) => a.id).map((a) => ({ id: a.id as string, full_name: a.full_name ?? '—' })));
+    }
+    if (!vehRes.error) setVehicles((vehRes.data || []) as { id: string; vehicle_name: string }[]);
+    if (!svcRes.error) setAppServices((svcRes.data || []) as { id: string; name: string }[]);
+  }, [toast, office, noteChoices]);
 
   // Field-app parity #6: ground crews drive the Ground Crew filter + manager.
   const crewsLoadRef = useRef(0);
@@ -383,14 +388,15 @@ export default function Jobs() {
       .select('*')
       .eq('is_active', true)
       .order('name');
+    if (loadId < crewsShownRef.current) return; // a newer load already filled the list
+    noteChoices('Ground crews', !!error);
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_ground_crews' } });
       return;
     }
-    if (loadId < crewsShownRef.current) return; // a newer load already filled the list
     crewsShownRef.current = loadId;
     setCrews((data || []) as GroundCrew[]);
-  }, []);
+  }, [noteChoices]);
 
   // Field-app parity #3: load the full batch catalog for the filter + managers.
   const fetchBatches = useCallback(async () => {
@@ -398,12 +404,13 @@ export default function Jobs() {
       .from('job_batches')
       .select('*')
       .order('name');
+    noteChoices('Batches', !!error);
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_job_batches' } });
       return;
     }
     setAllBatches((data || []) as JobBatch[]);
-  }, []);
+  }, [noteChoices]);
 
   // Field-app parity #4: load the full tag catalog for the filter + managers.
   const fetchTags = useCallback(async () => {
@@ -411,12 +418,13 @@ export default function Jobs() {
       .from('job_tags')
       .select('*')
       .order('name');
+    noteChoices('Job tags', !!error);
     if (error) {
       Sentry.captureException(error, { tags: { source: 'fetch', action: 'load_job_tags' } });
       return;
     }
     setAllTags((data || []) as JobTag[]);
-  }, []);
+  }, [noteChoices]);
 
   // Field-app parity #8: load THIS user's saved job-list layout. RLS guarantees
   // the row (if any) belongs to the signed-in user, so a different user gets
@@ -776,9 +784,12 @@ export default function Jobs() {
         .map((f) => f.field?.field_name)
         .filter(Boolean) as string[];
 
+      // A finished or already-sprayed job shows only the crop saved on it: the field may have rotated since (#4328).
+      const sprayed = j.status === 'completed' || j.status === 'invoiced'
+        || (j.remaining_acres != null && j.total_acres != null && j.remaining_acres < j.total_acres);
       const crops = [...new Set(
         (j.job_fields || [])
-          .map((f) => f.crop || f.field?.crop_type)
+          .map((f) => reportCrop(f.crop ?? null, f.field?.crop_type, null, sprayed))
           .filter(Boolean) as string[]
       )];
 
@@ -845,15 +856,24 @@ export default function Jobs() {
     setLoadError(false);
     setLoading(false);
   }, [applied, office, toast]);
-  // A crew save can finish after a new search: its refresh must use the filters applied by then (#3859).
+  // A save can finish after a new search: its refresh must use the filters applied by then (#3859).
   const latestFetchJobs = useLatestRef(fetchJobs);
+  const refreshQuietly = () => { void latestFetchJobs.current({ quiet: true }); };
+  const printed = usePrintedMarks(profile?.id, refreshQuietly);
+  /** Marks the jobs printed, then says the paper is ready, or which jobs were not marked. */
+  const finishPrint = async (jobs: { id: string; job_number: string }[], paper: string, done: string) => {
+    const missed = await printed.markPrinted(jobs, paper);
+    if (missed.length > 0) toast('warning', missedMarksMessage(missed));
+    else toast('success', done);
+  };
 
-  useEffect(() => {
+  const loadFilterChoices = useCallback(() => {
     fetchReferenceLists();
     fetchTags();
     fetchCrews();
     fetchBatches();
   }, [fetchReferenceLists, fetchTags, fetchCrews, fetchBatches]);
+  useEffect(() => { loadFilterChoices(); }, [loadFilterChoices]);
 
   // Load the per-user list layout once we know who's signed in.
   useEffect(() => {
@@ -1141,15 +1161,7 @@ export default function Jobs() {
         return;
       }
       await generateLoaderWorksheetBatchPdf(data);
-      // Stamp the print audit (ChemMan "Last Printed By"/printed_at) for every
-      // selected job, matching the single-job print path. Best-effort: a failed
-      // stamp must not undo the already-downloaded PDF. Refresh so the list's
-      // Last Printed By column reflects the print.
-      try {
-        await Promise.all(ids.map((jobId) => markPrinted(jobId)));
-        fetchJobs();
-      } catch { /* non-blocking — the PDF already generated */ }
-      toast('success', `Generated loader worksheets for ${data.length} job(s)`);
+      await finishPrint(selectedRows, 'loader worksheet', `Generated loader worksheets for ${data.length} job(s)`);
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_bulk_loader_worksheet' } });
       toast('error', sanitizeError(err));
@@ -1174,8 +1186,8 @@ export default function Jobs() {
   // Field-app parity #10: print ONE job's Loader Worksheet straight from its list
   // row (no bulk selection needed — works for any viewer, incl. applicators). Uses
   // the same fetch + single-job generator as the rest of the loader feature, then
-  // best-effort stamps the print audit and refreshes the row.
-  const handleRowLoaderWorksheet = (jobId: string) => runRowPrint(`loader:${jobId}`, async () => {
+  // stamps the print audit and refreshes the row.
+  const handleRowLoaderWorksheet = ({ id: jobId, job_number }: { id: string; job_number: string }) => runRowPrint(`loader:${jobId}`, async () => {
     try {
       const data = await fetchLoaderWorksheetData([jobId], office);
       if (data.length === 0) {
@@ -1183,11 +1195,7 @@ export default function Jobs() {
         return;
       }
       await generateLoaderWorksheetPdf(data[0]);
-      try {
-        await markPrinted(jobId);
-        fetchJobs();
-      } catch { /* non-blocking — the PDF already generated */ }
-      toast('success', 'Loader worksheet generated');
+      await finishPrint([{ id: jobId, job_number }], 'loader worksheet', 'Loader worksheet generated');
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_loader_worksheet' } });
       toast('error', sanitizeError(err));
@@ -1218,26 +1226,10 @@ export default function Jobs() {
       const reportData = await reportFarm.choose(data);
       if (!reportData) return;
       await generateChemicalApplicationReportPdf(reportData);
-      let stamped = true;
-      const idempotencyKey = generateIdempotencyKey('stamp_job_printed', profile?.id ?? 'unknown');
-      const savedBefore = stampsSaved.current.get(jobId);
-      try {
-        await markPrinted(jobId, idempotencyKey);
-        // The filters may have changed since the click.
-        void latestFetchJobs.current();
-      } catch (err) {
-        // Another print may have stamped the job while this attempt was failing.
-        stamped = stampsSaved.current.get(jobId) !== savedBefore;
-        Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_chemical_report_stamp' } });
-        if (!stamped) {
-          setUnstampedReports((prev) => [...prev.filter((r) => r.jobId !== jobId), { jobId, jobNumber: data.job_number, idempotencyKey }]);
-        }
-      }
       // Audit the compliance-document print in the activity feed (mirrors the
       // JobDetail single-job path) so a row-action print isn't invisible (Codex P2).
       if (profile) logActivity({ event: 'chemical_application_report_printed', description: `Chemical Application Report generated for job ${data.job_number}${farmOfReport(reportData)}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
-      if (stamped) toast('success', 'Chemical application report generated');
-      else toast('warning', `Report downloaded, but job ${data.job_number} could not be marked Printed. Use Mark as Printed at the top of the page.`);
+      await finishPrint([{ id: jobId, job_number: data.job_number }], 'Chemical Application Report', 'Chemical application report generated');
     } catch (err) {
       Sentry.captureException(toSentryError(err), { extra: { context: 'jobs_row_chemical_report' } });
       toast('error', sanitizeError(err));
@@ -1264,12 +1256,8 @@ export default function Jobs() {
         includePreviousApplications: options.includePreviousApplications,
         showBanner: options.showBanner,
       });
-      try {
-        await markPrinted(jobId);
-        fetchJobs();
-      } catch { /* non-blocking — the PDF already generated */ }
       if (profile) logActivity({ event: 'applicator_sheet_printed', description: `Original Applicator Report generated for job ${data.job_number}`, performedBy: profile.id, entityType: 'job', entityId: jobId });
-      toast('success', 'Applicator sheet generated');
+      await finishPrint([{ id: jobId, job_number: data.job_number }], 'applicator sheet', 'Applicator sheet generated');
     } catch (err) {
       const failure = describeApplicatorPrintFailure(err, sanitizeError(err));
       if (failure.report) {
@@ -1294,7 +1282,7 @@ export default function Jobs() {
           .maybeSingle();
         customConfig = parseCustomConfig((configRow as { setting_value?: string | null } | null)?.setting_value);
       }
-      const printedIds: string[] = [];
+      const printedJobs: { id: string; job_number: string }[] = [];
       const failedJobNumbers: string[] = [];
       const skippedJobNumbers: string[] = [];
       let reportedUnexpectedFailure = false;
@@ -1312,7 +1300,7 @@ export default function Jobs() {
             includePreviousApplications: options.includePreviousApplications,
             showBanner: options.showBanner,
           });
-          printedIds.push(job.id);
+          printedJobs.push(job);
         } catch (err) {
           const failure = describeApplicatorPrintFailure(err, job.job_number, 'batch');
           failedJobNumbers.push(failure.message);
@@ -1324,7 +1312,7 @@ export default function Jobs() {
           }
         }
       }
-      if (printedIds.length === 0) {
+      if (printedJobs.length === 0) {
         if (failedJobNumbers.length === 0 && skippedJobNumbers.length === 0) {
           toast('error', 'No selected jobs have the fields and chemicals needed for an applicator sheet.');
         }
@@ -1332,11 +1320,7 @@ export default function Jobs() {
         if (failedJobNumbers.length > 0) toast('error', `Failed: ${failedJobNumbers.join(', ')}`);
         return;
       }
-      try {
-        await Promise.all(printedIds.map((jobId) => markPrinted(jobId)));
-        fetchJobs();
-      } catch { /* non-blocking — the PDFs already generated */ }
-      toast('success', `Generated ${printedIds.length} ${SHEET_FORMAT_LABELS[format]} sheet(s)`);
+      await finishPrint(printedJobs, 'applicator sheet', `Generated ${printedJobs.length} ${SHEET_FORMAT_LABELS[format]} sheet(s)`);
       if (skippedJobNumbers.length > 0) toast('error', `Skipped (no fields/chemicals): ${skippedJobNumbers.join(', ')}`);
       if (failedJobNumbers.length > 0) toast('error', `Failed: ${failedJobNumbers.join(', ')}`);
       setPrintOptionsOpen(false);
@@ -1393,13 +1377,12 @@ export default function Jobs() {
       }
 
       // Stamp the print audit for the INCLUDED jobs only (the ones actually summed, so
-      // never a planned job), matching the #10/#11 bulk print paths. Best-effort: a
-      // failed stamp must not undo the already-downloaded report.
+      // never a planned job), matching the #10/#11 bulk print paths. A job whose stamp
+      // fails is named, with a retry in the notice at the top.
       const includedIds = summary.included_jobs.map((j) => j.job_id);
-      try {
-        await Promise.all(includedIds.map((jobId) => markPrinted(jobId)));
-        fetchJobs();
-      } catch { /* non-blocking — the report already generated */ }
+      const missedMarks = await printed.markPrinted(
+        summary.included_jobs.map((j) => ({ id: j.job_id, job_number: j.job_number ?? 'without a number' })), 'Chemical Summary Report');
+      if (missedMarks.length > 0) toast('warning', missedMarksMessage(missedMarks));
       // includedIds is non-empty here (fetched.length > 0 was guarded above), so the
       // first included job anchors the audit entry (entityId is a single uuid).
       if (profile && includedIds[0]) logActivity({ event: 'chemical_summary_report_printed', description: `Chemical Summary Report generated across ${includedIds.length} job(s)`, performedBy: profile.id, entityType: 'job', entityId: includedIds[0] });
@@ -1670,7 +1653,7 @@ export default function Jobs() {
               via the bulk action. Generates the single-job loader PDF. */}
           <button
             type="button"
-            onClick={(e) => { e.stopPropagation(); handleRowLoaderWorksheet(r.id); }}
+            onClick={(e) => { e.stopPropagation(); handleRowLoaderWorksheet(r); }}
             disabled={pendingRowPrints.has(`loader:${r.id}`)}
             aria-busy={pendingRowPrints.has(`loader:${r.id}`)}
             title="Print Loader Worksheet"
@@ -1984,11 +1967,7 @@ export default function Jobs() {
 
       {reportFarm.dialog}
 
-      <PrintedStampRetryNotice
-        reports={unstampedReports}
-        markPrinted={async (jobId, idempotencyKey) => { await markPrinted(jobId, idempotencyKey); fetchJobs(); }}
-        onDismiss={clearUnstampedReport}
-      />
+      {printed.notice}
 
       {/* Field-app parity #6: full filter set, AND-combined. Primary filters on
           the first row; secondary filters behind a MORE expander. An explicit
@@ -2005,6 +1984,12 @@ export default function Jobs() {
           {showMobileFilters ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
         </button>
         <div id="jobs-mobile-filters" className={`${showMobileFilters ? 'block' : 'hidden'} space-y-3 md:block`}>
+          {failedChoices.size > 0 && (
+            <div role="status" className="flex flex-wrap items-center gap-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-sm text-amber-900">
+              <p className="min-w-0 flex-1 basis-56">Some filter choices could not be loaded: {[...failedChoices].sort().join(', ')}.</p>
+              <Button variant="secondary" size="sm" onClick={loadFilterChoices}>Try again</Button>
+            </div>
+          )}
           {/* Primary row */}
           <div className="flex flex-wrap items-end gap-3">
             <div>
@@ -2025,7 +2010,7 @@ export default function Jobs() {
               selected={draft.customerIds}
               onChange={(v) => patchDraft('customerIds', v)}
               placeholder="All Customers"
-              emptyText={customersFailed ? 'Customers could not be loaded. Reload to try again.' : 'No customers'}
+              emptyText={emptyChoices('Customers', 'No customers')}
             />
             <MultiSelectDropdown
               label="Applicators"
@@ -2033,7 +2018,7 @@ export default function Jobs() {
               selected={draft.applicatorIds}
               onChange={(v) => patchDraft('applicatorIds', v)}
               placeholder="All Applicators"
-              emptyText="No applicators"
+              emptyText={emptyChoices('Applicators', 'No applicators')}
             />
             <div>
               <label className="block text-xs font-medium text-secondary mb-1">Start Date</label>
@@ -2061,7 +2046,7 @@ export default function Jobs() {
               selected={draft.tagIds}
               onChange={(v) => patchDraft('tagIds', v)}
               placeholder="All Tags"
-              emptyText="No tags yet"
+              emptyText={emptyChoices('Job tags', 'No tags yet')}
             />
             <div className="flex items-end gap-1.5">
               <Button icon={<Search className="w-4 h-4" />} onClick={runSearch} showChevron={false}>
@@ -2103,7 +2088,7 @@ export default function Jobs() {
                 selected={draft.typeIds}
                 onChange={(v) => patchDraft('typeIds', v)}
                 placeholder="All Types"
-                emptyText="No application services"
+                emptyText={emptyChoices('Types', 'No application services')}
               />
               <MultiSelectDropdown
                 label="Vehicle"
@@ -2111,7 +2096,7 @@ export default function Jobs() {
                 selected={draft.vehicleIds}
                 onChange={(v) => patchDraft('vehicleIds', v)}
                 placeholder="All Vehicles"
-                emptyText="No vehicles"
+                emptyText={emptyChoices('Vehicles', 'No vehicles')}
               />
               <MultiSelectDropdown
                 label="Ground Crew"
@@ -2119,7 +2104,7 @@ export default function Jobs() {
                 selected={draft.groundCrewIds}
                 onChange={(v) => patchDraft('groundCrewIds', v)}
                 placeholder="All Crews"
-                emptyText="No crews yet"
+                emptyText={emptyChoices('Ground crews', 'No crews yet')}
               />
               <MultiSelectDropdown
                 label="Batch"
@@ -2127,7 +2112,7 @@ export default function Jobs() {
                 selected={draft.batchIds}
                 onChange={(v) => patchDraft('batchIds', v)}
                 placeholder="All Batches"
-                emptyText="No batches yet"
+                emptyText={emptyChoices('Batches', 'No batches yet')}
               />
               <div>
                 <label className="block text-xs font-medium text-secondary mb-1">Crop</label>
@@ -2310,7 +2295,7 @@ export default function Jobs() {
 
       <BulkDeleteConfirmModal
         open={deleteModalOpen}
-        onClose={() => setDeleteModalOpen(false)}
+        onClose={() => { if (!deleting) setDeleteModalOpen(false); }}
         count={selectedRows.filter((j) => deletableStatuses.includes(j.status)).length}
         entityName="job"
         onConfirm={handleDelete}
@@ -2324,7 +2309,7 @@ export default function Jobs() {
         open={manageTagsOpen}
         onClose={() => setManageTagsOpen(false)}
         tags={allTags}
-        onChanged={() => { fetchTags(); fetchJobs(); }}
+        onChanged={() => { fetchTags(); refreshQuietly(); }}
       />
       <JobTagsBulkModal
         open={bulkTagsOpen}
@@ -2342,7 +2327,7 @@ export default function Jobs() {
         open={manageCrewsOpen}
         onClose={() => setManageCrewsOpen(false)}
         crews={crews}
-        onChanged={() => { fetchCrews(); void latestFetchJobs.current({ quiet: true }); }}
+        onChanged={() => { fetchCrews(); refreshQuietly(); }}
       />
 
       {/* Field-app parity #3: job batches manager + bulk assign-to-batch. */}
@@ -2351,7 +2336,7 @@ export default function Jobs() {
         onClose={() => setManageBatchesOpen(false)}
         batches={allBatches}
         memberCounts={batchMemberCounts}
-        onChanged={() => { fetchBatches(); fetchJobs(); }}
+        onChanged={() => { fetchBatches(); refreshQuietly(); }}
       />
       <JobBatchAssignModal
         open={assignBatchOpen}

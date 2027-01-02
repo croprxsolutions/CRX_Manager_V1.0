@@ -7,6 +7,7 @@ import { useToast } from '../ui/Toast';
 import { supabase, checkMutationResult } from '../../lib/db';
 import { sanitizeError } from '../../lib/errorSanitizer';
 import { Sentry } from '../../lib/sentry';
+import { useLatestRef } from '../../hooks/useLatestRef';
 import { useAuth } from '../../contexts/AuthContext';
 import type { JobBatch } from '../../types';
 import { toSentryError } from '../../lib/sentryError';
@@ -33,6 +34,7 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
   const { profile } = useAuth();
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
+  const newBatchRef = useLatestRef({ newName, newDesc });
   const [creating, setCreating] = useState(false);
   // Per-batch in-flight edit state, keyed by batch id.
   const [edits, setEdits] = useState<Record<string, { name: string; description: string }>>({});
@@ -61,8 +63,11 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
         .select();
       checkMutationResult(result, 'Create job batch');
       toast('success', `Batch "${name}" created`);
-      setNewName('');
-      setNewDesc('');
+      // Anything typed while this saved stays for the next batch (#4390).
+      if (newBatchRef.current.newName === newName && newBatchRef.current.newDesc === newDesc) {
+        setNewName('');
+        setNewDesc('');
+      }
       onChanged();
     } catch (err) {
       const code = (err as { code?: string })?.code;
@@ -77,6 +82,7 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
   };
 
   const saveBatch = async (b: JobBatch) => {
+    const draft = edits[b.id];
     const next = editFor(b);
     const name = next.name.trim();
     if (!name) {
@@ -95,6 +101,7 @@ export default function JobBatchesManager({ open, onClose, batches, memberCounts
       checkMutationResult(result, 'Update job batch');
       toast('success', 'Batch updated');
       setEdits((prev) => {
+        if (prev[b.id] !== draft) return prev; // typed while this saved
         const copy = { ...prev };
         delete copy[b.id];
         return copy;

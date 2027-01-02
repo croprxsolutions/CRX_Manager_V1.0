@@ -1,4 +1,4 @@
-/** Jobs: refreshing the list after a crew change keeps the Ground Crews window and its drafts (#3859). */
+/** Jobs: refreshing the list after a change keeps the Crews, Tags and Batches windows and their drafts (#3859, #4390). */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -50,6 +50,7 @@ beforeEach(() => {
   H.crews = [{ id: 'crew-1', name: 'North Crew', is_active: true }];
   H.jobs = [];
   H.holdCrews = null;
+  H.saved = null;
 });
 afterEach(cleanup);
 
@@ -112,4 +113,21 @@ it('keeps the next crew name and an unsaved rename while the jobs list refreshes
   expect(H.jobReads).toBeGreaterThan(readsBefore); // the list behind still refreshed
   expect(screen.getByLabelText('New crew name')).toHaveValue('East Crew');
   expect(screen.getByLabelText('Crew name for North Crew')).toHaveValue('North Tea');
+});
+
+it.each([
+  { open: /Tags/, box: 'New tag name' },
+  { open: /Batches/, box: 'New batch name' },
+])('keeps the $box typed while the jobs list refreshes after a save', async ({ open, box: label }) => {
+  render(<MemoryRouter initialEntries={['/jobs']}><Jobs /></MemoryRouter>);
+  fireEvent.click((await screen.findAllByRole('button', { name: open }))[0]);
+  const box = await screen.findByLabelText(label);
+  fireEvent.change(box, { target: { value: 'First' } });
+  fireEvent.keyDown(box, { key: 'Enter' });
+  await waitFor(() => expect(H.saved).not.toBeNull());
+  fireEvent.change(box, { target: { value: 'Second' } });
+  const readsBefore = H.jobReads;
+  await act(async () => H.saved!({ data: [{ id: 'new-1' }], error: null }));
+  await waitFor(() => expect(H.jobReads).toBeGreaterThan(readsBefore));
+  expect(screen.getByLabelText(label)).toHaveValue('Second');
 });

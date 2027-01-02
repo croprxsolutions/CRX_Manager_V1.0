@@ -7,7 +7,7 @@
  * just said "No customers". The fake server caps every reply at 1,000 rows like the real one.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, configure, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, configure, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { buildInMemoryQuery, pagedRpcReply, SERVER_ROW_CAP } from '../test-utils/inMemoryQuery';
 
@@ -76,6 +76,39 @@ beforeEach(() => {
   };
 });
 afterEach(cleanup);
+
+describe('Jobs filters whose choices could not be loaded (#4789)', () => {
+  it('names each one, and Try again loads them', async () => {
+    H.tables.vehicles = [{ id: 'v1', vehicle_name: 'Sprayer 1', status: 'active' }];
+    H.tables.application_services_crew = [{ id: 's1', name: 'Ground', is_active: true, sort_order: 1 }];
+    for (const table of ['vehicles', 'application_services_crew']) H.failing.add(table);
+    render(<MemoryRouter initialEntries={['/jobs']}><Jobs /></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button', { name: /More/ }));
+    expect(await screen.findByText('Some filter choices could not be loaded: Types, Vehicles.')).toBeInTheDocument();
+    expect(screen.getByTestId('picker-Vehicle')).toHaveTextContent('Vehicles could not be loaded. Reload to try again.');
+    H.failing.clear();
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    await waitFor(() => expect(screen.getByTestId('picker-Vehicle')).toHaveTextContent('last: Sprayer 1'));
+    expect(screen.getByTestId('picker-Type')).toHaveTextContent('last: Ground');
+    expect(screen.queryByText(/Some filter choices could not be loaded/)).not.toBeInTheDocument();
+  });
+});
+
+describe('Jobs crop column (#4328)', () => {
+  const job = (id: string, over: Row) => ({ id, job_number: id, status: 'scheduled', job_date: '2027-05-01', total_acres: 40, remaining_acres: 40, deleted_at: null,
+    customer: { farm_name: 'Test Farm' }, job_chemicals: [], job_tag_assignments: [], job_location_dispatches: [],
+    job_fields: [{ crop: null, field: { field_name: 'North', crop_type: 'Soybeans', county: null, state: null } }], ...over });
+  it.each([
+    { name: 'planned', over: {}, shows: true },
+    { name: 'partly sprayed', over: { status: 'in_progress', remaining_acres: 10 }, shows: false },
+    { name: 'invoiced', over: { status: 'invoiced', remaining_acres: 0 }, shows: false },
+  ])("a $name job with no saved crop: field's current crop shown = $shows", async ({ over, shows }) => {
+    H.tables.jobs = [job('JOB-9', over)];
+    render(<MemoryRouter initialEntries={['/jobs']}><Jobs /></MemoryRouter>);
+    await screen.findAllByText('JOB-9');
+    expect(screen.queryAllByText('Soybeans').length > 0).toBe(shows);
+  });
+});
 
 describe('Jobs customer filter past the 1,000-row server cap', () => {
   it('offers all 1,005 active customers and no inactive one', async () => {

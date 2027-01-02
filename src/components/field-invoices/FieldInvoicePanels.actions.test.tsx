@@ -249,6 +249,14 @@ describe('Field invoice panel actions', () => {
     expect(within(footer).getByRole('cell', { name: '$10.09' })).toBeInTheDocument();
   });
 
+  it('says in plain words that an invoice in Unpost All is not under the rep\'s own name', async () => {
+    invoices = [fieldInvoice('FA-THEIRS', 'posted')];
+    mockRpc.mockResolvedValue({ data: null, error: { code: 'P0001', message: 'INVOICE_SCOPE_DENIED: a sales rep unposts only invoices under their own name' } });
+    renderPanel(<FieldInvoicesPostedPanel />);
+    await confirmAction('Unpost All (1)', 'Unpost 1');
+    expect(mockToast).toHaveBeenCalledWith('error', 'Could not unpost. FA-THEIRS: You can only change or post invoices under your own name');
+  });
+
   it('excludes paid rows from Unpost All and disables it when only paid rows remain', async () => {
     const paid = fieldInvoice('FA-PAID', 'paid');
     const unpaid = fieldInvoice('FA-UNPAID', 'posted');

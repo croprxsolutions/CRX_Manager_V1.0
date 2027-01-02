@@ -85,8 +85,10 @@ BEGIN
   END;
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
-    INSERT INTO public.quotes (quote_number, customer_id, created_by, status, season, salesman_id)
-    VALUES ('E2E-QSN-1B-' || v_suffix, v_customer, v_rep, 'draft', public.current_season(), v_admin);
+    -- No season here or in 2C: since 20270510100000 only the quote functions write it, so naming it would be refused
+    -- whatever the salesperson grant is.
+    INSERT INTO public.quotes (quote_number, customer_id, created_by, status, salesman_id)
+    VALUES ('E2E-QSN-1B-' || v_suffix, v_customer, v_rep, 'draft', v_admin);
     RAISE EXCEPTION 'SMOKE_FAIL: a sales rep created a quote naming an admin through the Data API';
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
@@ -109,8 +111,8 @@ BEGIN
   VALUES ('E2E-QSN-2B-' || v_suffix, v_customer, v_rep, 'draft', public.current_season(), NULL);
   BEGIN
     EXECUTE 'SET LOCAL ROLE authenticated';
-    INSERT INTO public.quotes (quote_number, customer_id, created_by, status, season)
-    VALUES ('E2E-QSN-2C-' || v_suffix, v_customer, v_rep, 'draft', public.current_season());
+    INSERT INTO public.quotes (quote_number, customer_id, created_by, status)
+    VALUES ('E2E-QSN-2C-' || v_suffix, v_customer, v_rep, 'draft');
     RAISE EXCEPTION 'SMOKE_STEP_OK';
   EXCEPTION WHEN OTHERS THEN
     GET STACKED DIAGNOSTICS v_err = MESSAGE_TEXT;
